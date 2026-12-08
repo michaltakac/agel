@@ -1,0 +1,21 @@
+; manager: the Extensions panel. Each extension can be turned off live;
+; its panels, status items, buttons, prompt text and hooks drop out at once.
+(defextension "manager" "The Extensions panel: turn extensions on and off." #t)
+
+(defpanel "extensions" "Extensions" (fn (page)
+  (str (list "<div class=\"muted\" style=\"margin-bottom:8px\">" (count *extensions*) " extensions. Off ones keep their records; their UI, prompt text and hooks stop.</div>"
+             (str (map-list (fn (x)
+                              (let ((on (ext-on? (car x))))
+                                (str (list "<div class=\"ext-row\"><div><b>" (e (car x)) "</b><div class=\"muted\">" (e (second x)) "</div></div>"
+                                           (if (= (car x) "manager") ""
+                                               (str (list "<button class=\"btn small" (if on " primary" "") "\" data-post=\"/api/ext-toggle\"" (attr "data-arg-name" (car x)) ">" (if on "On" "Off") "</button>")))
+                                           "</div>"))))
+                            *extensions*))))))
+
+(defaction "ext-toggle" (fn (body page)
+  (let ((name (arg body "name")))
+    (choose! (cat "ext:" name) (not (ext-on? name)))
+    (def *palette-html* nil) (def *keymap-json* nil))))
+
+(defcommand "Ultimate" "Extensions…" "post:/api/panel?tab=extensions" "")
+(defcss ".ext-row{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)} .ext-row .muted{font-size:12px} .btn.small{padding:2px 10px;font-size:12px}")

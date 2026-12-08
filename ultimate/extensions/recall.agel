@@ -1,0 +1,25 @@
+; recall: brings a project memory back to @ultimate when a message calls for
+; it, deep in a long context where the memory index sits far up. Matching is
+; by shared words between the message and each entry's slug and title.
+(defextension "recall" "Brings matching project memory entries next to a message that calls for them." #t)
+
+(def words-of (fn (t)
+  (filter (fn (w) (< 3 (size w))) (text/split (lower-ascii (text/replace-all (text/replace-all (text/replace-all t "-" " ") "\n" " ") "," " ")) " "))))
+(def recall-for (fn (text)
+  (let ((ws (words-of text)) (mem (or2 (conv-field *root* 'memory) (dict))))
+    (take (sort-by (fn (x) (- 0 (car x)))
+                   (filter (fn (x) (< 1 (car x)))
+                           (map-list (fn (slug) (let ((m (get mem slug)))
+                                                  (list (count (filter (fn (w) (member? w ws)) (words-of (cat slug (cat " " (text-of (second m)))))))
+                                                        slug m)))
+                                     (map-keys mem))))
+          3))))
+(defprompt (fn (c)
+  (if (not (= c *standing*)) ""
+      (let ((last-user (find-first (fn (e) (= (entry-role e) 'user)) (conv-field c 'entries))))
+        (if (nil? last-user) ""
+            (let ((hits (recall-for (text-of (car (entry-payload last-user))))))
+              (if (empty? hits) ""
+                  (str (list "<recall>\nMemory entries that may bear on the latest message:\n"
+                             (unlines (map-list (fn (h) (str (list "- " (second h) ": " (text-of (second (third h))) "\n  " (clip (text-of (third (third h))) 400)))) hits))
+                             "\n</recall>\n\n")))))))))

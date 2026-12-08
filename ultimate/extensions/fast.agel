@@ -1,0 +1,13 @@
+; fast: for the OpenAI-compatible and Anthropic providers, models named in
+; settings "fastModels" run on the faster service tier (OpenAI's priority
+; tier; the Claude API's fast mode).
+(defextension "fast" "Models in fastModels run on the provider's faster tier." #t)
+(def fast-model? (fn (m) (member? m (get-or *settings* "fastModels" nil))))
+(def *anthropic-body* anthropic-body)
+(def anthropic-body (fn (c system prompt)
+  (let ((b (*anthropic-body* c system prompt)))
+    (if (if (ext-on? "fast") (fast-model? (anthropic-model c)) #f) (text/replace-all b "\"stream\":true" "\"stream\":true,\"speed\":\"fast\"") b))))
+(def *openai-body* openai-body)
+(def openai-body (fn (c system prompt)
+  (let ((b (*openai-body* c system prompt)))
+    (if (if (ext-on? "fast") (fast-model? (conv-model c)) #f) (text/replace-all b "\"stream\":true" "\"stream\":true,\"service_tier\":\"priority\"") b))))

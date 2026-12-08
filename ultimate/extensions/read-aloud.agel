@@ -1,0 +1,13 @@
+; read-aloud: a speaker on each agent message that reads it aloud with the
+; browser's speech voice; one player for the page.
+(defextension "read-aloud" "A speaker on each agent message reads it aloud." #t)
+(defentry (fn (c entry) "<button type=\"button\" class=\"icon-btn speak\" title=\"Read aloud\" data-action=\"speak\">🔊</button>"))
+(defclient "Ultimate.actions.speak = (el) => {
+  const s = window.speechSynthesis; if (!s) return;
+  if (s.speaking) { s.cancel(); if (Ultimate.speaking === el) { Ultimate.speaking = null; return; } }
+  const md = el.closest('.entry')?.querySelector('.md'); if (!md) return;
+  const u = new SpeechSynthesisUtterance(md.innerText); u.rate = 1.05;
+  u.onend = () => { el.classList.remove('on'); Ultimate.speaking = null; };
+  el.classList.add('on'); Ultimate.speaking = el; s.speak(u);
+};")
+(defcss ".icon-btn{opacity:.5;font-size:12px;margin-left:6px} .icon-btn:hover,.icon-btn.on{opacity:1}")

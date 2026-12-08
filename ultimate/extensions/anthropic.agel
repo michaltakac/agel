@@ -1,0 +1,88 @@
+; anthropic: the Claude API as a provider, streamed through curl (the hosts
+; have no TLS). The key is the ANTHROPIC_API_KEY secret or environment
+; variable; without one, an `ant auth login` profile is used as a bearer
+; token. The system prompt and the transcript are cache breakpoints, so a
+; turn rereads the conversation from the cache.
+(defextension "anthropic" "The Claude API as a provider (ANTHROPIC_API_KEY or ant auth login), streamed through curl." #t)
+
+; $ per million tokens, in thousandths: (input output cache-write cache-read).
+(def anthropic-prices (fn (model)
+  (if (contains? model "haiku") (list 100 500 125 10)
+      (if (contains? model "sonnet") (list 2000 10000 2500 100)
+          (if (contains? model "fable") (list 8000 40000 10000 200)
+              (list 4000 20000 5000 200))))))
+(def anthropic-model (fn (c)
+  (let ((m (conv-model c)))
+    (if (= m "") "claude-opus-5-5" (if (= m "haiku") "claude-haiku-5-5" (if (= m "sonnet") "claude-sonnet-5-5" (if (= m "opus") "claude-opus-5-5" m)))))))
+
+(def anthropic-auth (fn ()
+  (let ((key (secret "ANTHROPIC_API_KEY")))
+    (if key (cat "x-api-key: " key)
+        (let ((r (proc/run (list "ant" "auth" "print-credentials" "--access-token") nil nil 10000)))
+          (if (= (get r 'code) 0) (cat "Authorization: Bearer " (text/trim (get r 'out))) nil))))))
+
+(def anthropic-body (fn (c system prompt)
+  (let ((effort (conv-effort c)))
+    (json-emit (fields (dict "model" (anthropic-model c) "max_tokens" 64000 "stream" #t
+                             "system" (list (dict "type" "text" "text" system "cache_control" (dict "type" "ephemeral")))
+                             "messages" (list (dict "role" "user" "content" (list (dict "type" "text" "text" prompt "cache_control" (dict "type" "ephemeral"))))))
+                       (if (= effort "") nil (list "output_config" (dict "effort" effort))))))))
+
+(defprovider "anthropic" (fn (c system prompt start)
+  (let ((auth (anthropic-auth)))
+    (if (nil? auth) (signal 'model/failed "No Claude API credentials: add the ANTHROPIC_API_KEY secret, or run ant auth login.")
+        (let ((h (proc/spawn (curl-argv "POST" (cat (get-or *settings* "anthropicBaseUrl" "https://api.anthropic.com") "/v1/messages")
+                                        (list auth "anthropic-version: 2023-06-01" "content-type: application/json") "x")
+                             nil (anthropic-body c system prompt))))
+          (def *live* (assoc *live* c ""))
+          (def *stream* (assoc *stream* c (dict 'line "" 'err "" 'text "" 'usage (dict) 'stop nil 'error nil 'raw "")))
+          (pending (dict 'handle h 'poll (fn () (anthropic-poll c h start)))))))))
+
+(def anthropic-event (fn (c ev)
+  (let ((s (get *stream* c)) (type (get-or ev "type" "")))
+    (if (= type "content_block_delta")
+        (let ((d (get ev "delta")))
+          (if (= (get-or d "type" "") "text_delta")
+              (let ((t (cat (get s 'text) (get d "text"))))
+                (def *stream* (assoc *stream* c (assoc s 'text t)))
+                (def *live* (assoc *live* c t)))
+              nil))
+    (if (= type "message_start") (def *stream* (assoc *stream* c (assoc s 'usage (get-or (get ev "message") "usage" (dict)))))
+    (if (= type "message_delta")
+        (def *stream* (assoc *stream* c (fields s (list 'usage (merge-maps (get s 'usage) (get-or ev "usage" (dict))) 'stop (get-or (get ev "delta") "stop_reason" nil)))))
+    (if (= type "error") (def *stream* (assoc *stream* c (assoc s 'error (text-of (get-or (get ev "error") "message" "error")))))
+        nil)))))))
+
+(def anthropic-feed (fn (c text)
+  (let ((s (get *stream* c)))
+    (let ((parts (text/split (cat (get s 'line) text) "\n")))
+      (def *stream* (assoc *stream* c (fields s (list 'line (last parts) 'raw (clip (cat (get s 'raw) text) 2000)))))
+      (each (fn (line) (if (starts-with? line "data: ")
+                           (let ((ev (with-handler (* p) nil (json-parse (text-slice line 6 (size line))))))
+                             (if (= (type-of ev) 'map) (anthropic-event c ev) nil))
+                           nil))
+            (take parts (- (count parts) 1)))))))
+
+(def anthropic-poll (fn (c h start)
+  (let ((chunk (proc/read h)) (code (proc/status h)))
+    (anthropic-feed c (get chunk 'out))
+    (if (nil? code) nil
+        (begin
+          (anthropic-feed c (cat (get (proc/read h) 'out) "\n"))
+          (proc/close h)
+          (let ((s (get *stream* c)))
+            (def *live* (dissoc *live* c))
+            (def *stream* (dissoc *stream* c))
+            (def *model-us* (+ *model-us* (- (clock/us) start)))
+            (if (some? (get s 'error)) (signal 'model/failed (get s 'error))
+                (if (if (= (get s 'text) "") (nil? (get s 'stop)) #f)
+                    (signal 'model/failed (cat "The Claude API answered: " (clip (get s 'raw) 800)))
+                    (let ((u (get s 'usage)) (p (anthropic-prices (anthropic-model c))))
+                      (let ((micro (/ (+ (* (get-or u "input_tokens" 0) (car p)) (* (get-or u "output_tokens" 0) (second p))
+                                         (* (get-or u "cache_creation_input_tokens" 0) (third p)) (* (get-or u "cache_read_input_tokens" 0) (fourth p)))
+                                      1000)))
+                        (def *last-usage* (dict "usage" u "total_cost_usd" (micro->decimal micro)))
+                        (def *reply-bytes* (+ *reply-bytes* (size (get s 'text))))
+                        (get s 'text)))))))))))
+
+(def micro->decimal (fn (m) (str (list (/ m 1000000) "." (zero-pad (- m (* (/ m 1000000) 1000000)) 6)))))

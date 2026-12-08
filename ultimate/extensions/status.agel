@@ -1,0 +1,11 @@
+; status: one compact read-only summary for dashboards that poll several
+; instances: GET /api/status.
+(defextension "status" "GET /api/status: a compact summary for dashboards." #t)
+
+(defroute "/api/status" (fn (request)
+  (json-response 200 (dict "project" *project* "url" *url* "pid" nil
+                           "host" (host-name) "model" *model* "provider" *provider*
+                           "working" (count (filter busy? (conv-ids)))
+                           "inbox" (count (open-questions)) "landing" (count (st 'queue))
+                           "paused" (paused?) "goal" (if (goal-active?) (get (st 'goal) 'text) nil)
+                           "records" *seq* "costMicroDollars" (total-cost)))))

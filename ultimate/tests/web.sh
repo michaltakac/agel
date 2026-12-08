@@ -1,0 +1,83 @@
+#!/bin/sh
+# The web UI over HTTP on the scripted provider: the page and its assets,
+# the event stream (hello, then patches), a message from the composer, a
+# question card answered from the page, the plan and the to-do it leaves,
+# and the state endpoint. Uses curl as the browser.
+#
+#   sh ultimate/tests/web.sh
+#   AGEL_HOST="seeds/nim/agel host" sh ultimate/tests/web.sh
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+host=${AGEL_HOST:-$root/target/release/agel-host}
+case "$host" in /*) ;; *) host="$root/$host" ;; esac
+work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-web.XXXXXX")
+server=""
+stream=""
+cleanup() {
+  [ -n "$stream" ] && { kill "$stream" 2>/dev/null; wait "$stream" 2>/dev/null; } || true
+  [ -n "$server" ] && { kill "$server" 2>/dev/null; wait "$server" 2>/dev/null; } || true
+  [ -n "${KEEP:-}" ] || rm -rf "$work"
+}
+trap cleanup EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+mkdir -p "$work/project" "$work/user"
+(cd "$work/project" && git init -q -b main && echo hi > a.txt && git add -A &&
+  git -c user.name=Agel -c user.email=agel@example.invalid commit -qm init)
+
+AGEL_HOST="$host" "$root/ultimate/ultimate" web --port 0 --no-open --project "$work/project" \
+  --home "$work/home" --user-dir "$work/user" --provider scripted --script "$here/web/script.agel" \
+  > "$work/server.out" 2>&1 &
+server=$!
+
+fail() { echo "web: FAIL: $*"; echo "--- server"; cat "$work/server.out"; exit 1; }
+n=0
+until grep -q '^Ultimate: http' "$work/server.out" 2>/dev/null; do
+  n=$((n + 1)); [ $n -lt 100 ] || fail "server did not start"; sleep 0.1
+done
+url=$(sed -n 's/^Ultimate: //p' "$work/server.out" | head -1)
+
+get() { curl -s --max-time 10 "$url$1"; }
+post() { curl -s --max-time 10 -o "$work/last-post" -w '%{http_code}' -H 'Content-Type: application/json' -d "$2" "$url$1"; }
+expect() { printf '%s' "$1" | grep -q -- "$2" || fail "$3: no '$2'"; }
+wait_for() {
+  n=0
+  until grep -q -- "$1" "$2" 2>/dev/null; do
+    n=$((n + 1)); [ $n -lt 200 ] || fail "timed out waiting for '$1' in $(basename "$2")"; sleep 0.05
+  done
+}
+
+page=$(get /)
+expect "$page" 'class="shell"' "page"
+expect "$page" 'Get ready' "page (setup dialog)"
+expect "$page" 'Ask Ultimate anything' "page (composer)"
+expect "$page" 'Dream after a pause' "page (automations)"
+expect "$(get /ui.css)" '--accent' "stylesheet"
+expect "$(get /ui.js)" 'EventSource' "script"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$url/")" = 403 ] || fail "foreign Host admitted"
+
+curl -s -N --max-time 30 "$url/events" > "$work/events" &
+stream=$!
+wait_for 'event: hello' "$work/events"
+
+[ "$(post /api/submit '{"text": "Make hello greet by name", "mode": "steer"}')" = 204 ] || fail "submit"
+wait_for 'data-arg-call=' "$work/events"
+wait_for 'waits on you' "$work/events"
+call=$(grep -o 'data-arg-call="[^"]*"' "$work/events" | head -1 | sed 's/data-arg-call="//; s/"$//')
+expect "$(get /api/state)" '"questions": *1' "state (one open question)"
+
+answer=$(printf '{"conversation": 2, "call": "%s", "a0": "friend"}' "$call")
+[ "$(post /api/answer "$answer")" = 204 ] || fail "answer ($call): $(cat "$work/last-post")"
+wait_for 'You answered' "$work/events"
+wait_for 'Greet by name' "$work/events"
+wait_for 'Check the README mentions NAME' "$work/events"
+wait_for 'a few files' "$work/events"
+
+state=$(get /api/state)
+expect "$state" '"questions": *0' "state (answered)"
+expect "$state" '"busy": *0' "state (idle: $state)"
+grep -q 'event: patch' "$work/events" || fail "no patches"
+journal=$(cat "$work/home/journal.agel")
+expect "$journal" 'entry-at' "journal (timestamps)"
+expect "$journal" 'friend' "journal (the answer)"
+echo "web: ok ($(grep -c 'event: patch' "$work/events") patches)"

@@ -1,0 +1,19 @@
+; context: what the model saw before a conversation's first input — a quiet
+; header naming the agent, its model and tools, with the full system prompt
+; one click away.
+(defextension "context" "What the model sees: agent, model, tools and the system prompt, above each conversation." #t)
+
+(def context-header (fn (c)
+  (let ((agent (agent-def (conv-field c 'agent))))
+    (str (list "<div class=\"context-head\">" (e (get agent "name")) " · " (e (model-label (conv-model c)))
+               " · " (count (agent-tools agent)) " tools · system prompt " (kilo (size (system-prompt c))) "B"
+               " · <a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"context\">show</a></div>")))))
+
+(defheader context-header)
+
+(defdialog "context" (fn (page)
+  (let ((c (get page 'view)))
+    (dialog-frame "dialog?name=" "What the model sees" (cat "#" (cat (int->text c) (cat " · " (conv-title c))))
+                  (str (list "<pre class=\"context-pre\">" (e (system-prompt c)) "</pre>"))
+                  ""))))
+(defcss ".context-head{font-size:12px;color:var(--muted-foreground);text-align:center;margin:6px 0 14px} .context-pre{max-height:60vh;overflow:auto;white-space:pre-wrap;font:12px/1.5 var(--font-mono);background:var(--terminal);padding:10px;border-radius:8px} .dialog:has(.context-pre){width:820px}")

@@ -1,0 +1,6 @@
+; presence: how many pages have this instance open right now.
+(defextension "presence" "Who else has this instance open: one face per other open page." #t)
+(defstatus (fn ()
+  (let ((n (count (map-keys *pages*))))
+    (if (< n 2) "" (str (list "<span title=\"Open pages\">" (str (map-list (fn (i) "<span class=\"face\"></span>") (range 0 (min2 5 (- n 1))))) " " (- n 1) " other" (if (= n 2) "" "s") "</span>"))))))
+(defcss ".face{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--brand);margin-right:-3px;border:1px solid var(--background)}")

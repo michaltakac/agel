@@ -7,6 +7,9 @@ Rust (`crates/agel-host`) or Nim (`seeds/nim`), through the
 
 ```sh
 cargo build --release -p agel-host
+ultimate/ultimate web --project .                        # the browser UI, Rust host
+ultimate/ultimate-supervised web --project .             # the same, with core swap and rollback
+AGEL_HOST="seeds/nim/agel host" ultimate/ultimate web    # the same on Nim
 ultimate/ultimate serve --project .                      # interactive, Rust host
 AGEL_HOST="seeds/nim/agel host" ultimate/ultimate serve  # the same on Nim
 ultimate/ultimate-supervised serve                       # with core swap and rollback
@@ -48,10 +51,25 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
   project layer is read only when `--trust` is given. A later agent of the
   same name replaces an earlier one, unless it only has `addTools`; then it
   overlays (adds tools, appends its instructions).
-- **Providers.** `claude-code` runs `claude -p --output-format json` with
-  tools off; tool calls are Agel forms in fenced `call` blocks. `scripted`
+- **Providers.** `claude-code` runs `claude -p --output-format stream-json`
+  with Claude Code's own tools and the user's MCP servers off; the partial
+  reply streams into the page. Tool calls are Agel forms in fenced `call`
+  blocks. `openai` talks to an OpenAI-compatible endpoint over plain HTTP
+  (llama.cpp, Ollama, LM Studio, vLLM; the host has no TLS). `anthropic`
+  calls the Claude API through `curl` with the `ANTHROPIC_API_KEY` secret
+  or an `ant auth login` profile, with the system prompt and transcript as
+  cache breakpoints. Each conversation can run its own model and effort.
+  `scripted`
   replays a file of replies for tests. Its position is counted from the
-  journal, so a restarted process continues the script.
+  journal, so a restarted process continues the script. Token use and
+  cost are kept per conversation (a `usage` record per model call).
+- **Work in flight.** A model call, a shell command, a subagent or a
+  question to the user is an operation the loop starts and polls; up to
+  `concurrency` (6 by default in `web`) run at once, across conversations.
+- **Web UI** (`web.agel`, `server.agel`, `web/ui.css`, `web/ui.js`). The
+  server renders HTML in Agel and pushes changed regions over one event
+  stream; `ui.js` (9 KB, no build step) applies them and posts actions.
+  See [Web UI](#web-ui) for what it covers.
 - **Core swap with rollback** (`supervisor.agel`):
   1. An agent edits Ultimate's own source and calls `(restart)`. The core
      exits with 75.
@@ -66,16 +84,73 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
 
 ### Not ported
 
-- The web UI and the TypeScript extensions beyond the core: automations,
-  side chat, dream, review, read-aloud, dictation, video, previews, cloud,
-  tailscale and others.
-- Model-written compaction. When a transcript passes `transcriptBytes`
-  (400 000 by default), the oldest entries are left out of the prompt and
-  the model is told how to read them with `codemode`.
-- Concurrency. Conversations take turns: the lander queue first, then
-  round robin at turn boundaries. `serve` reads the next line only after
-  the work in flight is done.
-- Providers other than `claude-code` and `scripted`.
+- Pi's provider catalogue beyond these four: Bedrock, Vertex, Codex and
+  OAuth logins inside the app. The hosts have no TLS, so HTTPS goes through
+  `curl` as a child process (the Claude API, Parallel, Gemini, MCP over HTTP).
+- The extensions marked missing in the table under Web UI.
+- `serve` (the terminal mode) still runs one input at a time; `web` runs up
+  to `concurrency` operations at once.
+
+## Web UI
+
+`ultimate/ultimate web` starts the server on the first free port from 4747
+(or `--port`, `ULTIMATE_PORT`, settings `port`), prints
+`Ultimate: http://127.0.0.1:PORT` and opens a Chrome app window on
+`ultimate.localhost` unless `--no-open`, as the original does. It admits
+only loopback Host and Origin headers.
+
+One `io/wait` loop serves the browser, the models and the tools. Each page
+is an event stream; the server keeps what it last sent for each region
+(top bar, sidebar, conversation header, transcript blocks, live status,
+composer, panel, status bar, dialog) and sends a region again only when
+its HTML changed. A transcript block is cached by its last entry, so a
+long conversation is not re-rendered when one entry is added, and an open
+question card is not replaced while the user fills it in.
+
+Extensions are Agel files under `ultimate/extensions/`, listed in the
+manifest. Each registers what it adds through `extend.agel`: tools (and
+which agents get them), journal records, panels, surfaces, dialogs, palette
+commands, keys, status items, composer and message buttons, routes,
+actions, prompt text, hooks (`boot`, `tick`, `input`, `turn-end`,
+`commit`, `conv`), providers, a step before a model turn, fenced-block
+renderers, and browser code. The Extensions panel turns any of them off
+live; their UI, prompt text and hooks drop out, their records stay.
+
+Parity with the TypeScript Ultimate (`c6c568f`), its 72 extensions by name
+(done: does what the original's README says; partial: the note says what
+is left; missing: not ported):
+
+| Extension | State | Here | Notes |
+|---|---|---|---|
+| agent, sidebar, inbox, system, activity, theme, notices, status-line | done | `web.agel` | Same regions and CSS tokens, dark and light |
+| conversations, lineage, messages, entries | done | `forest.agel`, `store.agel` | Titles come from the starter; the original also writes model summaries for the sidebar (not ported) |
+| subagents, workspaces, codemode, coding-tools, prompt, self | done | core | Commits made through `bash` carry `Ultimate-Conversation:` (`extensions/commit-trailer.agel`) |
+| questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel` | |
+| review | done | `web.agel` | Line comments are typed in a prompt box, not an inline editor |
+| dream | done | `skills/dream`, automations | Runs after 30 idle minutes and before compaction |
+| models | done | `extensions/models.agel` | Model and effort per conversation (`⌘M`); subconversations inherit |
+| claude-code | done | `model.agel` | Streams; its own tools and the user's MCP servers off |
+| (Pi's Anthropic provider) | done | `extensions/anthropic.agel` | Claude API through curl, cache breakpoints, cost from usage |
+| compaction (Pi Durable) | done | `extensions/compaction.agel` | Model-written summary past `transcriptBytes`; the journal keeps every entry |
+| goal | done | `extensions/goal.agel` | `decide`, `goal-done`; `ask` answers itself while on a goal |
+| pause | done | `extensions/pause.agel` | Work in flight finishes; nothing new starts |
+| sounds | done | `extensions/sounds.agel` | Synthesised in the page |
+| read-aloud, dictation, screen-recorder | done | `extensions/*.agel` | The browser's speech, speech recognition and MediaRecorder |
+| attachments, share | done | `extensions/*.agel` | Files saved in `.ultimate/attachments`; installable app and share target. Images reach the model as a file path, not as image input |
+| context, info, tasks, status, setup, health, debug, presence, manager, shortcuts, secrets | done | `extensions/*.agel` | |
+| mcp | done | `extensions/mcp.agel` | stdio servers (through a `tail -f` pipe) and HTTP servers; one `mcp` tool |
+| tester, watchdog, recall | done | `extensions/*.agel` | Recall matches words of the message against memory slugs and titles |
+| parallel | done | `extensions/web-tools.agel` | `search` (Parallel API) and `fetch` (no key) |
+| video | done | `extensions/video.agel` | Gemini through curl, YouTube URL or a local file |
+| instance, update, projects, tailscale | done | `extensions/*.agel` | |
+| keep-warm, fast | done | `extensions/*.agel` | Keep-warm sends `max_tokens: 0` on the anthropic provider; off by default |
+| diagrams | done | `extensions/diagrams.agel` | Flowcharts only |
+| browser, reel | partial | `extensions/browser.agel` | `screenshot` and the Reel surface; no scripted `browser` driving |
+| phase | partial | `extensions/phase.agel` | Read from the running tool, not from a classifier model |
+| push | partial | `extensions/notifications.agel` | Browser and system notifications; no Web Push (needs VAPID signing) |
+| cloud | partial | `extensions/backup.agel` | Encrypted backups (tar, openssl) to a folder or an upload URL; not the original's server protocol |
+| splash | not needed | | The server answers 70 ms after start |
+| acp, antigravity, showme, page-agent, classify, limits, sender, viewers, documents, ui | missing | | External agents over ACP, narrated walkthroughs, the page-driving `ui` tool, TypeSafe classification, subscription limits, per-person identity over Tailscale, extension documents, the UI change log |
 
 ## Tests
 
@@ -90,6 +165,10 @@ of them:
 | `scenario.sh` | The end-to-end run described below, with a golden transcript |
 | `recovery.sh` | `kill -9` in the middle of a tool call (the unsafe call answered "interrupted", the safe one rerun), then a torn journal tail |
 | `swap.sh` | Under the supervisor: one swap that passes, then a broken prelude that is rolled back, with the conversation finishing on the restored core |
+| `events-test.agel` (34 checks) | The event words on each host: processes, sockets, `io/wait`, UTF-8 cuts and invalid bytes, 1 MB in and out, closing twice |
+| `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal |
+| `ext.sh` | Every panel, dialog and surface renders; status, manifest, attachments, secrets (never in the journal, mode 600), shortcuts, the model picker, pause and play; a hands-off goal whose turns call an MCP server written in Agel, draw a diagram and start a background test; then the anthropic provider against an Agel Messages-API endpoint, with usage, cost and compaction |
+| `web-swap.sh` | The web server under the supervisor: `(restart)`, self-test, swap, back on the same port, the conversation continues |
 | `self-test` | What the supervisor runs on a candidate core |
 
 The scenario runs this sequence:
@@ -113,6 +192,74 @@ Machine: Apple-silicon Mac, macOS 26.2, internal SSD, release builds
 (Rust `--release`, Nim `-d:release`). Data comes from `sh bench/ultimate.sh`
 (scripted provider), `/usr/bin/time -l` and `bench/micro.agel`. Each number
 is one run.
+
+### Against the TypeScript Ultimate
+
+`REF=<clone> sh bench/ultimate-web.sh` starts each server fresh on an
+empty project, one after another, all three talking to the same scripted
+OpenAI-compatible endpoint written in Agel (`bench/model-endpoint.agel`).
+The endpoint answers at once, so the turn times are the harnesses
+themselves. The client (`bench/web-client.agel`, also Agel) sends a
+message and waits for the answer: on Ultimate in Agel by polling
+`/api/state` every 2 ms, on the TypeScript Ultimate by reading its event
+stream (`answerAt`, `busy`). The reference is commit `c6c568f` on Node
+24.22.3, with Pi's scripted-provider setup from its own e2e tests and
+onboarding off. One run each; 20 turns per kind.
+
+| | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
+|---|---|---|---|
+| Boot: spawn until `GET /` answers | 114 ms | 116 ms | 8 999 ms |
+| Resident memory of the process tree, idle | 24.2 MiB | 22.4 MiB | 597 MiB |
+| … after the 40 turns | 36.3 MiB | 32.7 MiB | 642 MiB |
+| CPU time of the process tree, whole run | 1.72 s | 1.64 s | 8.67 s |
+| Turn with one reply: median / p90 | 48 / 50 ms | 48 / 50 ms | 113 / 148 ms |
+| Turn with one shell call (two model calls): median / p90 | 93 / 100 ms | 100 / 113 ms | 188 / 201 ms |
+| Request to the model, mean bytes per call (text turns) | 5.2 KB | 5.2 KB | 55.8 KB |
+| Page: HTML / with its scripts, styles and icon | 11.5 / 52.8 KB | 11.5 / 52.8 KB | 3.9 / 1 486 KB |
+| `GET /` latency, median of 30 | 10.8 ms | 10.3 ms | 3.0 ms |
+| State directory after the run | 12 KB | 12 KB | 59 MB |
+
+Both sides run with every extension they ship loaded: 40 on Ultimate in
+Agel, the reference's own set. Before the extensions, Ultimate in Agel
+booted in 70 ms with 6.0 MiB idle (Rust host), sent 4.0 KB per call and
+served `GET /` in 4.8 ms. The 40 extension files add about 18 MiB of
+parsed code and closures, the page gained the panels, status items and
+composer buttons, and the prompt gained the extensions' tools and text.
+
+Notes on reading these:
+
+- About 8 ms of every journal commit is the drive flush (`F_FULLFSYNC`),
+  and a turn makes three to six commits; that is most of an Agel turn.
+- The TypeScript Ultimate's memory is the supervisor, the core and its
+  embedded Vite; its boot includes starting the supervisor and loading
+  every extension. Its state directory includes SQLite databases and the
+  lander's clone of the project.
+- The TypeScript page is a static `index.html` and a 1.48 MB JavaScript
+  app that renders in the browser; Ultimate in Agel renders HTML on the
+  server, so its `GET /` does more work and its pushes carry HTML.
+- Both send the system prompt and transcript on every call. The
+  TypeScript prompt is larger because it carries its tool schemas and
+  longer instructions.
+
+**A live task.** Same project (a `main.py` printing `area(6, 7)`), same
+model (Claude Haiku 5.5 through Claude Code's login), same message: "What
+does main.py print? Run it to check, then answer with just the output."
+One run each.
+
+| | Ultimate in Agel (Rust host) | TypeScript Ultimate |
+|---|---|---|
+| Answer | `42`, after running `python3 main.py` and reading the file | `42`, after running it |
+| Wall time, send to answer | 5.5 s | 3.7 s |
+| Model calls | 2 | 2 |
+| Prompt tokens per call (input + cache read + cache write) | about 1 900 | about 20 000 |
+| Output tokens | 107 | 75 |
+| Cost at API prices, as reported | $0.00056 | $0.00426 |
+
+Ultimate in Agel starts a `claude -p` process for each model call, about a
+second each; that is the gap in wall time. Measuring this found that
+`claude -p` loaded the machine's MCP servers on every call (about 170 000
+cached tokens, $0.014 a call here); the provider now passes
+`--strict-mcp-config`.
 
 ### Journal and boot
 
@@ -162,15 +309,14 @@ cached transcript to a fresh render, including the over-budget path.
 
 | | Ultimate in Agel | Ultimate (TypeScript, `c6c568f`) |
 |---|---|---|
-| Harness source | 1 575 lines of Agel (1 158 without comments and blank lines), plus 42 lines of agent definitions | 6 301 (server) + 5 267 (lib) lines of TypeScript, plus about 24 500 in the extensions that match the ported scope (subagents, lineage, conversations, coding-tools, codemode, workspaces, models). The whole repository, tests included, is 149 686 lines of `.ts` |
-| Runtime | One host binary: Rust `agel-host` 1.07 MB, or Nim `agel` 299 KB | Node.js plus `node_modules` (not installed or measured here) |
-| Third-party packages | Rust: 4 crates (`libc`, `stacker`, `psm`, `cfg-if`). Nim: none (standard library only) | 42 direct dependencies, 6 dev dependencies, 565 packages in `pnpm-lock.yaml` |
-| Host implementation | Rust: 808 lines (`agel-host`) over the shared `agel-core` crate. Nim: 1 322 lines for the whole language and host | — |
+| Harness source, web UI included | 3 331 lines of Agel (2 523 without comments and blank lines), of which 1 667 are the web server, renderer, Markdown, HTTP, built-in extensions and the `openai` provider; 448 lines of CSS and JavaScript (33 KB); 60 lines of agent and skill definitions | 6 301 (server) + 5 267 (lib) + 16 302 (web) lines of TypeScript and TSX, plus 98 665 in `extensions/`. The whole repository, tests included, is 149 686 lines of `.ts` |
+| Runtime | One host binary: Rust `agel-host` 1.18 MB, or Nim `agel` 340 KB | Node.js (256 MB installed for 26.14.0) plus `node_modules` (664 MB) |
+| Third-party packages | Rust: 4 crates (`libc`, `stacker`, `psm`, `cfg-if`). Nim: none (standard library only) | 42 direct dependencies, 427 packages installed |
+| Host implementation | Rust: 1 366 lines (`agel-host`, event words included) over the shared `agel-core` crate. Nim: 1 717 lines for the whole language and host | — |
 
 The two line counts are not like for like. The TypeScript lines include
-features the Agel version leaves out (see Not ported), types, and UI-facing
-code inside the matching extensions. Counting only the server and lib, it
-is still about ten times the Agel harness.
+features the Agel version leaves out (see Not ported), types, and a client
+app that renders in the browser.
 
 ### Evaluator, before and after persistent lists
 

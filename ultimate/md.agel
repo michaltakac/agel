@@ -1,0 +1,203 @@
+; Ultimate in Agel — Markdown to HTML for replies, notes and reports.
+;
+; The subset models write: ATX headings, paragraphs, bullet and numbered
+; lists (nested by indentation), fenced code, block quotes, pipe tables,
+; rules, and inline code, bold, italics, strikethrough, links and
+; autolinks. `#12` and `#12/34` become links to that conversation, as in
+; the original UI. All text is HTML-escaped before any tag is added, and
+; only http(s), mailto and relative links are kept.
+
+(def md (fn (text) (text/join (md-blocks (lines (text/replace-all (text-of text) "\r" "")) nil) "\n")))
+
+(def blank? (fn (line) (= (text/trim line) "")))
+(def indent-of (fn (line) (indent-loop line 0)))
+(def indent-loop (fn (line i) (if (if (< i (size line)) (= (text-byte line i) 32) #f) (indent-loop line (+ i 1)) i)))
+(def dedent (fn (line n) (text-slice line (min2 n (indent-of line)) (size line))))
+
+(def fence? (fn (line) (starts-with? (text/trim line) "```")))
+(def heading-level (fn (line) (heading-loop line 0)))
+(def heading-loop (fn (line i)
+  (if (if (< i (size line)) (= (text-byte line i) 35) #f) (heading-loop line (+ i 1))
+      (if (if (< 0 i) (if (< i 7) (if (< i (size line)) (= (text-byte line i) 32) #f) #f) #f) i 0))))
+(def bullet? (fn (line)
+  (let ((t (text-slice line (indent-of line) (size line))))
+    (any? (fn (m) (starts-with? t m)) (list "- " "* " "+ ")))))
+(def ordered-marker (fn (line)
+  (let ((t (text-slice line (indent-of line) (size line))))
+    (let ((dot (text/find t ". " 0)))
+      (if (nil? dot) nil (if (< 0 dot) (if (< dot 4) (if (some? (text->int (text-slice t 0 dot))) (+ (indent-of line) dot 2) nil) nil) nil))))))
+(def rule? (fn (line)
+  (let ((t (text/replace-all (text/trim line) " " "")))
+    (if (< 2 (size t)) (any? (fn (c) (= (text/replace-all t c "") "")) (list "-" "*" "_")) #f))))
+(def table-row? (fn (line) (starts-with? (text/trim line) "|")))
+(def table-sep? (fn (line)
+  (if (table-row? line) (= (text/replace-all (text/replace-all (text/replace-all (text/replace-all (text/trim line) "|" "") "-" "") ":" "") " " "") "") #f)))
+(def block-start? (fn (line next)
+  (if (fence? line) #t
+      (if (< 0 (heading-level line)) #t
+          (if (bullet? line) #t
+              (if (some? (ordered-marker line)) #t
+                  (if (starts-with? (text/trim line) ">") #t
+                      (if (rule? line) #t
+                          (if (table-row? line) (if next (table-sep? next) #f) #f)))))))))
+
+(def md-blocks (fn (ls acc)
+  (if (empty? ls) (reverse acc)
+      (let ((line (car ls)) (next (if (empty? (cdr ls)) nil (second ls))))
+        (if (blank? line) (md-blocks (cdr ls) acc)
+        (if (fence? line) (md-fence (cdr ls) (text/trim (text-after (text/trim line) "```")) nil acc)
+        (if (< 0 (heading-level line))
+            (let ((n (heading-level line)))
+              (md-blocks (cdr ls) (cons (say (list "<h" n ">" (md-inline (text/trim (text-slice line n (size line)))) "</h" n ">")) acc)))
+        (if (rule? line) (md-blocks (cdr ls) (cons "<hr>" acc))
+        (if (if (table-row? line) (if next (table-sep? next) #f) #f) (md-table (drop ls 2) (table-cells line) nil acc)
+        (if (starts-with? (text/trim line) ">") (md-quote ls nil acc)
+        (if (bullet? line) (md-list ls 'ul (indent-of line) nil acc)
+        (if (some? (ordered-marker line)) (md-list ls 'ol (indent-of line) nil acc)
+            (md-paragraph ls nil acc)))))))))))))
+
+(def md-fence (fn (ls lang body acc)
+  (if (if (empty? ls) #t (fence? (car ls)))
+      (md-blocks (if (empty? ls) nil (cdr ls))
+                 (cons (let ((custom (get-or *fence-renderers* lang nil)))
+                         (if custom (with-handler (* p) (fence-html lang body) (custom (unlines (reverse body)))) (fence-html lang body)))
+                       acc))
+      (md-fence (cdr ls) lang (cons (car ls) body) acc))))
+
+(def fence-html (fn (lang body)
+  (str (list "<pre><code" (if (= lang "") "" (cat " data-lang=\"" (cat (html-escape lang) "\""))) ">"
+             (html-escape (unlines (reverse body))) "</code></pre>"))))
+; Fenced blocks an extension renders: language -> (fn (text) html).
+(def *fence-renderers* (dict))
+(def deffence (fn (lang f) (def *fence-renderers* (assoc *fence-renderers* lang f))))
+
+(def md-paragraph (fn (ls body acc)
+  (if (if (empty? ls) #t (if (blank? (car ls)) #t (if (empty? body) #f (block-start? (car ls) (if (empty? (cdr ls)) nil (second ls))))))
+      (md-blocks ls (cons (str (list "<p>" (md-inline (text/join (map-list text/trim (reverse body)) "\n")) "</p>")) acc))
+      (md-paragraph (cdr ls) (cons (car ls) body) acc))))
+
+(def md-quote (fn (ls body acc)
+  (if (if (empty? ls) #f (starts-with? (text/trim (car ls)) ">"))
+      (let ((t (text-after (text/trim (car ls)) ">")))
+        (md-quote (cdr ls) (cons (if (starts-with? t " ") (text-after t " ") t) body) acc))
+      (md-blocks ls (cons (str (list "<blockquote>" (text/join (md-blocks (reverse body) nil) "\n") "</blockquote>")) acc)))))
+
+; A list: items at this indent, each with the lines indented under it.
+(def item-marker-end (fn (line kind)
+  (if (= kind 'ul) (+ (indent-of line) 2) (ordered-marker line))))
+(def same-kind? (fn (line kind) (if (= kind 'ul) (bullet? line) (some? (ordered-marker line)))))
+
+(def md-list (fn (ls kind indent items acc)
+  (if (if (empty? ls) #f (if (= (indent-of (car ls)) indent) (same-kind? (car ls) kind) #f))
+      (let ((first (car ls)))
+        (let ((taken (item-body (cdr ls) (+ indent 1) nil)))
+          (md-list (car taken) kind indent
+                   (cons (cons (text-slice first (item-marker-end first kind) (size first)) (second taken)) items) acc)))
+      (md-blocks ls (cons (str (list "<" kind ">"
+                                     (str (map-list (fn (item) (cat "<li>" (cat (render-item item) "</li>"))) (reverse items)))
+                                     "</" kind ">"))
+                          acc)))))
+
+; Lines that belong to the item: indented deeper, or blank between them.
+(def item-body (fn (ls min body)
+  (if (empty? ls) (list nil (reverse body))
+      (let ((line (car ls)))
+        (if (blank? line)
+            (if (if (empty? (cdr ls)) #f (<= min (indent-of (second ls))))
+                (item-body (cdr ls) min (cons line body))
+                (list ls (reverse body)))
+            (if (<= min (indent-of line)) (item-body (cdr ls) min (cons line body)) (list ls (reverse body))))))))
+
+(def <= (fn (a b) (not (< b a))))
+
+(def render-item (fn (item)
+  (let ((head (md-inline (text/trim (car item)))) (rest (cdr item)))
+    (if (empty? rest) head
+        (let ((n (min-indent rest)))
+          (cat head (text/join (md-blocks (map-list (fn (l) (dedent l n)) rest) nil) "")))))))
+(def min-indent (fn (ls) (fold (fn (m l) (if (blank? l) m (min2 m (indent-of l)))) 1000 ls)))
+
+(def table-cells (fn (line)
+  (let ((t (text/trim line)))
+    (let ((inner (text-slice t 1 (if (ends-with? t "|") (- (size t) 1) (size t)))))
+      (map-list text/trim (text/split inner "|"))))))
+
+(def md-table (fn (ls head rows acc)
+  (if (if (empty? ls) #f (table-row? (car ls)))
+      (md-table (cdr ls) head (cons (table-cells (car ls)) rows) acc)
+      (md-blocks ls (cons (str (list "<div class=\"table\"><table><thead><tr>"
+                                     (str (map-list (fn (c) (cat "<th>" (cat (md-inline c) "</th>"))) head))
+                                     "</tr></thead><tbody>"
+                                     (str (map-list (fn (row) (cat "<tr>" (cat (str (map-list (fn (c) (cat "<td>" (cat (md-inline c) "</td>"))) row)) "</tr>")))
+                                                    (reverse rows)))
+                                     "</tbody></table></div>"))
+                          acc)))))
+
+; ---- inline
+
+(def md-inline (fn (s) (md-code-spans (html-escape s))))
+
+(def md-code-spans (fn (s)
+  (let ((open (text/find s "`" 0)))
+    (if (nil? open) (md-emphasis s)
+        (let ((close (text/find s "`" (+ open 1))))
+          (if (nil? close) (md-emphasis s)
+              (str (list (md-emphasis (text-slice s 0 open))
+                         "<code>" (text-slice s (+ open 1) close) "</code>"
+                         (md-code-spans (text-slice s (+ close 1) (size s)))))))))))
+
+(def md-emphasis (fn (s)
+  (md-mentions (md-links (md-pair (md-pair (md-pair (md-pair s "**" "strong") "__" "strong") "~~" "del") "*" "em")))))
+
+(def space-byte? (fn (s i) (if (< i 0) #t (if (< i (size s)) (member? (text-byte s i) (list 32 10 9)) #t))))
+
+; Pairs of a marker around text that does not start or end with a space.
+(def md-pair (fn (s mark tag)
+  (let ((open (text/find s mark 0)))
+    (if (nil? open) s
+        (let ((close (text/find s mark (+ open (size mark) 1))))
+          (if (if (nil? close) #t (if (space-byte? s (+ open (size mark))) #t (space-byte? s (- close 1)))) s
+              (str (list (text-slice s 0 open) "<" tag ">" (text-slice s (+ open (size mark)) close) "</" tag ">"
+                         (md-pair (text-slice s (+ close (size mark)) (size s)) mark tag)))))))))
+
+(def safe-url? (fn (u)
+  (if (starts-with? u "http://") #t
+      (if (starts-with? u "https://") #t
+          (if (starts-with? u "mailto:") #t
+              (if (starts-with? u "/") #t (if (starts-with? u "?") #t (starts-with? u "#"))))))))
+
+(def md-links (fn (s)
+  (let ((open (text/find s "[" 0)))
+    (if (nil? open) (md-autolinks s)
+        (let ((mid (text/find s "](" open)))
+          (if (nil? mid) (md-autolinks s)
+              (let ((close (text/find s ")" mid)))
+                (if (nil? close) (md-autolinks s)
+                    (let ((label (text-slice s (+ open 1) mid)) (url (text-slice s (+ mid 2) close)))
+                      (if (if (nil? (text/find label "[" 0)) (safe-url? url) #f)
+                          (str (list (md-autolinks (text-slice s 0 open))
+                                     "<a href=\"" url "\" target=\"_blank\" rel=\"noopener\">" label "</a>"
+                                     (md-links (text-slice s (+ close 1) (size s)))))
+                          (str (list (md-autolinks (text-slice s 0 (+ open 1))) (md-links (text-slice s (+ open 1) (size s)))))))))))))))
+
+(def url-end (fn (s i) (if (if (< i (size s)) (not (member? (text-byte s i) (list 32 10 9 60 41))) #f) (url-end s (+ i 1)) i)))
+(def md-autolinks (fn (s)
+  (let ((at (text/find s "https://" 0)))
+    (if (if (nil? at) #t (if (< 0 at) (= (text-byte s (- at 1)) 34) #f)) s
+        (let ((end (url-end s at)))
+          (let ((url (text-slice s at end)))
+            (str (list (text-slice s 0 at) "<a href=\"" url "\" target=\"_blank\" rel=\"noopener\">" url "</a>"
+                       (md-autolinks (text-slice s end (size s)))))))))))
+
+; #12 or #12/34 after a space or at the start becomes a conversation link.
+(def digits-end (fn (s i) (if (if (< i (size s)) (digit? (text-byte s i)) #f) (digits-end s (+ i 1)) i)))
+(def md-mentions (fn (s) (mentions-loop s 0 nil)))
+(def mentions-loop (fn (s from acc)
+  (let ((at (text/find s "#" from)))
+    (if (nil? at) (str (reverse (cons (text-slice s from (size s)) acc)))
+        (let ((end (digits-end s (+ at 1))))
+          (if (if (< (+ at 1) end) (if (= at 0) #t (member? (text-byte s (- at 1)) (list 32 10 40 9))) #f)
+              (let ((id (text-slice s (+ at 1) end)))
+                (mentions-loop s end (cons (str (list "<a class=\"mention\" href=\"?conversation=" id "\" data-nav>#" id "</a>"))
+                                           (cons (text-slice s from at) acc))))
+              (mentions-loop s (+ at 1) (cons (text-slice s from (+ at 1)) acc))))))))

@@ -44,6 +44,7 @@
   (let ((kind (car record)) (args (cdr record)))
     (if (= kind 'conv) (apply-conv args)
     (if (= kind 'entry) (apply-entry args)
+    (if (= kind 'entry-at) (let ((id (apply-entry (cdr args)))) (set-st 'times (assoc (or2 (st 'times) (dict)) id (car args))) id)
     (if (= kind 'ready) (set-conv (car args) 'ready (second args))
     (if (= kind 'status) (set-conv (car args) 'status (second args))
     (if (= kind 'memory) (apply-memory (car args) (second args) (third args))
@@ -57,7 +58,12 @@
     (if (= kind 'swap) (begin (set-st 'swap #t) (set-st 'swap-by (car args)))
     (if (= kind 'swap-done) (begin (set-st 'swap #f) (set-st 'swap-by nil))
     (if (= kind 'compacted) (set-conv (car args) 'compacted (second args))
-        nil)))))))))))))))))
+        (let ((applier (get *appliers* kind))) (if applier (applier args) nil))))))))))))))))))))
+
+; Record kinds added by other files (usage, questions, to-dos, plans, ...):
+; (defrecord 'kind (fn (args) ...)) applies them on commit and on replay.
+(def *appliers* (dict))
+(def defrecord (fn (kind applier) (def *appliers* (assoc *appliers* kind applier))))
 
 ; (conv id kind agent title parent owner starter cwd)
 (def apply-conv (fn (args)
@@ -120,10 +126,17 @@
     (def *commit-us* (+ *commit-us* (- (clock/us) start)))
     (let ((result (apply-record record)))
       (if *on-commit* (*on-commit* record result) nil)
+      (if (has-key? *hooks* 'commit) (fire 'commit record) nil)
       result))))
 
 ; Entries are the common record: the answer is the new entry's id.
-(def add-entry (fn (c role payload) (commit (cons 'entry (cons c (cons role payload))))))
+; In the web server, entries carry the time they were made, for the UI:
+; (entry-at epoch-ms conv role payload...) is an entry plus its time.
+(def *stamp* #f)
+(def add-entry (fn (c role payload)
+  (if *stamp* (commit (cons 'entry-at (cons (clock/epoch-ms) (cons c (cons role payload)))))
+      (commit (cons 'entry (cons c (cons role payload)))))))
+(def entry-time (fn (id) (get (st 'times) id)))
 
 (def journal-open (fn (path)
   (def *journal* path)

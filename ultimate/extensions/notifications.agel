@@ -1,0 +1,24 @@
+; notifications: tells you when @ultimate needs you or answers while the
+; page is in the background (the browser's Notification API), and with
+; the system's notifier when no page is open (osascript on macOS,
+; notify-send elsewhere). The original's Web Push to a phone needs VAPID
+; signing and TLS, which this port does not have.
+(defextension "notifications" "Desktop notifications when @ultimate needs you or answers." #t)
+
+(def notify-user! (fn (title text)
+  (if (empty? (map-keys *pages*))
+      (start-job (list "sh" "-c" (str (list "command -v osascript >/dev/null && osascript -e " (sh-quote (str (list "display notification " (json-quote text) " with title " (json-quote title))))
+                                            " || notify-send " (sh-quote title) " " (sh-quote text) " 2>/dev/null")))
+                 nil nil (fn (o e c) nil))
+      (broadcast "notify" (json-emit (dict "title" title "body" text))))))
+(on 'turn-end (fn (c) (if (= c *standing*) (notify-user! "Ultimate answered" (clip (strip-calls (text-of (car (entry-payload (car (conv-field c 'entries)))))) 180)) nil)))
+(on 'commit (fn (record)
+  (let ((parts (entry-parts record)))
+    (if (if parts (= (second parts) 'assistant) #f)
+        (if (any? (fn (call) (= (call-name call) "ask")) (second (third parts))) (notify-user! "Ultimate needs you" (cat "#" (cat (int->text (car parts)) " asks a question."))) nil)
+        nil))))
+(defclient "Ultimate.on('notify', (raw) => {
+  const m = JSON.parse(raw); if (!document.hidden || !('Notification' in window)) return;
+  const show = () => new Notification(m.title, { body: m.body, icon: '/favicon.svg' });
+  if (Notification.permission === 'granted') show(); else if (Notification.permission !== 'denied') Notification.requestPermission().then((p) => p === 'granted' && show());
+});")

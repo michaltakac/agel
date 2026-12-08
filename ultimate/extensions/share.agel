@@ -1,0 +1,16 @@
+; share: installable as an app, and a share target: text or a link shared
+; to Ultimate from another app becomes a message to @ultimate.
+(defextension "share" "Install as an app; things shared to it become messages to @ultimate." #t)
+(defhead "<link rel=\"manifest\" href=\"/manifest.webmanifest\"><meta name=\"theme-color\" content=\"#8b5cf6\">")
+(defroute "/manifest.webmanifest" (fn (request)
+  (response 200 "application/manifest+json"
+            (json-emit (dict "name" (cat "Ultimate · " (basename *project*)) "short_name" "Ultimate" "start_url" "/" "display" "standalone"
+                             "background_color" "#1c1c1f" "theme_color" "#8b5cf6"
+                             "icons" (list (dict "src" "/favicon.svg" "sizes" "any" "type" "image/svg+xml"))
+                             "share_target" (dict "action" "/share" "method" "GET" "params" (dict "title" "title" "text" "text" "url" "url"))))
+            nil)))
+(defroute "/share" (fn (request)
+  (let ((q (get request 'query)))
+    (let ((text (text/trim (text/join (filter (fn (x) (not (= x ""))) (list (get-or q "title" "") (get-or q "text" "") (get-or q "url" ""))) "\n"))))
+      (if (= text "") nil (input *standing* (cat "[shared]\n" text)))
+      (response 303 "text/plain" "" "Location: /\r\n")))))

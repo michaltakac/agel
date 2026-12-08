@@ -11,7 +11,9 @@
   (reverse (car (fold (fn (acc rec)
                         (if (= (second rec) 'entry)
                             (list (cons (cons (second acc) (cdr (cdr rec))) (car acc)) (+ (second acc) 1))
-                            acc))
+                            (if (= (second rec) 'entry-at)
+                                (list (cons (cons (second acc) (cdr (cdr (cdr rec)))) (car acc)) (+ (second acc) 1))
+                                acc)))
                       (list nil 1) (journal-records))))))
 
 (def entries (fn (c) (filter (fn (e) (= (second e) c)) (all-entries))))

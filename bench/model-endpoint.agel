@@ -1,0 +1,125 @@
+; A scripted OpenAI-compatible chat endpoint, for benchmarks: Ultimate in
+; Agel (openai provider) and the TypeScript Ultimate (a Pi provider) talk
+; to the same server, so a turn costs both the same round trip.
+;
+;   agel-host ultimate/prelude.agel ultimate/json.agel ultimate/http.agel \
+;     bench/model-endpoint.agel -- PORT [MODE]
+;
+; Prints "endpoint: http://127.0.0.1:PORT/v1". Every request is answered at
+; once with a streamed reply:
+;   GET /control/MODE switches the mode; GET /control/stats answers the
+;   model calls and request bytes since the last stats, and resets them.
+;   MODE text  (default) "Done." for every turn
+;   MODE bash  a turn that follows a user message runs one shell command
+;              (`true`), the next turn answers "Done."
+; A client that sends "tools" (Pi) gets an OpenAI tool call; one that does
+; not (Ultimate in Agel) gets a ```call block in the text. Usage is sent in
+; the last chunk: prompt tokens estimated as bytes / 4.
+
+(def *mode* "text")
+(def *served* 0)
+(def *calls* 0)
+(def *request-bytes* 0)
+
+(def chunk (fn (delta finish)
+  (str (list "data: " (json-emit (dict "id" "scripted" "object" "chat.completion.chunk" "created" 0 "model" "scripted-1"
+                                       "choices" (list (dict "index" 0 "delta" delta "finish_reason" finish))))
+             "\n\n"))))
+
+; Usage goes in a final chunk with an empty choices list, as OpenAI sends
+; it (an empty Agel list is nil, so that part is written out by hand).
+(def usage-chunk (fn (prompt-bytes reply)
+  (str (list "data: {\"id\":\"scripted\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"scripted-1\",\"choices\":[],\"usage\":"
+             (json-emit (dict "prompt_tokens" (/ prompt-bytes 4) "completion_tokens" (+ 1 (/ (size reply) 4))
+                              "total_tokens" (+ (/ prompt-bytes 4) 1 (/ (size reply) 4))))
+             "}\n\n"))))
+
+(def message-text (fn (m)
+  (let ((content (get m "content")))
+    (if (= (type-of content) 'string) content
+        (if (= (type-of content) 'list) (str (map-list (fn (part) (or2 (get part "text") "")) content)) "")))))
+
+; Did the last turn end with a tool result (so this turn should finish)?
+(def after-tool? (fn (body)
+  (let ((last (last (get body "messages"))))
+    (if (= (get last "role") "tool") #t
+        (let ((text (message-text last)))
+          ; Ultimate in Agel sends one user message: the transcript.
+          (let ((result (text/find-last text "\n[result ")) (user (text/find-last text "\n[user]")))
+            (if result (if user (< user result) #t) #f)))))))
+
+(def text/find-last (fn (t needle) (find-last-loop t needle 0 nil)))
+(def find-last-loop (fn (t needle from found)
+  (let ((at (text/find t needle from))) (if (nil? at) found (find-last-loop t needle (+ at 1) at)))))
+
+(def stream-reply (fn (body bytes)
+  (let ((tools (some? (get body "tools"))) (call (if (= *mode* "bash") (not (after-tool? body)) #f)))
+    (str (list
+      (if call
+          (if tools
+              (cat (chunk (dict "role" "assistant" "content" "") nil)
+                   (chunk (dict "tool_calls" (list (dict "index" 0 "id" (say (list "call_" *served*)) "type" "function"
+                                                         "function" (dict "name" "bash" "arguments" (json-emit (dict "command" "true"))))))
+                          nil))
+              (chunk (dict "role" "assistant" "content" "Running it.\n```call\n(bash \"true\")\n```") nil))
+          (chunk (dict "role" "assistant" "content" "Done.") nil))
+      (if (if call tools #f) (chunk (dict) "tool_calls") "")
+      (if call (if tools "" (chunk (dict) "stop")) (chunk (dict) "stop"))
+      (usage-chunk bytes (if call "call" "Done."))
+      "data: [DONE]\n\n")))))
+
+; The same replies in the Claude Messages API's event stream, for the
+; anthropic provider (settings anthropicBaseUrl).
+(def anthropic-sse (fn (name data) (str (list "event: " name "\ndata: " (json-emit data) "\n\n"))))
+(def anthropic-reply (fn (body bytes)
+  (let ((call (if (= *mode* "bash") (not (after-tool? body)) #f)))
+    (let ((text (if call "Running it.\n```call\n(bash \"true\")\n```" "Done.")))
+      (str (list (anthropic-sse "message_start" (dict "type" "message_start" "message" (dict "id" "msg_scripted" "type" "message" "role" "assistant" "model" (get body "model")
+                                                                                        "usage" (dict "input_tokens" (/ bytes 4) "output_tokens" 1 "cache_read_input_tokens" 0 "cache_creation_input_tokens" 0))))
+                 (anthropic-sse "content_block_start" (dict "type" "content_block_start" "index" 0 "content_block" (dict "type" "text" "text" "")))
+                 (anthropic-sse "content_block_delta" (dict "type" "content_block_delta" "index" 0 "delta" (dict "type" "text_delta" "text" text)))
+                 (anthropic-sse "content_block_stop" (dict "type" "content_block_stop" "index" 0))
+                 (anthropic-sse "message_delta" (dict "type" "message_delta" "delta" (dict "stop_reason" "end_turn") "usage" (dict "output_tokens" (+ 1 (/ (size text) 4)))))
+                 (anthropic-sse "message_stop" (dict "type" "message_stop"))))))))
+
+(def answer (fn (h request)
+  (def *served* (+ *served* 1))
+  (let ((body (with-handler (* p) (dict) (json-parse (get request 'body)))))
+    (if (= (get request 'path) "/control/stats")
+        (begin (net/send h (json-response 200 (dict "calls" *calls* "requestBytes" *request-bytes*)))
+               (def *calls* 0) (def *request-bytes* 0))
+    (if (starts-with? (get request 'path) "/control/")
+        (begin (def *mode* (text-after (get request 'path) "/control/")) (net/send h (text-response 200 *mode*)))
+    (if (ends-with? (get request 'path) "/models")
+        (net/send h (json-response 200 (dict "object" "list" "data" (list (dict "id" "scripted-1" "object" "model")))))
+        (let ((sse (if (ends-with? (get request 'path) "/v1/messages") (anthropic-reply body (size (get request 'body))) (stream-reply body (size (get request 'body))))))
+          (def *calls* (+ *calls* 1))
+          (def *request-bytes* (+ *request-bytes* (size (get request 'body))))
+          (net/send h (str (list "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
+                                 "Content-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse))))))))
+  (net/close h)))
+
+(def *bufs* (dict))
+(def serve (fn (l)
+  (let ((ready (io/wait (cons l (map-keys *bufs*)) nil)))
+    (accept-all l)
+    (each (fn (h)
+            (if (has-key? *bufs* h)
+                (let ((text (net/recv h)))
+                  (if (nil? text) (begin (def *bufs* (dissoc *bufs* h)) (net/close h))
+                      (let ((buf (cat (get *bufs* h) text)))
+                        (let ((taken (http-take buf)))
+                          (if (nil? taken) (def *bufs* (assoc *bufs* h buf))
+                              (begin (def *bufs* (dissoc *bufs* h)) (answer h (car taken))))))))
+                nil))
+          ready)
+    (serve l))))
+
+(def accept-all (fn (l)
+  (let ((h (net/accept l))) (if (nil? h) nil (begin (def *bufs* (assoc *bufs* h "")) (accept-all l))))))
+
+(def main (fn (args)
+  (def *mode* (or2 (second args) "text"))
+  (let ((l (net/listen (or2 (text->int (or2 (car args) "0")) 0))))
+    (if (nil? l) (begin (io/eprint "endpoint: the port is taken\n") 1)
+        (begin (io/print (say (list "endpoint: http://127.0.0.1:" (net/port l) "/v1\n"))) (serve l))))))

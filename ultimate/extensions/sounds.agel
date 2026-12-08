@@ -1,0 +1,26 @@
+; sounds: a short soft tone when @ultimate needs you, answers, or lands
+; work. Synthesised in the page (WebAudio); nothing is downloaded.
+(defextension "sounds" "A soft sound when @ultimate needs you, answers, or lands work." #t)
+
+(def sound! (fn (kind) (if (choice "sounds-muted" #f) nil (broadcast "sound" kind))))
+(on 'turn-end (fn (c) (if (= c *standing*) (sound! "answer") nil)))
+(on 'commit (fn (record)
+  (if (if (= (car record) 'landing) (= (third record) 'landed) #f) (sound! "landed")
+      (let ((parts (entry-parts record)))
+        (if (if parts (= (second parts) 'assistant) #f)
+            (if (any? (fn (call) (= (call-name call) "ask")) (second (third parts))) (sound! "question") nil)
+            nil)))))
+(defaction "sounds-toggle" (fn (body page) (choose! "sounds-muted" (not (choice "sounds-muted" #f)))))
+(defcommand "Ultimate" "Sounds: mute or unmute" "post:/api/sounds-toggle" "")
+(defclient "Ultimate.on('sound', (kind) => {
+  try {
+    const ctx = Ultimate.audio || (Ultimate.audio = new AudioContext());
+    const notes = { answer: [660, 880], question: [880, 660, 880], landed: [523, 659, 784] }[kind] || [660];
+    notes.forEach((f, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + i * 0.12;
+      o.type = 'sine'; o.frequency.value = f; g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.08, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+      o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.3);
+    });
+  } catch (_) {}
+});")

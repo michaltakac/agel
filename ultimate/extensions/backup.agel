@@ -1,0 +1,34 @@
+; backup: encrypted backups of this project's state (the journal and its
+; files) to a folder or a server you run yourself, once a day and on
+; demand. tar and openssl (AES-256, PBKDF2) do the work; the passphrase is
+; the ULTIMATE_BACKUP_KEY secret. Settings: "backup": {"to": "/path" or
+; "https://host/upload/"}; an https target gets a PUT through curl.
+(defextension "backup" "Encrypted daily backups of the project's state to a folder or your own server." #t)
+
+(def backup-to (fn () (get-or (get-or *settings* "backup" (dict)) "to" nil)))
+(def *last-backup* nil)
+(def run-backup! (fn ()
+  (let ((key (secret "ULTIMATE_BACKUP_KEY")) (to (backup-to)))
+    (if (if (nil? key) #t (nil? to)) (toast! "Backups need settings backup.to and the ULTIMATE_BACKUP_KEY secret.")
+        (let ((name (str (list (basename *project*) "-" (today) "-" (clock/epoch-ms) ".tar.gz.enc"))))
+          (let ((dest (if (starts-with? to "http") (path-join *home* (cat "../" name)) (path-join to name))))
+            (if (starts-with? to "http") nil (fs/mkdir to))
+            (start-job (list "sh" "-c" (str (list "tar -czf - -C " (sh-quote *home*) " . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:ULTIMATE_BACKUP_KEY -out " (sh-quote dest)
+                                                  (if (starts-with? to "http") (str (list " && curl -sSf -T " (sh-quote dest) " " (sh-quote (cat to name)) " && rm " (sh-quote dest))) ""))))
+                       nil nil
+                       (fn (out err code)
+                         (def *last-backup* (list (clock/epoch-ms) (= code 0) (if (= code 0) name (clip err 300))))
+                         (toast! (if (= code 0) (cat "Backed up: " name) (cat "Backup failed: " (clip err 200))))))))))))
+; the passphrase reaches openssl through the environment, not argv
+(def *backup-start-job* start-job)
+(def start-job (fn (argv cwd stdin done)
+  (if (if (= (car argv) "sh") (contains? (text-of (third argv)) "env:ULTIMATE_BACKUP_KEY") #f)
+      (*backup-start-job* (list "sh" "-c" (str (list "export ULTIMATE_BACKUP_KEY=" (sh-quote (or2 (secret "ULTIMATE_BACKUP_KEY") "")) "; " (third argv)))) cwd stdin done)
+      (*backup-start-job* argv cwd stdin done))))
+(on 'tick (fn (now)
+  (if (if (backup-to) (< 86400000 (- now (or2 (get-or (map-of 'fired) "backup" nil) 0))) #f)
+      (begin (commit (list 'fired "backup" now)) (run-backup!))
+      nil)))
+(defaction "backup" (fn (body page) (run-backup!)))
+(defcommand "Ultimate" "Back up now" "post:/api/backup" "")
+(defstatus (fn () (if (if *last-backup* (not (second *last-backup*)) #f) "<span class=\"warn-text\">⚠ backup failed</span>" "")))

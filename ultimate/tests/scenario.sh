@@ -19,7 +19,7 @@ case "$host" in /*) ;; *) host="$root/$host" ;; esac
 host2=${AGEL_HOST2:-$host}
 case "$host2" in /*) ;; *) host2="$root/$host2" ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-scenario.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+trap '[ -n "${KEEP:-}" ] || rm -rf "$work"' EXIT
 export GIT_AUTHOR_NAME=Agel GIT_AUTHOR_EMAIL=agel@example.invalid
 export GIT_COMMITTER_NAME=Agel GIT_COMMITTER_EMAIL=agel@example.invalid
 export GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" GIT_COMMITTER_DATE="2026-01-01T00:00:00Z"

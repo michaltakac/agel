@@ -26,7 +26,8 @@ It needs Nim 2.x (`brew install nim`). The binary is not committed.
 
 `agel host FILE... [-- ARG...]` runs programs with the [host
 contract](../../docs/host-contract.md): files, processes, clock, text search,
-and read/print/eval, under the same names and with the same answers as the
+read/print/eval, and the event words (sockets, background processes and
+`io/wait`, on non-blocking descriptors and `poll` in one thread), under the same names and with the same answers as the
 Rust `agel-host`. [Ultimate in Agel](../../docs/ultimate-in-agel.md) runs on
 it, and every one of its suites passes here:
 

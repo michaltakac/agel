@@ -1,0 +1,671 @@
+; Ultimate in Agel — the web UI, rendered as HTML on the server.
+;
+; The page has the original's regions: top bar, sidebar (the forest),
+; the conversation (header, transcript, live status, composer), the right
+; panel, the status bar, the command palette and dialogs. Each region is a
+; function of the committed state plus what is in flight, so the server
+; can re-render a region and send it only when its HTML changed.
+; A transcript is a list of blocks (an assistant reply with its tool
+; calls, or a single entry); blocks are cached by their last entry, so a
+; long conversation is not re-rendered when one entry is added.
+
+(def e (fn (x) (html-escape x)))
+(def attr (fn (name value) (str (list " " name "=\"" (e value) "\""))))
+
+; ---- small facts for display
+
+(def home-short (fn (path)
+  (let ((home (env/get "HOME"))) (if (if home (starts-with? path home) #f) (cat "~" (text-after path home)) path))))
+
+(def short-path (fn (path)
+  (let ((parts (text/split (home-short path) "/")))
+    (if (< 4 (count parts)) (str (list (car parts) "/…/" (text/join (take-last parts 2) "/"))) (home-short path)))))
+
+(def ago (fn (ms)
+  (if (nil? ms) ""
+      (let ((s (/ (- (clock/epoch-ms) ms) 1000)))
+        (if (< s 60) "now" (if (< s 3600) (say (list (/ s 60) "m")) (if (< s 86400) (say (list (/ s 3600) "h")) (say (list (/ s 86400) "d")))))))))
+
+(def clock-time (fn (ms)
+  (if (nil? ms) ""
+      (let ((offset (or2 (text->int (or2 (env/get "ULTIMATE_TZ_MINUTES") "")) 0)))
+        (let ((mins (/ (+ ms (* offset 60000)) 60000)))
+          (let ((day (- mins (* (/ mins 1440) 1440))))
+            (say (list (pad2 (/ day 60)) ":" (pad2 (- day (* (/ day 60) 60)))))))))))
+
+(def last-time (fn (c) (let ((last (last-entry c))) (if last (entry-time (entry-id last)) nil))))
+
+(def kilo (fn (n) (if (< n 1000) (int->text n) (if (< n 1000000) (say (list (/ n 1000) "." (/ (- n (* (/ n 1000) 1000)) 100) "k")) (say (list (/ n 1000000) "." (/ (- n (* (/ n 1000000) 1000000)) 100000) "M"))))))
+(def dollars (fn (micro) (let ((mills (/ micro 1000))) (say (list "$" (/ mills 1000) "." (zero-pad (- mills (* (/ mills 1000) 1000)) 3))))))
+(def zero-pad (fn (n width) (let ((t (int->text n))) (if (< (size t) width) (zero-pad-text (cat "0" t) width) t))))
+(def zero-pad-text (fn (t width) (if (< (size t) width) (zero-pad-text (cat "0" t) width) t)))
+(def percent (fn (num den) (if (= den 0) "0.0" (let ((t (/ (* num 1000) den))) (say (list (/ t 10) "." (- t (* (/ t 10) 10))))))))
+
+(def conv-label (fn (c)
+  (let ((kind (conv-field c 'kind)))
+    (if (= kind 'standing) "agent" (if (= kind 'branch) "branch · coordinator" (if (= kind 'root) "history" (if (= kind 'side) "side chat" (symbol->text kind))))))))
+
+(def conv-title (fn (c) (or2 (conv-field c 'title) (say (list "#" c)))))
+
+(def conv-state (fn (c)
+  (if (waiting-on-user c) 'waits
+      (if (busy? c) 'working
+          (if (= (conv-field c 'status) 'concluded) 'concluded 'idle)))))
+
+(def state-text (fn (c)
+  (let ((s (conv-state c)))
+    (if (= s 'waits) "waits on you"
+        (if (= s 'working)
+            (let ((op (get *inflight* c)))
+              (if (if op (some? (get op 'child)) #f) (say (list "subagent #" (get op 'child) " working")) (or2 (phase-of c) "working")))
+            (symbol->text s))))))
+
+(def nav-attrs (fn (c) (str (list " href=\"?conversation=" c "\" data-nav"))))
+
+; ---- top bar
+
+(def render-topbar (fn (page)
+  (let ((surface (get page 'surface)) (inbox (count (open-questions))))
+    (str (list "<header class=\"topbar\" id=\"topbar\">"
+               "<a class=\"wordmark\"" (nav-attrs *standing*) ">ULTIMATE</a>"
+               "<span class=\"project-chip\">agel · <b>" (e (basename *project*)) "</b></span>"
+               "<nav class=\"surfaces\">"
+               (str (map-list (fn (s) (str (list "<a href=\"?surface=" s "\" data-nav" (if (= surface s) " class=\"on\"" "") ">" s
+                                                 (if (if (= s "inbox") (< 0 inbox) #f) (say (list "<span class=\"count\">" inbox "</span>")) "")
+                                                 "</a>")))
+                              (append (list "agent" "inbox" "system" "review" "memory") (map-list car (live-surfaces)))))
+               "</nav><span class=\"spacer\"></span>"
+               "<button class=\"cmdk\" data-action=\"palette\">commands <kbd>⌘</kbd><kbd>K</kbd></button>"
+               "</header>")))))
+
+; ---- sidebar
+
+(def side-mark (fn (c letter extra)
+  (let ((s (conv-state c)))
+    (str (list "<span class=\"mark" extra "\">" letter "<span class=\"dot " (symbol->text s) "\"></span></span>")))))
+
+(def branches (fn () (filter (fn (c) (= (conv-field c 'kind) 'branch)) (sort-by (fn (x) x) (conv-ids)))))
+
+(def landed-subs (fn () (filter (fn (s) (= (get s 'state) 'landed)) (map-vals (st 'subs)))))
+
+(def side-item (fn (c page)
+  (let ((s (conv-state c)))
+    (str (list "<a class=\"side-item" (if (= (get page 'view) c) " on" "") "\"" (nav-attrs c) ">"
+               "<span class=\"bullet " (symbol->text s) "\"></span><span class=\"t\">" (e (conv-title c)) "</span>"
+               "<span class=\"s\">" (e (state-text c)) " · " (ago (last-time c)) "</span></a>")))))
+
+(def side-section (fn (title items open)
+  (if (empty? items) ""
+      (str (list "<details class=\"side-section\"" (if open " open" "") "><summary>" title " · " (count items) "</summary>"
+                 (str items) "</details>")))))
+
+(def render-sidebar (fn (page)
+  (let ((inbox (count (open-questions))) (view (get page 'view)) (queue (count (st 'queue))))
+    (str (list
+      "<aside id=\"sidebar\">"
+      "<a class=\"side-project\"" (nav-attrs *root*) "><div class=\"name\">" (e (title-case (basename *project*))) "</div>"
+      "<div class=\"path\">" (e (home-short *project*)) "</div></a>"
+      "<a class=\"side-row" (if (= view *standing*) " on" "") "\"" (nav-attrs *standing*) ">" (side-mark *standing* "U" "")
+      "<span class=\"titles\"><span class=\"title standing\">ULTIMATE</span> <span class=\"sub\">@ultimate</span>"
+      "<div class=\"sub" (if (waiting-on-user *standing*) " waits" "") "\">" (e (state-text *standing*)) "</div></span>"
+      "<span class=\"age\">" (ago (last-time *standing*)) "</span></a>"
+      "<a class=\"side-inbox" (if (< 0 inbox) " has" "") "\" href=\"?surface=inbox\" data-nav>Inbox" (if (< 0 inbox) (say (list " · " inbox)) "") "</a>"
+      "<div class=\"side-row\"><span class=\"mark lander\">⑂<span class=\"dot " (if (< 0 queue) "working" "idle") "\"></span></span>"
+      "<span class=\"titles\"><span class=\"title\">Lander</span> <span class=\"sub\">@lander</span>"
+      "<div class=\"sub\">" (if (< 0 queue) (say (list "landing · queue " queue)) "idle") "</div></span></div>"
+      (side-section "Landed" (map-list (fn (s) (str (list "<a class=\"side-item\"" (nav-attrs (get s 'conv)) "><span class=\"tag\">" (e (cut (conv-title (get s 'conv)) 22)) "</span>"
+                                                          "<span class=\"t\"></span><span class=\"s\">" (e (cut (get s 'tip) 7)) "</span></a>")))
+                                       (take-last (landed-subs) 20)) #t)
+      (side-section "Active automations" (map-list (fn (a) (str (list "<div class=\"side-item\"><span class=\"bullet" (if (automation-on? a) "" " idle") "\"></span><span class=\"t\">" (e (get a "name"))
+                                                                  "</span><span class=\"s\">" (if (automation-on? a) "armed" "off") "</span></div>")))
+                                                   (automations)) #t)
+      (side-section "In flight" (map-list (fn (c) (side-item c page))
+                                          (filter (fn (c) (not (member? (conv-field c 'status) '(concluded)))) (branches))) #t)
+      (side-section "Concluded" (map-list (fn (c) (side-item c page))
+                                          (filter (fn (c) (= (conv-field c 'status) 'concluded)) (branches))) #f)
+      "</aside>")))))
+
+(def title-case (fn (s) (if (= s "") s (cat (upper-first s) (text-slice s 1 (size s))))))
+(def upper-first (fn (s) (let ((b (text-byte s 0))) (text-from-bytes (list (if (if (< 96 b) (< b 123) #f) (- b 32) b))))))
+
+; ---- entries
+
+(def tool-lead (fn (name args)
+  (let ((first (car args)))
+    (if (= name "bash") (first-line (text-of first))
+        (if (= name "edit") (text-of first)
+            (if (= (type-of first) 'string) (cut (first-line first) 120) (cut (agel/print first) 120)))))))
+
+(def tool-icon (fn (state) (if (= state 'done) "✓" (if (= state 'failed) "✗" (if (= state 'running) "◌" (if (= state 'interrupted) "!" "·"))))))
+
+(def edit-diff (fn (args)
+  (str (map-list (fn (pair) (str (list (str (map-list (fn (l) (str (list "<span class=\"del\">- " (e l) "</span>\n"))) (lines (text-of (car pair)))))
+                                       (str (map-list (fn (l) (str (list "<span class=\"add\">+ " (e l) "</span>\n"))) (lines (text-of (second pair))))))))
+                 (edit-pairs args)))))
+
+(def tool-card (fn (c call result)
+  (let ((form (second call)) (name (call-name call)))
+    (let ((args (cdr form))
+          (state (if (nil? result) (if (in-flight? c) 'running 'queued)
+                     (if (contains? (third result) "[interrupted") 'interrupted (if (fourth result) 'failed 'done)))))
+      (if (= name "ask") (question-card c call result)
+          (str (list "<details class=\"tool " (symbol->text state) "\"" (if (if (= state 'done) #t (= state 'interrupted)) "" " open") ">"
+                     "<summary><span class=\"icon\">" (tool-icon state) "</span><b>" (e name) "</b>"
+                     "<span class=\"lead\">" (e (tool-lead name args)) "</span>"
+                     (if (= name "subagent") (let ((child (get (st 'memos) (say (list "subagent:" (car call))))))
+                                               (if child (str (list "<a class=\"mention\"" (nav-attrs child) ">open #" child "</a>")) ""))
+                         "")
+                     "</summary>"
+                     (if (= name "edit") (str (list "<pre class=\"out diff\">" (edit-diff args) "</pre>"))
+                         (if (member? name '("bash" "read" "memory" "codemode")) ""
+                             (str (list "<div class=\"args\">" (e (cut (agel/print args) 2000)) "</div>"))))
+                     (if (nil? result)
+                         (let ((live (get-or *tool-live* (car call) nil))) (if (some? live) (str (list "<pre class=\"out\">" (e (tail-text live 6000)) "</pre>")) ""))
+                         (str (list "<pre class=\"out\">" (e (tail-text (third result) 8000)) "</pre>")))
+                     "</details>")))))))
+
+(def tail-text (fn (t n) (if (< n (size t)) (cat "…" (text-slice t (char-start t (- (size t) n)) (size t))) t)))
+
+(def question-card (fn (c call result)
+  (let ((qs (with-handler (* p) nil (ask-questions (cdr (second call))))) (id (car call)))
+    (if (some? result)
+        (str (list "<div class=\"answered\"><div class=\"h\">↳ You answered</div>" (md (third result)) "</div>"))
+        (str (list
+          "<form class=\"question\" data-form=\"/api/answer\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) ">"
+          "<div class=\"qhead\">? " (count qs) " question" (if (= (count qs) 1) "" "s") "</div><div class=\"qbody\">"
+          (str (map-list (fn (i) (question-body id i (nth qs i))) (range 0 (count qs))))
+          "<textarea name=\"note\" rows=\"1\" placeholder=\"Anything else? Sent with your answers, or on its own…\"></textarea>"
+          "</div><div class=\"qfoot\"><span>↵ send · / note</span><span class=\"spacer\"></span>"
+          "<button type=\"button\" class=\"btn ghost\" data-post=\"/api/dismiss\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) ">Dismiss</button>"
+          "<button class=\"btn primary\">Send</button></div>"
+          "<div style=\"padding:0 12px 10px\"><span class=\"badge\">awaiting your reply</span></div></form>"))))))
+
+(def letters (list "a" "b" "c" "d" "e" "f" "g" "h" "i"))
+
+(def question-body (fn (id i q)
+  (str (list "<div class=\"q\"><span class=\"num\">" (+ i 1) "</span>" (e (get q 'q)) "</div>"
+             (if (empty? (get q 'options))
+                 (str (list "<input type=\"text\"" (attr "name" (say (list "a" i))) " placeholder=\"Your answer…\">"))
+                 (str (list (str (map-list (fn (j) (let ((opt (nth (get q 'options) j)))
+                                                     (str (list "<label class=\"option\"><input type=\"radio\" hidden" (attr "name" (say (list "a" i))) (attr "value" opt)
+                                                                (if (= j (get q 'pick)) " checked" "") " onchange=\"this.form.querySelectorAll('[name=a" i "]').forEach(r=>r.parentNode.classList.toggle('on',r.checked))\">"
+                                                                "<span class=\"key\">" (nth letters j) "</span>" (e opt)
+                                                                (if (= j (get q 'pick)) "<span class=\"pick\">my pick</span>" "") "</label>"))))
+                                           (range 0 (count (get q 'options)))))
+                            "<label class=\"option\"><span class=\"key\">o</span><input type=\"text\" style=\"border:0;background:none;padding:0;flex:1;outline:0\"" (attr "name" (say (list "o" i))) " placeholder=\"Something else…\"></label>")))))))
+
+(def results-by-call (fn (tool-entries)
+  (fold (fn (m te) (assoc m (car (entry-payload te)) (entry-payload te))) (dict) tool-entries)))
+
+(def entry-meta (fn (e-id extra)
+  (str (list "<span class=\"meta\">" extra (clock-time (entry-time e-id)) "</span>"))))
+
+(def strip-brief (fn (text)
+  (if (starts-with? text "<project_memory")
+      (let ((end (text/find text "</project_memory>" 0))) (if end (text/trim (text-slice text (+ end 17) (size text))) text))
+      text)))
+
+(def render-assistant (fn (c entry tools)
+  (let ((p (entry-payload entry)) (results (results-by-call tools)) (agent (agent-def (conv-field c 'agent))))
+    (let ((calls (second p)) (text (strip-calls (car p))))
+      (let ((cards (str (map-list (fn (call) (tool-card c call (get results (car call)))) (filter (fn (call) (not (= (call-name call) "ask"))) calls))))
+            (asks (str (map-list (fn (call) (tool-card c call (get results (car call)))) (filter (fn (call) (= (call-name call) "ask")) calls))))
+            (folded (count (filter (fn (call) (not (= (call-name call) "ask"))) calls))))
+        (str (list "<div class=\"entry\"" (attr "id" (say (list "b" (entry-id entry)))) ">"
+                   "<div class=\"who\"><span class=\"minimark\">U</span><span class=\"name\">Ultimate</span>"
+                   (if (= (conv-field c 'kind) 'standing) "" (str (list "<span class=\"muted\">" (e (get agent "name")) "</span>")))
+                   (ext-render (live-fns *entry-buttons*) (list c entry))
+                   (entry-meta (entry-id entry) (if (= *model* "") "" (cat (e *model*) " · "))) "</div>"
+                   (if (= text "") "" (str (list "<div class=\"md\">" (md text) "</div>")))
+                   (if (= folded 0) ""
+                       (if (= (conv-field c 'kind) 'standing)
+                           (str (list "<details class=\"steps\"><summary>" (if (= (count results) (count calls)) "worked" "working") " · " folded " step" (if (= folded 1) "" "s") "</summary>" cards "</details>"))
+                           cards))
+                   asks
+                   "</div>")))))))
+
+(def render-single (fn (c entry)
+  (let ((role (entry-role entry)) (p (entry-payload entry)) (id (say (list "b" (entry-id entry)))))
+    (if (= role 'user)
+        (let ((text (text-of (car p))))
+          (str (list "<div class=\"entry\"" (attr "id" id) ">"
+                     (if (starts-with? text "<project_memory") "<div class=\"divider\">starts from the memory brief</div>" "")
+                     (if (starts-with? text "[automation: ") (str (list "<div class=\"divider\">⏱ " (e (text-slice text 13 (or2 (text/find text "]" 0) 13))) "</div>")) "")
+                     "<div class=\"bubble\">" (e (strip-brief text)) "</div></div>")))
+    (if (= role 'note)
+        (str (list "<div class=\"card note entry\"" (attr "id" id) "><div class=\"card-head\">✎ Note from <a class=\"mention\"" (nav-attrs (car p)) ">#" (car p) "</a>"
+                   (entry-meta (entry-id entry) "") "</div><div class=\"card-body md\">" (md (second p)) "</div></div>"))
+    (if (= role 'report)
+        (let ((text (text-of (car p))))
+          (str (list "<div class=\"card entry " (if (contains? (first-line text) "landed") "landed" "report") "\"" (attr "id" id) "><div class=\"card-head\">"
+                     (if (contains? (first-line text) "landed") "✓ " "↗ ") (e (first-line text)) (entry-meta (entry-id entry) "") "</div>"
+                     "<div class=\"card-body md\">" (md (text-after-line text)) "</div></div>")))
+    (if (= role 'tally)
+        (str (list "<div class=\"entry tally mono\"" (attr "id" id) " style=\"font-size:12px\">" (md (text-of (car p))) "</div>"))
+    (if (= role 'system)
+        (let ((text (text-of (car p))))
+          (if (starts-with? text "The model failed")
+              (str (list "<div class=\"card error entry\"" (attr "id" id) "><div class=\"card-head\">ⓘ The provider returned an error</div><div class=\"card-body\"><pre class=\"mono\" style=\"white-space:pre-wrap;margin:0;font-size:12px\">" (e text) "</pre></div></div>"))
+              (str (list "<div class=\"divider entry\"" (attr "id" id) ">" (e (first-line text)) "</div>"))))
+        (str (list "<div class=\"entry\"" (attr "id" id) ">" (e (agel/print entry)) "</div>"))))))))))
+
+(def text-after-line (fn (t) (let ((at (text/find t "\n" 0))) (if at (text-slice t (+ at 1) (size t)) ""))))
+
+; Blocks: (key version entry tools); an assistant entry gathers the tool
+; results that follow it.
+(def conv-blocks (fn (c) (reverse (blocks-loop (entries-of c) nil))))
+(def blocks-loop (fn (es acc)
+  (if (empty? es) acc
+      (let ((entry (car es)))
+        (if (= (entry-role entry) 'assistant)
+            (let ((tools (take-while (fn (x) (= (entry-role x) 'tool)) (cdr es))))
+              (blocks-loop (drop (cdr es) (count tools))
+                           (cons (list (entry-id entry) (if (empty? tools) (entry-id entry) (entry-id (last tools))) entry tools) acc)))
+            (if (= (entry-role entry) 'tool) (blocks-loop (cdr es) acc)
+                (blocks-loop (cdr es) (cons (list (entry-id entry) (entry-id entry) entry nil) acc))))))))
+(def take-while (fn (f xs) (if (empty? xs) nil (if (f (car xs)) (cons (car xs) (take-while f (cdr xs))) nil))))
+
+; A block's HTML is cached by key and version, except while one of its
+; calls is still open (running tools and question cards change).
+(def *block-cache* (dict))
+(def block-open? (fn (c b)
+  (let ((entry (third b)))
+    (if (= (entry-role entry) 'assistant) (< (count (fourth b)) (count (second (entry-payload entry)))) #f))))
+(def block-html (fn (c b)
+  (let ((cached (get *block-cache* (car b))))
+    (if (if cached (= (car cached) (second b)) #f) (second cached)
+        (let ((html (if (= (entry-role (third b)) 'assistant) (render-assistant c (third b) (fourth b)) (render-single c (third b)))))
+          (if (block-open? c b) nil (def *block-cache* (assoc *block-cache* (car b) (list (second b) html))))
+          html)))))
+
+; ---- live status, under the transcript
+
+(def live-text (fn (t)
+  (let ((at (text/find t "```call" 0))) (if at (text-slice t 0 at) t))))
+
+(def render-live (fn (c)
+  (let ((op (get *inflight* c)))
+    (str (list "<div id=\"live\">"
+      (if (nil? op)
+          (if (has-work? c) "<div class=\"live\"><span class=\"pulse\"></span><span class=\"shimmer\">queued…</span></div>" "")
+          (let ((secs (/ (- (clock/ms) (get op 'started)) 1000)))
+            (if (= (get op 'kind) 'model)
+                (let ((partial (get-or *live* c "")))
+                  (str (list (if (= (text/trim (live-text partial)) "") ""
+                                 (str (list "<div class=\"entry\"><div class=\"who\"><span class=\"minimark\">U</span><span class=\"name\">Ultimate</span></div><div class=\"md\">" (md (live-text partial)) "</div></div>")))
+                             "<div class=\"live\"><span class=\"pulse\"></span><span class=\"shimmer\">working…</span>"
+                             (if (< 1 secs) (say (list "<span>" secs "s</span>")) "") "</div>")))
+                (if (= (get op 'name) "ask") ""
+                    (if (some? (get op 'child))
+                        (str (list "<div class=\"live\"><span class=\"pulse\"></span>waiting on <a class=\"mention\"" (nav-attrs (get op 'child)) ">subagent #" (get op 'child) "</a> · " secs "s</div>"))
+                        (str (list "<div class=\"live\"><span class=\"pulse\"></span><span class=\"shimmer\">running " (e (get op 'name)) "…</span> " secs "s</div>")))))))
+      "</div>")))))
+
+; ---- composer and the status line under it
+
+(def usage-of (fn (c) (or2 (conv-field c 'usage) (list 0 0 0 0 0 0))))
+
+(def render-status-line (fn (c)
+  (let ((u (usage-of c)))
+    (let ((prompt (+ (car u) (third u) (fourth u))))
+      (str (list "<div class=\"status-line\" id=\"status-line\"><span>" (e (short-path (conv-cwd c))) "</span>"
+                 (if (= prompt 0) ""
+                     (say (list "<span>↑" (kilo (car u)) " ↓" (kilo (second u)) " R" (kilo (third u)) " W" (kilo (fourth u))
+                                " CH" (percent (third u) prompt) "%</span><span>" (dollars (fifth u)) " (sub)</span>")))
+                 "<span class=\"ctx\"><span class=\"meter\"><i style=\"width:" (percent (sixth u) 200000) "%\"></i></span>" (percent (sixth u) 200000) "%/200k</span></div>"))))))
+(def sixth (fn (xs) (nth xs 5)))
+
+(def plan-pill (fn (c)
+  (let ((plan (conv-field c 'plan)))
+    (if (nil? plan) ""
+        (let ((tasks (second plan)))
+          (str (list "<details class=\"steps\"><summary>▤ " (e (car plan)) " · " (count (filter (fn (t) (= (third t) "done")) tasks)) "/" (count tasks) " done</summary>"
+                     "<div class=\"card\"><div class=\"card-body\">"
+                     (str (map-list (fn (t) (str (list "<div class=\"todo" (if (= (third t) "done") " done" "") "\"><span class=\"mono muted\">" (e (car t)) "</span><span class=\"t\">" (e (second t)) "</span><span class=\"mono muted\">" (e (third t)) "</span></div>"))) tasks))
+                     "</div></div></details>")))))))
+
+(def render-composer (fn (c page)
+  (let ((busy (busy? c)) (side (= (get page 'target) "side")))
+    (str (list
+      "<div class=\"composer-wrap\" id=\"composer-wrap\">"
+      (plan-pill c)
+      (str (map-list (fn (q) (str (list "<div class=\"queued\">⏎ queued follow-up: " (e (cut q 80)) "</div>"))) (conv-field c 'queued)))
+      (if (if (= c *standing*) (not (choice "onboarded" #f)) #f)
+          (str (list "<div class=\"starthere\"><span>✧</span><span class=\"t\"><b>Let Ultimate get familiar with " (e (basename *project*)) "</b>"
+                     "<span>@ultimate walks you through how it works, helps you choose your setup and reads the project.</span></span>"
+                     "<button class=\"btn\" data-post=\"/api/onboard\">Set up with @ultimate</button>"
+                     "<button class=\"btn ghost\" data-post=\"/api/choose\" data-arg-key=\"onboarded\" data-arg-value=\"skip\">✕</button></div>"))
+          "")
+      "<div class=\"muted mono\" style=\"font-size:11px;display:flex;gap:10px;justify-content:flex-end;padding:0 4px 4px\">"
+      "<a href=\"#\" data-post=\"/api/target\" data-arg-target=\"" (if side "normal" "side") "\"><kbd>Tab</kbd> " (if side "back to the conversation" "side chat") "</a>"
+      "<span>" (if side "Side chat" "Normal") "</span></div>"
+      "<form class=\"composer\" data-form=\"" (if side "/api/side" "/api/submit") "\" data-clear" (attr "data-arg-conversation" c) ">"
+      "<input type=\"hidden\" name=\"mode\" value=\"steer\">"
+      "<textarea id=\"composer-text\" name=\"text\" rows=\"1\" data-enter placeholder=\""
+      (if side "Talk a tangent through without taking over this conversation…"
+          (if busy "Steer the run, or queue a follow-up…" (if (= c *standing*) "Ask Ultimate anything…" (e (cat "Message " (conv-title c))))))
+      "\"></textarea>"
+      "<div class=\"bar\">" (model-chip c)
+      (ext-render (live-fns *composer-buttons*) (list c page))
+      "<span class=\"spacer\"></span>"
+      (if busy "<span>↵ steer · ⌥↵ follow-up · esc stop</span>" "")
+      (if busy (str (list "<button type=\"button\" class=\"send stop\" title=\"Stop (Esc)\" data-post=\"/api/stop\"" (attr "data-arg-conversation" c) ">■</button>"))
+          "<button class=\"send\" title=\"Send (Enter)\">↑</button>")
+      "</div></form>"
+      (render-status-line c)
+      "</div>")))))
+
+; ---- the conversation
+
+(def render-head (fn (c)
+  (str (list "<div class=\"conv-head\" id=\"conv-head\"><button data-action=\"sidebar\" class=\"muted\" title=\"Toggle the sidebar (⌘B)\">▥</button>"
+             "<span class=\"label\">" (e (conv-label c)) "</span><b>" (e (conv-title c)) "</b><span class=\"id\">#" c "</span>"
+             (if (busy? c) "<span class=\"busy\"></span>" "")
+             "<span style=\"flex:1\"></span><button data-action=\"panel\" class=\"muted\" title=\"Toggle the right panel (⌘⌥B)\">▤</button></div>"))))
+
+(def render-agent-bar (fn (c)
+  (let ((agent (agent-def (conv-field c 'agent))) (u (usage-of c)))
+    (str (list "<div class=\"agent-bar\"><span class=\"minimark\">U</span><span>" (e (get agent "name")) " · " (e (if (= *model* "") "default" *model*)) "</span>"
+               "<span style=\"flex:1\"></span><span>" (count (agent-tools agent)) " tools · " (count (map-keys *skills*)) " skills</span>"
+               "<span class=\"meter\"><i style=\"width:" (percent (sixth u) 200000) "%\"></i></span><span>" (kilo (sixth u)) "</span></div>")))))
+
+(def render-empty (fn (c)
+  (if (= c *standing*)
+      (str (list "<div class=\"empty\"><div class=\"wordmark\">ULTIMATE</div><div class=\"lead\">A coding agent that edits " (e (basename *project*)) ", and can change itself too.</div>"
+                 "<dl><dt>repo</dt><dd>" (e (short-path *project*)) "</dd><dt>model</dt><dd>" (e *provider*) "/" (e (if (= *model* "") "default" *model*)) "</dd>"
+                 "<dt>tools</dt><dd>" (count *tool-order*) " built in</dd><dt>host</dt><dd>" (e (or2 (env/get "ULTIMATE_HOST_NAME") "agel")) " · gen " (generation) "</dd></dl></div>"))
+      "<div class=\"empty\"><div class=\"lead\">No messages yet.</div></div>")))
+
+(def generation (fn () (or2 (option "--generation") "1")))
+
+(def render-transcript (fn (c)
+  (let ((blocks (conv-blocks c)))
+    (str (list "<div id=\"transcript\">"
+               (if (empty? blocks) (render-empty c) (str (map-list (fn (b) (block-html c b)) blocks)))
+               "</div>")))))
+
+(def render-conversation (fn (c page)
+  (str (list "<main id=\"main\">" (render-head c)
+             "<div id=\"scroll\"><div class=\"column\">" (render-agent-bar c) (ext-render (live-fns *conv-headers*) (list c)) (render-transcript c) (render-live c) "</div></div>"
+             (render-composer c page) "</main>"))))
+
+; ---- surfaces
+
+(def surface-main (fn (title body)
+  (str (list "<main id=\"main\"><div class=\"conv-head\" id=\"conv-head\"><span class=\"label\">" (e title) "</span></div>"
+             "<div id=\"scroll\"><div class=\"surface\">" body "</div></div></main>"))))
+
+(def render-inbox (fn ()
+  (let ((qs (open-questions)))
+    (surface-main "inbox"
+      (str (list "<h2>Inbox</h2>"
+                 (if (empty? qs) "<p class=\"muted\">Nothing waits on you.</p>"
+                     (str (map-list (fn (q) (str (list "<h3>From <a class=\"mention\"" (nav-attrs (car q)) ">#" (car q) " · " (e (conv-title (car q))) "</a></h3>"
+                                                       (question-card (car q) (find-call (car q) (second q)) nil))))
+                                    qs)))))))))
+
+(def find-call (fn (c id)
+  (find-first (fn (call) (= (car call) id))
+              (fold (fn (acc entry) (if (= (entry-role entry) 'assistant) (append acc (second (entry-payload entry))) acc)) nil (entries-of c)))))
+
+(def render-system (fn ()
+  (surface-main "system"
+    (str (list "<h2>System</h2><dl class=\"kv\">"
+               "<dt>project</dt><dd>" (e *project*) "</dd><dt>home</dt><dd>" (e *home*) "</dd><dt>clone</dt><dd>" (e *clone*) "</dd>"
+               "<dt>host</dt><dd>" (e (or2 (env/get "ULTIMATE_HOST_NAME") "agel")) "</dd><dt>generation</dt><dd>" (generation) "</dd>"
+               "<dt>provider</dt><dd>" (e *provider*) "</dd><dt>model</dt><dd>" (e (if (= *model* "") "default" *model*)) "</dd>"
+               "<dt>trusted</dt><dd>" (if *trusted* "yes: the project's .ultimate/ layer is loaded" "no") "</dd>"
+               "<dt>journal</dt><dd>" (e *journal*) " · " (or2 (fs/size *journal*) 0) " bytes · " (- (st 'next-entry) 1) " entries</dd>"
+               "<dt>conversations</dt><dd>" (count (conv-ids)) "</dd><dt>commits</dt><dd>" *commits* " this process, mean " (if (= *commits* 0) 0 (/ *commit-us* *commits*)) " µs</dd></dl>"
+               "<h3>Tools</h3><p class=\"mono\" style=\"font-size:12px\">" (e (text/join *tool-order* " · ")) "</p>"
+               "<h3>Agents</h3>" (str (map-list (fn (k) (let ((a (get *agents* k))) (str (list "<div class=\"memory-item\"><span class=\"slug\">" (e k) "</span> — " (e (get-or a "description" "")) "</div>")))) (map-keys *agents*)))
+               "<h3>Skills</h3>" (if (empty? (map-keys *skills*)) "<p class=\"muted\">none</p>"
+                                     (str (map-list (fn (k) (str (list "<div class=\"memory-item\"><span class=\"slug\">" (e k) "</span> — " (e (get (get *skills* k) "description")) "</div>"))) (map-keys *skills*)))))))))
+
+(def render-memory (fn (filter-text)
+  (let ((m (conv-field *root* 'memory)))
+    (surface-main "memory"
+      (str (list "<h2>Memory</h2>"
+                 (if (empty? (map-keys m)) "<p class=\"muted\">No memories yet. @ultimate writes them with remember.</p>"
+                     (str (map-list (fn (kind)
+                                      (let ((slugs (filter (fn (s) (= (car (get m s)) kind)) (sort-by (fn (x) x) (map-keys m)))))
+                                        (if (empty? slugs) ""
+                                            (str (list "<h3>" (e (memory-heading kind)) " · " (count slugs) "</h3>"
+                                                       (str (map-list (fn (s) (let ((entry (get m s)))
+                                                                                (str (list "<div class=\"memory-item\"><span class=\"slug\">" (e s) "</span> · <b>" (e (second entry)) "</b>"
+                                                                                           "<span class=\"muted mono\" style=\"float:right;font-size:11px\">" (e (fourth entry)) "</span>"
+                                                                                           "<div class=\"md\">" (md (third entry)) "</div></div>"))))
+                                                                      slugs)))))))
+                                    '(decision fact lesson archive))))))))))
+(def memory-heading (fn (kind) (if (= kind 'decision) "Decisions" (if (= kind 'fact) "Facts" (if (= kind 'lesson) "Lessons" "Archived")))))
+
+; Review: the working tree's diff (or a branch's), with comments sent to
+; a conversation as one message.
+(def git-text (fn (args cwd) (let ((run (proc/run (append (list "git") args) cwd nil 20000))) (if (= (get run 'code) 0) (get run 'out) ""))))
+
+(def review-target (fn (page) (let ((c (get page 'view))) (if (if c (conv-field c 'workspace) #f) c nil))))
+
+(def render-review (fn (page)
+  (let ((ws-conv (review-target page)))
+    (let ((cwd (if ws-conv (conv-cwd ws-conv) *project*))
+          (spec (if ws-conv (let ((w (conv-field ws-conv 'workspace))) (list (cat (get w 'base) "...HEAD"))) (list "HEAD"))))
+      (let ((diff (git-text (append (list "diff" "--no-color" "-U3") spec) cwd)) (comments (or2 (get page 'comments) nil)))
+        (surface-main "review"
+          (str (list "<h2>Review <span class=\"muted mono\" style=\"font-size:12px\">" (e (short-path cwd)) " · " (e (car spec)) "</span></h2>"
+                     (if (= (text/trim diff) "") "<p class=\"muted\">No changes to review.</p>" (render-diff diff comments))
+                     (if (empty? comments) ""
+                         (str (list "<form class=\"card\" data-form=\"/api/review-send\"><div class=\"card-body\" style=\"display:flex;gap:10px;align-items:center\">"
+                                    (count comments) " comment" (if (= (count comments) 1) "" "s") " pending · to "
+                                    "<select name=\"to\">" (str (map-list (fn (c) (str (list "<option value=\"" c "\">#" c " · " (e (conv-title c)) "</option>"))) (cons *standing* (branches)))) "</select>"
+                                    "<span style=\"flex:1\"></span><button type=\"button\" class=\"btn ghost\" data-post=\"/api/review-discard\">Discard</button>"
+                                    "<button class=\"btn primary\">Send review (" (count comments) ")</button></div></form>")))))))))))
+
+(def render-diff (fn (diff comments)
+  (str (map-list (fn (file) (render-diff-file file comments)) (cdr (text/split (cat "\n" diff) "\ndiff --git "))))))
+
+(def render-diff-file (fn (chunk comments)
+  (let ((ls (lines chunk)))
+    (let ((name (let ((plus (find-first (fn (l) (starts-with? l "+++ ")) ls))) (if plus (text-after plus "+++ b/") (car ls)))))
+      (str (list "<div class=\"diff-file\"><div class=\"fh\"><b>" (e name) "</b></div><pre>"
+                 (str (diff-lines ls name 0 comments nil))
+                 "</pre></div>"))))))
+
+(def hunk-start (fn (l) (or2 (text->int (car (split-once (text-after (or2 (second (split-once l "+")) "") "") ","))) 0)))
+
+(def diff-lines (fn (ls name n comments acc)
+  (if (empty? ls) (reverse acc)
+      (let ((l (car ls)))
+        (if (starts-with? l "@@") (diff-lines (cdr ls) name (hunk-start l) comments (cons (str (list "<div class=\"ln hunk\"><span class=\"no\"></span>" (e l) "</div>")) acc))
+            (if (if (starts-with? l "+++") #t (if (starts-with? l "---") #t (if (starts-with? l "index ") #t (starts-with? l "new file")))) (diff-lines (cdr ls) name n comments acc)
+                (if (= n 0) (diff-lines (cdr ls) name n comments acc)
+                    (let ((kind (if (starts-with? l "+") "add" (if (starts-with? l "-") "del" ""))) (no (if (starts-with? l "-") n n)))
+                      (let ((here (filter (fn (cm) (if (= (car cm) name) (= (second cm) no) #f)) comments)))
+                        (diff-lines (cdr ls) name (if (starts-with? l "-") n (+ n 1)) comments
+                                    (cons (str (list "<div class=\"ln " kind "\" data-action=\"reviewComment\"" (attr "data-arg-file" name) (attr "data-arg-line" no) ">"
+                                                     "<span class=\"no\">" (if (starts-with? l "-") "" no) "</span>" (e l) "</div>"
+                                                     (str (map-list (fn (cm) (str (list "<div class=\"comment\">💬 " (e (third cm)) "</div>"))) here))))
+                                          acc)))))))))))
+
+; ---- right panel
+
+(def render-panel (fn (page)
+  (let ((tab (or2 (get page 'panel) "todos")) (c (get page 'view)))
+    (str (list "<aside id=\"panel\"><nav class=\"panel-tabs\">"
+               (str (map-list (fn (t) (str (list "<a href=\"#\" data-post=\"/api/panel\"" (attr "data-arg-tab" (car t)) (if (= tab (car t)) " class=\"on\"" "") ">" (second t) "</a>")))
+                              (append (list (list "todos" "To-dos") (list "side" "Side chat") (list "activity" "Activity") (list "automations" "Automations") (list "agents" "Agents"))
+                                      (map-list (fn (t) (list (car t) (second t))) (live-panels)))))
+               "</nav><div class=\"panel-body\">"
+               (if (= tab "todos") (render-todos)
+                   (if (= tab "side") (render-side c)
+                       (if (= tab "activity") (render-activity)
+                           (if (= tab "automations") (render-automations)
+                               (if (= tab "agents") (render-agents)
+                                   (let ((t (find-first (fn (t) (= (car t) tab)) (live-panels))))
+                                     (if t (ext-render (list (third t)) (list page)) (render-todos))))))))
+               "</div></aside>")))))
+
+(def render-todos (fn ()
+  (let ((ts (todos)))
+    (str (list "<form data-form=\"/api/todo-add\" data-clear><input name=\"text\" placeholder=\"Add a to-do…\"></form>"
+               "<h4>Yours</h4>" (todo-list (filter (fn (t) (= (get t 'owner) 'user)) ts))
+               "<h4>@ultimate's</h4>" (todo-list (filter (fn (t) (not (= (get t 'owner) 'user))) ts)))))))
+(def todo-list (fn (ts)
+  (if (empty? ts) "<div class=\"muted\">none</div>"
+      (str (map-list (fn (t) (str (list "<div class=\"todo" (if (get t 'done) " done" "") "\"><span class=\"t\">" (e (get t 'text)) "</span>"
+                                        (if (get t 'done) "" (str (list "<button data-post=\"/api/todo-work\"" (attr "data-arg-id" (get t 'id)) " title=\"Work on it\">▶</button>")))
+                                        "<button data-post=\"/api/todo-done\"" (attr "data-arg-id" (get t 'id)) (attr "data-arg-done" (if (get t 'done) "no" "yes")) ">" (if (get t 'done) "↺" "✓") "</button></div>")))
+                     ts)))))
+
+(def render-side (fn (c)
+  (let ((s (if c (side-of c) nil)))
+    (if (nil? s) "<p class=\"muted\">Press <kbd>Tab</kbd> in the composer to start a side chat about this conversation. It sees the recent transcript and does not take over the work.</p>"
+        (str (list "<div class=\"md\" style=\"font-size:13px\">"
+                   (str (map-list (fn (b) (if (= (entry-role (third b)) 'user) (str (list "<div class=\"bubble\" style=\"margin:8px 0\">" (e (side-user-text (car (entry-payload (third b))))) "</div>"))
+                                              (if (= (entry-role (third b)) 'assistant) (str (list "<div style=\"margin:8px 0\">" (md (strip-calls (car (entry-payload (third b))))) "</div>")) "")))
+                                  (conv-blocks s)))
+                   (if (busy? s) "<div class=\"live\"><span class=\"pulse\"></span><span class=\"shimmer\">thinking…</span></div>" "")
+                   "</div><button class=\"btn\" data-post=\"/api/side-back\"" (attr "data-arg-conversation" c) ">Send the last answer back to #" c "</button>"))))))
+(def side-user-text (fn (t) (let ((at (text/find t "</conversation>" 0))) (if at (text/trim (text-after-line (text-slice t (+ at 15) (size t)))) t))))
+
+(def render-activity (fn ()
+  (let ((recent (take-last (fold (fn (acc c) (append acc (map-list (fn (en) (list c en)) (take-last (entries-of c) 5)))) nil (conv-ids)) 400)))
+    (let ((sorted (take (reverse (sort-by (fn (x) (entry-id (second x))) recent)) 30)))
+      (str (map-list (fn (x) (str (list "<div class=\"todo\"><a class=\"mention mono\"" (nav-attrs (car x)) ">#" (car x) "</a><span class=\"t muted\">"
+                                        (e (symbol->text (entry-role (second x)))) " · " (e (cut (first-line (text-of (car (entry-payload (second x))))) 60)) "</span></div>")))
+                     sorted))))))
+
+(def render-automations (fn ()
+  (str (map-list (fn (a) (str (list "<div class=\"auto\"><div class=\"h\"><b>" (e (get a "name")) "</b><span class=\"" (if (automation-on? a) "ok" "muted") " mono\" style=\"font-size:11px\">" (if (automation-on? a) "armed" "off") "</span></div>"
+                                    "<div class=\"when\">" (automation-when a) " → " (if (= (automation-target a) *standing*) "@ultimate" (say (list "#" (automation-target a))))
+                                    (let ((f (get (map-of 'fired) (get a "name")))) (if f (cat " · last " (ago f)) "")) "</div>"
+                                    "<div style=\"margin-top:6px;display:flex;gap:8px\"><button class=\"btn\" data-post=\"/api/automation-run\"" (attr "data-arg-name" (get a "name")) ">Run now</button>"
+                                    "<button class=\"btn ghost\" data-post=\"/api/automation-toggle\"" (attr "data-arg-name" (get a "name")) ">" (if (automation-on? a) "Turn off" "Turn on") "</button></div></div>")))
+                 (automations)))))
+(def automation-when (fn (a)
+  (if (has-key? a "every") (say (list "every " (get a "every") " min"))
+      (if (has-key? a "afterIdle") (say (list "after " (get a "afterIdle") " min idle")) (say (list "at " (get a "beforeBudget") "% of the transcript budget"))))))
+
+(def render-agents (fn ()
+  (str (map-list (fn (k) (let ((a (get *agents* k)))
+                           (str (list "<div class=\"auto\"><div class=\"h\"><b>" (e k) "</b><span class=\"muted mono\" style=\"font-size:11px\">" (count (agent-tools a)) " tools</span></div>"
+                                      "<div class=\"when\">" (e (get-or a "description" "")) "</div></div>"))))
+                 (map-keys *agents*)))))
+
+; ---- status bar
+
+(def total-cost (fn () (fold (fn (acc c) (+ acc (fifth (usage-of c)))) 0 (conv-ids))))
+
+(def render-statusbar (fn ()
+  (let ((working (count (filter busy? (conv-ids)))))
+    (str (list "<footer id=\"statusbar\"><span>" working " agent" (if (= working 1) "" "s") "</span><span>" (dollars (total-cost)) "</span>"
+               "<span class=\"spacer\"></span>"
+               (ext-render (live-fns *status-items*) nil)
+               "<span>" (count (filter automation-on? (automations))) " automations</span>"
+               "<span>" (count (st 'queue)) " landing</span>"
+               "<span><span class=\"live-dot\"></span><span id=\"conn-label\">live</span></span><span>gen " (generation) "</span></footer>")))))
+
+; ---- palette, dialogs, keys
+
+(def commands (fn ()
+  (append (list (list "Ultimate" (list (list "Toggle the right panel" "action:panel" "⌘ ⌥ B") (list "Toggle the sidebar" "action:sidebar" "⌘ B")
+                               (list "Focus the composer" "action:focus" "") (list "Show the main conversation" "nav:?conversation=2" "⌘ 0")
+                               (list "Stop the run" "post:/api/stop" "esc") (list "Toggle light and dark theme" "action:theme" "")))
+        (list "Surfaces" (list (list "Switch to Agent" "nav:?surface=agent" "⌘ 1") (list "Switch to Inbox" "nav:?surface=inbox" "⌘ 2")
+                               (list "Switch to System" "nav:?surface=system" "⌘ 3") (list "Switch to Review" "nav:?surface=review" "⌘ 4")
+                               (list "Switch to Memory" "nav:?surface=memory" "⌘ 5")))
+        (list "Models" (list (list "Pick a model" "post:/api/dialog?name=getready" "") (list "Get ready…" "post:/api/dialog?name=getready" "")
+                             (list "Walk me through Ultimate" "post:/api/onboard" "")))
+        (list "Work" (list (list "Show open questions" "nav:?surface=inbox" "") (list "Show to-dos" "post:/api/panel?tab=todos" "")
+                           (list "Side chat: open or hide" "post:/api/target?target=toggle" "Tab") (list "Automations…" "post:/api/panel?tab=automations" "")
+                           (list "Show recent activity" "post:/api/panel?tab=activity" "") (list "Show agent definitions" "post:/api/panel?tab=agents" "")
+                           (list "Open Review" "nav:?surface=review" "") (list "Show the project history" "nav:?conversation=1" "")))
+        )
+        (ext-command-groups))))
+
+; Extension commands, grouped by their group name in the order first seen.
+(def ext-command-groups (fn ()
+  (map-list (fn (g) (list g (map-list (fn (c) (list (second c) (third c) (fourth c))) (filter (fn (c) (= (car c) g)) *ext-commands*))))
+            (dedupe-text (map-list car *ext-commands*)))))
+(def dedupe-text (fn (xs) (reverse (fold (fn (acc x) (if (member? x acc) acc (cons x acc))) nil xs))))
+
+; The palette and the key map never change while the server runs.
+(def *palette-html* nil)
+(def render-palette (fn ()
+  (if (nil? *palette-html*) (def *palette-html* (build-palette)) nil)
+  *palette-html*))
+(def build-palette (fn ()
+  (str (list "<div class=\"overlay\" id=\"palette\" hidden><div class=\"palette\"><input placeholder=\"Run a command…\" data-filter=\"#palette-list\">"
+             "<div class=\"list\" id=\"palette-list\">"
+             (str (map-list (fn (g) (str (list "<div class=\"group\">" (e (car g)) "</div>"
+                                               (str (map-list (fn (cmd) (str (list "<button class=\"item\"" (attr "data-run" (second cmd)) ">" (e (car cmd))
+                                                                                   "<span class=\"keys\">" (str (map-list (fn (k) (str (list "<kbd>" (e k) "</kbd>"))) (if (= (third cmd) "") nil (text/split (third cmd) " ")))) "</span></button>")))
+                                                              (second g))))))
+                            (commands)))
+             "</div></div></div>"))))
+
+(def *keymap-json* nil)
+(def keymap (fn ()
+  (if (nil? *keymap-json*) (def *keymap-json* (build-keymap)) nil)
+  *keymap-json*))
+(def build-keymap (fn () (json-emit (fold (fn (m f) (f m)) (keymap-map) (live-fns *keymap-filters*)))))
+(def keymap-map (fn ()
+  (fold (fn (m k) (assoc m k (get *ext-keys* k))) (dict "mod+k" "action:palette" "mod+b" "action:sidebar" "mod+alt+b" "action:panel" "escape" "post:/api/stop"
+                   "mod+0" "nav:?conversation=2" "mod+1" "nav:?surface=agent" "mod+2" "nav:?surface=inbox" "mod+3" "nav:?surface=system"
+                   "mod+4" "nav:?surface=review" "mod+5" "nav:?surface=memory" "tab" "post:/api/target?target=toggle")
+             (map-keys *ext-keys*))))
+
+(def render-dialog (fn (page)
+  (str (list "<div id=\"dialog\">"
+             (if (= (get page 'dialog) "getready") (render-getready) (ext-dialog (or2 (get page 'dialog) "") page))
+             "</div>"))))
+
+; Asked once per process: the dialog is part of every page until set up.
+(def *claude-installed* 'unknown)
+(def claude-installed? (fn ()
+  (if (= *claude-installed* 'unknown)
+      (def *claude-installed* (= 0 (get (proc/run (list "sh" "-c" "command -v claude") nil nil 5000) 'code)))
+      nil)
+  *claude-installed*))
+
+(def render-getready (fn ()
+  (let ((ok (claude-installed?)))
+    (str (list "<div class=\"overlay\"><form class=\"dialog\" data-form=\"/api/getready\"><button type=\"button\" class=\"close\" data-post=\"/api/dialog\" data-arg-name=\"\">✕</button>"
+               "<div class=\"wordmark\">ULTIMATE</div><h2>Get ready</h2><div class=\"muted\">Two steps and Ultimate can start working in this folder.</div>"
+               "<div class=\"steps-box\"><div class=\"row\"><span class=\"" (if ok "ok" "warn") "\">" (if ok "✓" "!") "</span><span class=\"t\">Connect a model provider"
+               "<small>" (if ok "Claude Code is installed; Ultimate uses its login." "Install Claude Code and run claude auth login in a terminal.") "</small></span>"
+               "<select name=\"provider\"><option value=\"claude-code\"" (if (= *provider* "claude-code") " selected" "") ">Claude Code</option>"
+               "<option value=\"anthropic\"" (if (= *provider* "anthropic") " selected" "") ">Claude API (key or ant auth login)</option>"
+               "<option value=\"openai\"" (if (= *provider* "openai") " selected" "") ">OpenAI-compatible (local)</option>"
+               "<option value=\"scripted\"" (if (= *provider* "scripted") " selected" "") ">Scripted (tests)</option></select></div>"
+               "<div class=\"row\"><span class=\"ok\">✓</span><span class=\"t\">Choose a model<small>@ultimate, new conversations and branches start on it.</small></span>"
+               "<select name=\"model\">" (str (map-list (fn (m) (str (list "<option" (attr "value" (car m)) (if (= *model* (car m)) " selected" "") ">" (e (second m)) "</option>"))) (model-options))) "</select></div></div>"
+               "<div style=\"display:flex;justify-content:flex-end\"><button class=\"btn primary\">Continue</button></div></form></div>")))))
+
+; ---- the whole page
+
+(def page-title (fn (page)
+  (let ((c (get page 'view)))
+    (str (list (if (if c (busy? c) #f) "● " "") (basename *project*) " · "
+               (if (= (get page 'surface) "agent") (if c (conv-label c) "agent") (get page 'surface)))))))
+
+(def render-main (fn (page)
+  (let ((s (get page 'surface)))
+    (if (= s "inbox") (render-inbox)
+        (if (= s "system") (render-system)
+            (if (= s "memory") (render-memory nil)
+                (if (= s "review") (render-review page)
+                    (let ((x (find-first (fn (x) (= (car x) s)) (live-surfaces))))
+                      (if x (ext-render (list (second x)) (list page)) (render-conversation (get page 'view) page))))))))))
+
+(def render-page (fn (page)
+  (str (list "<!doctype html><html lang=\"en\" class=\"dark\"><head><meta charset=\"utf-8\">"
+             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+             "<title>" (e (page-title page)) "</title><link rel=\"stylesheet\" href=\"/ui.css\">"
+             (str *head-extra*) "<link rel=\"stylesheet\" href=\"/ext.css\"><link rel=\"icon\" href=\"/favicon.svg\"></head><body>"
+             "<div class=\"shell\">" (render-topbar page) (render-sidebar page) (render-main page) (render-panel page) (render-statusbar) "</div>"
+             (render-palette) (render-dialog page) "<div class=\"toasts\" id=\"toasts\"></div>"
+             "<script type=\"application/json\" id=\"keys\">" (keymap) "</script>"
+             "<script src=\"/ui.js\"></script><script src=\"/ext.js\"></script></body></html>"))))
+
+(def favicon (fn ()
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"7\" fill=\"#8b5cf6\"/><text x=\"16\" y=\"22\" font-family=\"monospace\" font-size=\"16\" font-weight=\"700\" text-anchor=\"middle\" fill=\"#fff\">U</text></svg>"))

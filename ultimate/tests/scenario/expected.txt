@@ -39,12 +39,12 @@ check.sh runs hello.sh with NAME=Ada and expects "Hello, Ada!".
 ```
 #3/16 tool: edit → Edited WORK/home/worktrees/3/hello.sh: 1 replacement(s)
 #3/17 tool: bash → check ok
-5eff624 Greet by name
+5a35f37 Greet by name
 [exit 0]
-#3/18 tool: workspace → Submitted 3-5eff624-0 at position 1; the lander reports back.
-#3/19 report: Submission 3-5eff624-0: Landed 5eff624 on main
+#3/18 tool: workspace → Submitted 3-5a35f37-0 at position 1; the lander reports back.
+#3/19 report: Submission 3-5a35f37-0: Landed 5a35f37 on main
 passed: sh check.sh
-#1/20 tally: #3 landed 5eff624 on main · divergence: None
+#1/20 tally: #3 landed 5a35f37 on main · divergence: None
 #2/21 report: #3 landed on main: Greet by name
 #2/22 assistant: The branch finished. Let me check the history.
 ```call
@@ -67,7 +67,7 @@ hello.sh greets by name; check.sh passes; submitted for landing.
 check.sh runs hello.sh with NAME=Ada and compares the output.
 #2/31 assistant: We made hello.sh greet by name (branch #3, landed on main). Memory: it is a tiny shell project.
 == main after landing
-5eff624 Greet by name
+5a35f37 Greet by name
 137b537 init
 #!/bin/sh
 echo "Hello, ${NAME:-world}!"

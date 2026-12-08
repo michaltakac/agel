@@ -1,0 +1,24 @@
+; phase: what each agent is doing right now (exploring, editing,
+; verifying…) next to its name. The original asks a classifier model; this
+; one reads the running tool and the conversation's last calls.
+(defextension "phase" "What each working agent is doing now: exploring, editing, verifying." #t)
+
+(def call-phase (fn (name form)
+  (if (member? name '("read" "memory" "codemode")) "exploring"
+      (if (member? name '("write" "edit")) "editing"
+          (if (= name "bash")
+              (let ((cmd (text-of (second form))))
+                (if (any? (fn (w) (contains? cmd w)) '("test" "check" "cargo build" "make" "pytest" "npm run" "lint")) "verifying"
+                    (if (any? (fn (w) (contains? cmd w)) '("git commit" "git push" "git merge")) "committing"
+                        (if (any? (fn (w) (contains? cmd w)) '("grep" "rg " "ls" "find " "cat " "sed -n" "head" "tail")) "exploring" "running"))))
+              (if (member? name '("branch" "subagent")) "delegating"
+                  (if (= name "ask") "asking" nil)))))))
+(defphase (fn (c)
+  (let ((op (get *inflight* c)))
+    (if (nil? op) nil
+        (if (= (get op 'kind) 'tool) (call-phase (get op 'name) (second (get op 'call)))
+            ; thinking: name it by the last call made
+            (let ((e (find-first (fn (e) (= (entry-role e) 'assistant)) (conv-field c 'entries))))
+              (if (nil? e) "thinking"
+                  (let ((calls (second (entry-payload e))))
+                    (if (empty? calls) "thinking" (or2 (call-phase (call-name (last calls)) (second (last calls))) "thinking"))))))))))

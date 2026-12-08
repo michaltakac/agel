@@ -1,0 +1,22 @@
+; info: what this Ultimate runs on, in the right panel's Info tab.
+(defextension "info" "What this instance runs on: workspace, branch, host, journal, model." #t)
+
+(def host-name (fn ()
+  (let ((h (or2 (env/get "AGEL_HOST") ""))) (if (contains? h "nim") "Nim seed (agel host)" "Rust (agel-host)"))))
+(def git-branch (fn (dir) (text/trim (get (proc/run (list "git" "-C" dir "branch" "--show-current") nil nil 3000) 'out))))
+
+(defpanel "info" "Info" (fn (page)
+  (let ((c (get page 'view)))
+    (str (list "<dl class=\"info\">"
+               "<dt>conversation</dt><dd>#" c " · " (e (conv-title c)) "</dd>"
+               "<dt>checkout</dt><dd>" (e (short-path (conv-cwd c))) "</dd>"
+               "<dt>branch</dt><dd>" (e (git-branch (conv-cwd c))) "</dd>"
+               "<dt>model</dt><dd>" (e *provider*) " · " (e (model-label (conv-model c))) (let ((x (conv-effort c))) (if (= x "") "" (cat " · " (e x)))) "</dd>"
+               "<dt>host</dt><dd>" (e (host-name)) "</dd>"
+               "<dt>project</dt><dd>" (e (short-path *project*)) "</dd>"
+               "<dt>state</dt><dd>" (e (short-path *home*)) "</dd>"
+               "<dt>journal</dt><dd>" *seq* " records · " (kilo (fs/size *journal*)) "</dd>"
+               "<dt>clone</dt><dd>" (e (short-path *clone*)) "</dd>"
+               "<dt>extensions</dt><dd>" (count (filter (fn (x) (ext-on? (car x))) *extensions*)) " on of " (count *extensions*) "</dd>"
+               "</dl>")))))
+(defcss "dl.info{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:12.5px} dl.info dt{color:var(--muted-foreground)} dl.info dd{margin:0;word-break:break-all}")

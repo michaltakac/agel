@@ -1,0 +1,10 @@
+; pause: a soft pause of the whole instance. Work in flight (a shell
+; command, a model call) finishes; nothing new starts until Play.
+(defextension "pause" "Pause the whole instance and continue it with Play." #t)
+
+(def paused? (fn () (if (ext-on? "pause") (choice "paused" #f) #f)))
+(defaction "pause" (fn (body page) (choose! "paused" (not (paused?))) (toast! (if (paused?) "Paused: nothing new starts until Play." "Playing."))))
+(defstatus (fn () (if (paused?) "<span class=\"warn-text\"><a href=\"#\" data-post=\"/api/pause\">⏸ paused · play</a></span>" "")))
+(defcommand "Ultimate" "Pause or play everything" "post:/api/pause" "⌘ ⇧ P")
+(defkey "mod+shift+p" "post:/api/pause")
+(defhold paused?)

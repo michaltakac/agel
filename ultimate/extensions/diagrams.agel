@@ -1,0 +1,39 @@
+; diagrams: draws fenced `mermaid` flowcharts (graph TD / LR, A --> B,
+; A[label], A -- text --> B) in Markdown as box-drawing diagrams: each node
+; a box, in order of first appearance, with its edges listed under it.
+(defextension "diagrams" "Draws fenced mermaid flowcharts as box-drawing diagrams." #t)
+
+(def node-id (fn (t) (text/trim (car (split-once (car (split-once (car (split-once t "[")) "(")) "{")))))
+(def node-label (fn (t)
+  (let ((t2 (text/trim t)))
+    (let ((open (find-first (fn (o) (contains? t2 o)) (list "[" "(" "{"))))
+      (if (nil? open) t2
+          (text/trim (text/replace-all (text/replace-all (text/replace-all (text/replace-all (text/replace-all (text/replace-all (second (split-once t2 open)) "]" "") ")" "") "}" "") "(" "") "[" "") "\"" "")))))))
+(def edge-parts (fn (line)
+  ; "A[x] -- label --> B" or "A --> B" or "A -->|label| B"
+  (let ((arrow (find-first (fn (a) (contains? line a)) (list "-->" "---" "==>" "-.->"))))
+    (if (nil? arrow) nil
+        (let ((lr (split-once line arrow)))
+          (let ((left (car lr)) (right (text/trim (second lr))))
+            (let ((label (if (contains? left " -- ") (text/trim (second (split-once left " -- "))) (if (starts-with? right "|") (car (split-once (text-after right "|") "|")) "")))
+                  (from (if (contains? left " -- ") (car (split-once left " -- ")) left))
+                  (to (if (starts-with? right "|") (text/trim (second (split-once (text-after right "|") "|"))) right)))
+              (list from to label))))))))
+(def box-lines (fn (label)
+  (let ((bar (text/join (map-list (fn (i) "─") (range 0 (+ (count-chars label) 2))) "")))
+    (list (str (list "┌" bar "┐")) (str (list "│ " label " │")) (str (list "└" bar "┘"))))))
+(def count-chars (fn (t) (count (filter (fn (b) (not (= (/ b 64) 2))) (byte-list t)))))
+(deffence "mermaid" (fn (text)
+  (let ((ls (filter (fn (l) (not (if (= l "") #t (if (starts-with? l "graph") #t (if (starts-with? l "flowchart") #t (starts-with? l "%%")))))) (map-list text/trim (lines text)))))
+    (let ((edges (filter some? (map-list edge-parts ls))))
+      (let ((labels (fold (fn (m t) (let ((id (node-id t))) (if (or2 (has-key? m id) (= id "")) m (assoc m id (node-label t)))))
+                          (dict) (flatten1 (map-list (fn (e) (list (car e) (second e))) edges))))
+            (order (dedupe (map-list node-id (flatten1 (map-list (fn (e) (list (car e) (second e))) edges))))))
+        (if (empty? order) (fence-html "mermaid" (reverse (lines text)))
+            (str (list "<pre class=\"diagram\">"
+                       (html-escape (unlines (flatten1 (map-list (fn (id)
+                                                                   (append (box-lines (get labels id))
+                                                                           (map-list (fn (e) (str (list "  └─" (if (= (third e) "") "" (str (list " " (third e) " "))) "─▶ " (get labels (node-id (second e))))))
+                                                                                     (filter (fn (e) (= (node-id (car e)) id)) edges))))
+                                                                 order))))
+                       "</pre>"))))))))

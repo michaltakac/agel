@@ -1,0 +1,24 @@
+; keep-warm: keeps @ultimate's prompt cache warm while you are away for a
+; while, so your next message reads the conversation from the cache. On the
+; anthropic provider it sends the prompt with max_tokens 0 (a cache write,
+; no output) every four minutes, for up to an hour after the last activity.
+; Off by default: each warm-up is billed as a cache read.
+(defextension "keep-warm" "Keeps @ultimate's prompt cache warm while you are away (anthropic provider)." #f)
+
+(def *warmed* 0)
+(on 'tick (fn (now)
+  (if (if (= *provider* "anthropic") (not (busy? *standing*)) #f)
+      (let ((idle (- now (last-activity))))
+        (if (if (< 240000 idle) (if (< idle 3600000) (< 240000 (- now *warmed*)) #f) #f)
+            (let ((auth (anthropic-auth)))
+              (def *warmed* now)
+              (if auth
+                  (start-job (curl-argv "POST" (cat (get-or *settings* "anthropicBaseUrl" "https://api.anthropic.com") "/v1/messages")
+                                        (list auth "anthropic-version: 2023-06-01" "content-type: application/json") "x")
+                             nil
+                             (text/replace-all (text/replace-all (anthropic-body *standing* (system-prompt *standing*) (build-prompt *standing*))
+                                                                 "\"max_tokens\":64000" "\"max_tokens\":0") "\"stream\":true," "")
+                             (fn (out err code) nil))
+                  nil))
+            nil))
+      nil)))

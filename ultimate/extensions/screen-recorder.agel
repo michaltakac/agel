@@ -1,0 +1,25 @@
+; screen-recorder: a button in the composer records the screen and the mic
+; into one video (the browser's MediaRecorder) and attaches it like any
+; other file, so an agent can ask the video tool about it.
+(defextension "screen-recorder" "Record the screen and mic into a video attached to the message." #t)
+(defcomposer (fn (c page) "<button type=\"button\" class=\"icon-btn rec\" title=\"Record the screen\" data-action=\"record\">⏺</button>"))
+(defclient "Ultimate.actions.record = async (el) => {
+  if (Ultimate.recorder) { Ultimate.recorder.stop(); return; }
+  try {
+    const screen = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    let mic = null; try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (_) {}
+    const stream = new MediaStream([...screen.getTracks(), ...(mic ? mic.getAudioTracks() : [])]);
+    const rec = new MediaRecorder(stream, { mimeType: 'video/webm' }), parts = [];
+    rec.ondataavailable = (e) => parts.push(e.data);
+    rec.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop()); Ultimate.recorder = null; el?.classList.remove('on');
+      const blob = new Blob(parts, { type: 'video/webm' });
+      const data = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
+      const res = await fetch('/api/attach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'recording.webm', data }) });
+      const j = await res.json().catch(() => ({})); const box = document.getElementById('composer-text');
+      if (j.path && box) { box.value += (box.value ? '\\n' : '') + '[recording: ' + j.path + ']\\n'; box.focus(); }
+    };
+    screen.getVideoTracks()[0].onended = () => rec.state !== 'inactive' && rec.stop();
+    Ultimate.recorder = rec; el?.classList.add('on'); rec.start(1000);
+  } catch (err) { console.error(err); }
+};")

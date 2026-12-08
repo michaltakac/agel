@@ -1,0 +1,29 @@
+; projects: a switcher over every Ultimate running on this machine. Each
+; instance registers itself in the user directory when it starts; ones
+; that no longer answer are dropped.
+(defextension "projects" "A switcher over every Ultimate running on this machine, in the palette and the top bar." #t)
+
+(def registry-dir (fn () (path-join (or2 *user-dir* (path-join *home* "..")) "instances")))
+(on 'boot (fn (url)
+  (fs/mkdir (registry-dir))
+  (fs/write (path-join (registry-dir) (cat (int->text (net/port *listener*)) ".json")) (json-emit (dict "project" *project* "url" url)))))
+(def live-instances (fn ()
+  (filter some?
+          (map-list (fn (f)
+                      (let ((m (with-handler (* p) nil (json-parse (fs/read (path-join (registry-dir) f))))))
+                        (if (nil? m) nil
+                            (let ((port (text->int (car (split-once f ".")))))
+                              (let ((conn (if port (net/connect "127.0.0.1" port) nil)))
+                                (if (nil? conn) (begin (fs/remove (path-join (registry-dir) f)) nil)
+                                    (begin (net/close conn) m)))))))
+                    (filter (fn (f) (ends-with? f ".json")) (or2 (fs/list (registry-dir)) nil))))))
+(defdialog "projects" (fn (page)
+  (dialog-frame "dialog?name=" "Projects" "Every Ultimate running on this machine."
+                (str (list "<div class=\"steps-box\">"
+                           (str (map-list (fn (m) (str (list "<div class=\"row\"><span class=\"" (if (= (get m "project") *project*) "ok" "") "\">" (if (= (get m "project") *project*) "●" "○") "</span>"
+                                                            "<span class=\"t\"><a" (attr "href" (get m "url")) ">" (e (basename (get m "project"))) "</a><small>" (e (short-path (get m "project"))) " · " (e (get m "url")) "</small></span></div>")))
+                                          (live-instances)))
+                           "</div>"))
+                "")))
+(defcommand "Ultimate" "Switch project…" "post:/api/dialog?name=projects" "⌘ ⇧ O")
+(defkey "mod+shift+o" "post:/api/dialog?name=projects")

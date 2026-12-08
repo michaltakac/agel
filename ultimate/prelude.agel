@@ -94,6 +94,8 @@
               (if (nil? x) "" (agel/print x)))))))
 (def say str)
 (def size (fn (s) (text-bytes s)))
+(def byte-list (fn (s) (byte-list-loop s (- (size s) 1) nil)))
+(def byte-list-loop (fn (s i acc) (if (< i 0) acc (byte-list-loop s (- i 1) (cons (text-byte s i) acc)))))
 (def starts-with? (fn (s prefix)
   (if (< (size s) (size prefix)) #f (= (text-slice s 0 (size prefix)) prefix))))
 (def ends-with? (fn (s suffix)

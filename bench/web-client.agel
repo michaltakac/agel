@@ -1,0 +1,165 @@
+; A benchmark client for Ultimate's web server, in Agel: page weight and
+; latency, and turn latency through the HTTP API. Prints one JSON object.
+;
+;   agel-host ultimate/prelude.agel ultimate/json.agel ultimate/http.agel \
+;     bench/web-client.agel -- URL KIND TURNS [MESSAGE]
+;
+; KIND agel: Ultimate in Agel (POST /api/submit, GET /api/state)
+; KIND ref:  the TypeScript Ultimate (see ref-* below)
+; A turn is timed from sending the message until the server reports the
+; conversation idle again with the reply in it.
+
+(def now-us (fn () (clock/us)))
+(def *message* nil)
+(def message (fn (i) (or2 *message* (say (list "Turn " i)))))
+
+; ---- a tiny HTTP client: one request per connection
+
+(def http (fn (base method path body headers)
+  (let ((url (parse-url base)))
+    (let ((h (net/connect (car url) (second url))))
+      (if (nil? h) nil
+          (begin
+            (net/send h (str (list method " " path " HTTP/1.0\r\nHost: " (car url) ":" (second url) "\r\nConnection: close\r\n" headers
+                                   (if body (str (list "Content-Type: application/json\r\nContent-Length: " (size body) "\r\n")) "")
+                                   "\r\n" (or2 body ""))))
+            (let ((raw (read-all h "")))
+              (net/close h)
+              (let ((end (text/find raw "\r\n\r\n" 0)))
+                (if (nil? end) (list 0 "" raw)
+                    (let ((head (text-slice raw 0 end)) (rest (text-slice raw (+ end 4) (size raw))))
+                      (list (or2 (text->int (second (text/split (first-line head) " "))) 0) head
+                            (if (contains? (lower-ascii head) "transfer-encoding: chunked") (car (dechunk rest "")) rest))))))))))))
+
+; Until the peer closes, or the body reaches its Content-Length.
+(def read-all (fn (h acc)
+  (if (complete? acc) acc
+      (let ((t (net/recv h)))
+        (if (nil? t) acc (begin (if (= t "") (io/wait (list h) 5000) nil) (read-all h (cat acc t))))))))
+(def complete? (fn (raw)
+  (let ((end (text/find raw "\r\n\r\n" 0)))
+    (if (nil? end) #f
+        (let ((len (header-value (lower-ascii (text-slice raw 0 end)) "content-length")))
+          (if (nil? len) #f (not (< (size raw) (+ end 4 (text->int len))))))))))
+(def header-value (fn (head name)
+  (let ((line (find-first (fn (l) (starts-with? l (cat name ":"))) (text/split head "\r\n"))))
+    (if line (text/trim (second (split-once line ":"))) nil))))
+
+(def get-path (fn (base path) (http base "GET" path nil "")))
+
+(def median (fn (xs) (let ((s (sort-by (fn (x) x) xs))) (nth s (/ (count s) 2)))))
+(def p90 (fn (xs) (let ((s (sort-by (fn (x) x) xs))) (nth s (/ (* (count s) 9) 10)))))
+
+(def timed (fn (f) (let ((t0 (now-us))) (f) (- (now-us) t0))))
+
+; ---- page weight: the page and every same-origin script, stylesheet and icon it names
+
+(def attr-values (fn (html attr) (attr-loop html (cat attr "=\"") 0 nil)))
+(def attr-loop (fn (html needle from acc)
+  (let ((at (text/find html needle from)))
+    (if (nil? at) (reverse acc)
+        (let ((start (+ at (size needle))))
+          (let ((end (text/find html "\"" start)))
+            (attr-loop html needle end (cons (text-slice html start end) acc))))))))
+
+(def asset? (fn (p) (if (starts-with? p "/") (if (starts-with? p "//") #f
+                                                (if (contains? p "?conversation") #f (if (contains? p "?surface") #f (not (= p "/"))))) #f)))
+
+(def page-weight (fn (base)
+  (let ((page (get-path base "/")))
+    (let ((assets (dedupe (filter asset? (append (attr-values (third page) "src") (attr-values (third page) "href"))))))
+      (let ((sizes (map-list (fn (p) (let ((r (get-path base p))) (if (= (car r) 200) (size (third r)) 0))) assets)))
+        (dict "pageBytes" (size (third page)) "assets" (count assets) "assetBytes" (sum sizes)
+              "totalBytes" (+ (size (third page)) (sum sizes))))))))
+(def dedupe (fn (xs) (reverse (fold (fn (acc x) (if (member? x acc) acc (cons x acc))) nil xs))))
+
+(def page-latency (fn (base n)
+  (let ((times (map-list (fn (i) (timed (fn () (get-path base "/")))) (range 0 n))))
+    (dict "pageMedianUs" (median times) "pageP90Us" (p90 times)))))
+
+; ---- turns, Ultimate in Agel
+
+(def agel-state (fn (base) (json-parse (third (get-path base "/api/state")))))
+(def agel-entries (fn (st) (get (find-first (fn (c) (= (get c "id") 2)) (get st "conversations")) "entries")))
+(def agel-turn (fn (base i)
+  (let ((before (agel-entries (agel-state base))))
+    (let ((t0 (now-us)))
+      (http base "POST" "/api/submit" (json-emit (dict "text" (message i) "mode" "steer")) "")
+      (agel-wait base before t0)))))
+(def agel-wait (fn (base before t0)
+  (let ((st (agel-state base)))
+    (if (if (= (get st "busy") 0) (< (+ before 1) (agel-entries st)) #f) (- (now-us) t0)
+        (begin (io/wait nil 2) (agel-wait base before t0))))))
+
+; ---- turns, the TypeScript Ultimate
+;
+; It has no state endpoint: the client keeps its event stream open
+; (GET /api/events), asks for @ultimate's id (the standing action),
+; sends with POST /api/conversations/ID/submit, and reads the
+; "conversationsOps" frames until the turn is over (see ref-wait). Only
+; @ultimate works during the benchmark.
+
+(def *sse* nil)
+(def *sse-buf* "")
+(def *ref-id* nil)
+
+(def sse-events (fn ()
+  ; complete events in the buffer, as (name data) pairs; the rest stays
+  (let ((at (text/find *sse-buf* "\n\n" 0)))
+    (if (nil? at) nil
+        (let ((block (text-slice *sse-buf* 0 at)))
+          (def *sse-buf* (text-slice *sse-buf* (+ at 2) (size *sse-buf*)))
+          (let ((ls (lines block)))
+            (cons (list (text/trim (text-after (or2 (find-first (fn (l) (starts-with? l "event:")) ls) "event:") "event:"))
+                        (text/join (map-list (fn (l) (text/trim (text-after l "data:"))) (filter (fn (l) (starts-with? l "data:")) ls)) "\n"))
+                  (sse-events))))))))
+
+(def sse-read (fn (timeout)
+  (io/wait (list *sse*) timeout)
+  (let ((t (net/recv *sse*))) (if (nil? t) (signal 'bench/sse "the event stream closed") (def *sse-buf* (cat *sse-buf* t))))
+  (sse-events)))
+
+(def ref-open (fn (base)
+  (let ((url (parse-url base)))
+    (def *sse* (net/connect (car url) (second url)))
+    (net/send *sse* (str (list "GET /api/events HTTP/1.0\r\nHost: " (car url) ":" (second url) "\r\nAccept: text/event-stream\r\n\r\n")))
+    ; @ultimate is created on demand (the web app asks for it on first load)
+    (let ((r (http base "POST" "/api/extensions/subagents/actions/standing" (json-emit (dict "args" (dict "name" "ultimate")))
+                   (str (list "Origin: " base "\r\n")))))
+      (def *ref-id* (get (json-parse (third r)) "result"))))))
+
+(def ref-turn (fn (base i)
+  (sse-drain)
+  (let ((t0 (now-us)))
+    (let ((r (http base "POST" (say (list "/api/conversations/" *ref-id* "/submit")) (json-emit (dict "text" (message i))) "")))
+      (if (not (= (car r) 202)) (signal 'bench/submit (say (list "submit answered " (car r) ": " (third r)))) nil)
+      (ref-wait t0 nil #f)))))
+
+(def sse-drain (fn () (if (empty? (io/wait (list *sse*) 0)) nil (begin (sse-read 0) (sse-drain)))))
+
+; answered: client time of the last answerAt; busy: a busy=true was seen.
+; Done at busy=false, or 300 ms after an answer with no busy at all (a
+; turn this short never reports busy). The turn's time is t0 -> answer.
+(def ref-wait (fn (t0 answered busy)
+  (let ((ready (io/wait (list *sse*) (if (if answered (not busy) #f) 300 30000))))
+    (if (empty? ready)
+        (if answered (- answered t0) (signal 'bench/timeout "no answer in 30 s"))
+        (let ((ops (str (map-list second (filter (fn (e) (= (car e) "conversationsOps")) (sse-read 0))))) (at (now-us)))
+          (let ((answered (if (contains? ops "\"answerAt\"]") at answered)))
+            (if (contains? ops "\"busy\"],false") (- (or2 answered at) t0)
+                (ref-wait t0 answered (if busy #t (contains? ops "\"busy\"],true"))))))))))
+
+(def run-turns (fn (base kind n)
+  (let ((times (map-list (fn (i) (if (= kind "agel") (agel-turn base i) (ref-turn base i))) (range 0 n))))
+    (dict "turns" n "turnMedianUs" (median times) "turnP90Us" (p90 times) "turnMeanUs" (/ (sum times) n)))))
+
+(def merge (fn (a b) (fold (fn (m k) (assoc m k (get b k))) a (map-keys b))))
+
+(def main (fn (args)
+  (let ((base (car args)) (kind (or2 (second args) "agel")) (n (or2 (text->int (or2 (third args) "20")) 20)))
+    (begin
+      (def *message* (fourth args))
+      (if (= kind "ref") (ref-open base) nil)
+      (let ((out (merge (page-weight base) (page-latency base 30))))
+        (io/print (cat (json-emit (if (< 0 n) (merge out (run-turns base kind n)) out)) "\n"))
+        0)))))

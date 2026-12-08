@@ -1,5 +1,6 @@
 ; Ultimate in Agel — the entry point.
 ;
+;   web [--port N] [--no-open] [options]   the browser UI (server.agel)
 ;   serve [options]        talk to @ultimate on standard input
 ;   run [options] --input TEXT...   send inputs, run until idle, exit
 ;   replay [options]       open the journal, report its size and timing
@@ -18,7 +19,7 @@
 (def parse-options (fn (args opts)
   (if (empty? args) opts
       (let ((flag (car args)))
-        (if (member? flag '("--trust" "--stats" "--quiet"))
+        (if (member? flag '("--trust" "--stats" "--quiet" "--no-open"))
             (parse-options (cdr args) (assoc opts flag #t))
             (if (= flag "--input")
                 (parse-options (drop args 2) (assoc opts "--input" (append (get-or opts "--input" nil) (list (second args)))))
@@ -49,10 +50,9 @@
     (def *user-dir* (or2 (option "--user-dir") (let ((home (env/get "HOME"))) (if home (cat home "/.ultimate") nil))))
     (def *trusted* (or2 (option "--trust") #f))
     (load-layers)
-    (def *provider* (or2 (option "--provider") (get-or *settings* "provider" "scripted")))
-    (def *model* (or2 (option "--model") (get-or *settings* "model" "")))
     (if (option "--script") (load-script (option "--script")) (def *script* (dict)))
     (def *replayed* (journal-open (path-join *home* "journal.agel")))
+    (apply-choices)
     (def *boot-us* (- (clock/us) start))
     (if (option "--quiet") nil (def *on-commit* show-record))
     (ensure-forest)
@@ -162,8 +162,9 @@
           (boot)
           (if (= mode "replay")
               (begin (io/print (say (list "replayed " *replayed* " records in " (/ *boot-us* 1000) " ms\n"))) (finish 0))
+              (if (= mode "web") (finish (serve-web))
               (if (= mode "run")
                   (begin
                     (if (= (run-all) 'swap) (finish 75)
                         (finish (run-inputs (get-or *options* "--input" nil) 0))))
-                  (begin (run-all) (finish (serve-loop))))))))))
+                  (begin (run-all) (finish (serve-loop)))))))))))

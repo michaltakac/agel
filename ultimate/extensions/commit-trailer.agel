@@ -1,0 +1,27 @@
+; commit-trailer: commits made through bash carry an
+; `Ultimate-Conversation: <id>` trailer, as the original's coding-tools do.
+; The shell gets a process-local git config (GIT_CONFIG_COUNT) pointing
+; core.hooksPath at a prepare-commit-msg hook that adds the trailer and then
+; runs the repository's own hook, if it has one.
+(defextension "commit-trailer" "Commits made through bash carry an Ultimate-Conversation trailer." #t)
+
+(def hooks-dir (fn () (path-join *home* "git-hooks")))
+(def ensure-hook (fn ()
+  (let ((f (path-join (hooks-dir) "prepare-commit-msg")))
+    (if (some? (fs/size f)) nil
+        (begin
+          (fs/mkdir (hooks-dir))
+          (fs/write f (unlines (list "#!/bin/sh"
+                                     "[ -n \"$ULTIMATE_CONVERSATION\" ] && git interpret-trailers --in-place --if-exists doNothing --trailer \"Ultimate-Conversation: $ULTIMATE_CONVERSATION\" \"$1\""
+                                     "own=\"$(git rev-parse --git-common-dir)/hooks/prepare-commit-msg\""
+                                     "[ -x \"$own\" ] && exec \"$own\" \"$@\""
+                                     "exit 0" "")))
+          (proc/run (list "chmod" "+x" f) nil nil 3000))))))
+
+(def *trailer-bash-run* (get (get *tools* "bash") 'run))
+(deftool "bash" #f (get (get *tools* "bash") 'doc)
+  (fn (ctx args)
+    (if (not (ext-on? "commit-trailer")) (*trailer-bash-run* ctx args)
+        (begin (ensure-hook)
+               (*trailer-bash-run* ctx (cons (str (list "export ULTIMATE_CONVERSATION=" (get ctx 'conv) " GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=" (sh-quote (hooks-dir)) "; " (text-of (car args))))
+                                             (cdr args)))))))

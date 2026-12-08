@@ -1,0 +1,119 @@
+; Ultimate in Agel — HTTP/1.1 on the host's event words.
+;
+; Enough of HTTP for a browser on the same machine: requests with
+; Content-Length bodies on keep-alive connections, plain responses, and
+; server-sent events (one long response the server keeps writing to).
+; Requests are parsed from each connection's buffered text; a request
+; that has not fully arrived waits for the next read.
+
+; ---- text helpers
+
+(def lower-ascii (fn (s)
+  (text-from-bytes (map-list (fn (b) (if (if (< 64 b) (< b 91) #f) (+ b 32) b)) (byte-list s)))))
+
+(def html-escape (fn (s)
+  (text/replace-all (text/replace-all (text/replace-all (text/replace-all (text-of s) "&" "&amp;") "<" "&lt;") ">" "&gt;")
+                    "\"" "&quot;")))
+
+(def hex-value (fn (b)
+  (if (digit? b) (- b 48)
+      (let ((l (lower-byte b))) (if (if (< 96 l) (< l 103) #f) (- l 87) nil)))))
+
+; %XX and + decoding. Invalid escapes are kept as written.
+(def url-decode (fn (s)
+  (if (if (nil? (text/find s "%" 0)) (nil? (text/find s "+" 0)) #f) s
+      (text-from-bytes (url-decode-loop (byte-list s) nil)))))
+(def url-decode-loop (fn (bytes acc)
+  (if (empty? bytes) (reverse acc)
+      (let ((b (car bytes)))
+        (if (= b 43) (url-decode-loop (cdr bytes) (cons 32 acc))
+            (if (= b 37)
+                (let ((hi (if (empty? (cdr bytes)) nil (hex-value (second bytes))))
+                      (lo (if (empty? (drop bytes 2)) nil (hex-value (third bytes)))))
+                  (if (if hi lo #f) (url-decode-loop (drop bytes 3) (cons (+ (* hi 16) lo) acc))
+                      (url-decode-loop (cdr bytes) (cons b acc))))
+                (url-decode-loop (cdr bytes) (cons b acc))))))))
+
+; "a=1&b=two" -> {"a" "1" "b" "two"}
+(def parse-query (fn (q)
+  (if (if (nil? q) #t (= q "")) (dict)
+      (fold (fn (acc pair)
+              (let ((kv (split-once pair "=")))
+                (assoc acc (url-decode (car kv)) (url-decode (or2 (second kv) "")))))
+            (dict) (text/split q "&")))))
+
+; ---- requests
+;
+; A request is {method path query headers body}. Header names are lower case.
+
+(def parse-headers (fn (lines)
+  (fold (fn (acc line)
+          (let ((kv (split-once line ":")))
+            (if (nil? (second kv)) acc (assoc acc (lower-ascii (text/trim (car kv))) (text/trim (second kv))))))
+        (dict) lines)))
+
+; The first complete request in buf: (request rest), or nil.
+(def http-take (fn (buf)
+  (let ((end (text/find buf "\r\n\r\n" 0)))
+    (if (nil? end) nil
+        (let ((head (text/split (text-slice buf 0 end) "\r\n")))
+          (let ((first (text/split (car head) " ")) (headers (parse-headers (cdr head))))
+            (let ((length (or2 (text->int (get-or headers "content-length" "0")) 0)) (start (+ end 4)))
+              (if (< (size buf) (+ start length)) nil
+                  (let ((target (split-once (or2 (second first) "/") "?")))
+                    (list (dict 'method (car first) 'path (url-decode (car target)) 'query (parse-query (second target))
+                                'headers headers 'body (text-slice buf start (+ start length)))
+                          (text-slice buf (+ start length) (size buf))))))))))))
+
+(def header (fn (request name) (get (get request 'headers) name)))
+
+; ---- responses
+
+(def status-text (fn (code)
+  (get-or (dict 200 "OK" 201 "Created" 202 "Accepted" 204 "No Content" 303 "See Other" 304 "Not Modified"
+                400 "Bad Request" 403 "Forbidden" 404 "Not Found" 405 "Method Not Allowed" 409 "Conflict"
+                500 "Internal Server Error" 503 "Service Unavailable")
+          code "OK")))
+
+(def response (fn (code type body extra)
+  (str (list "HTTP/1.1 " code " " (status-text code) "\r\n"
+             "Content-Type: " type "\r\n"
+             "Content-Length: " (size body) "\r\n"
+             "Cache-Control: no-store\r\n"
+             "X-Content-Type-Options: nosniff\r\n"
+             (or2 extra "")
+             "\r\n" body))))
+
+(def html-response (fn (body) (response 200 "text/html; charset=utf-8" body nil)))
+(def json-response (fn (code value) (response code "application/json" (json-emit value) nil)))
+(def text-response (fn (code body) (response code "text/plain; charset=utf-8" body nil)))
+
+(def sse-head (fn ()
+  (str (list "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
+             "Connection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\nretry: 500\n\n"))))
+
+; One event; every line of data gets its own data: field, so the browser
+; joins them back with newlines.
+(def sse-event (fn (name data)
+  (str (list "event: " name "\n"
+             (text/join (map-list (fn (line) (cat "data: " line)) (text/split data "\n")) "\n")
+             "\n\n"))))
+
+; ---- admission: only pages served from this machine may talk to us
+;
+; Like the original, a request must name a loopback host, and a request
+; from a page must come from a loopback origin.
+
+(def loopback-host? (fn (h)
+  (if (nil? h) #f
+      (let ((name (car (split-once (if (starts-with? h "[") (text-after h "[") h) ":"))))
+        (any? (fn (ok) (= name ok)) (append (list "127.0.0.1" "localhost" "ultimate.localhost" "::1]") *extra-hosts*))))))
+; Host names admitted besides loopback (the tailscale extension adds its own).
+(def *extra-hosts* nil)
+
+(def admitted? (fn (request)
+  (if (loopback-host? (header request "host"))
+      (let ((origin (header request "origin")))
+        (if (nil? origin) #t
+            (loopback-host? (text-after (or2 (second (split-once origin "://")) "") ""))))
+      #f)))

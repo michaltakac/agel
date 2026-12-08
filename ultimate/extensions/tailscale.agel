@@ -1,0 +1,25 @@
+; tailscale: reach this Ultimate from your phone and other devices over
+; Tailscale. `tailscale serve` proxies the tailnet's HTTPS name to this
+; port; the name is admitted as a host. Off until turned on here.
+(defextension "tailscale" "Serve this Ultimate on your tailnet with tailscale serve (needs Tailscale)." #t)
+
+(def *ts-url* nil)
+(def ts-name (fn ()
+  (let ((r (proc/run (list "tailscale" "status" "--json") nil nil 5000)))
+    (if (not (= (get r 'code) 0)) nil
+        (let ((dns (get-or (get-or (with-handler (* p) (dict) (json-parse (get r 'out))) "Self" (dict)) "DNSName" "")))
+          (if (= dns "") nil (if (ends-with? dns ".") (text-slice dns 0 (- (size dns) 1)) dns)))))))
+(def ts-start (fn ()
+  (let ((name (ts-name)))
+    (if (nil? name) (toast! "Tailscale is not running here.")
+        (let ((r (proc/run (list "tailscale" "serve" "--bg" (int->text (net/port *listener*))) nil nil 15000)))
+          (if (= (get r 'code) 0)
+              (begin (def *extra-hosts* (list name)) (def *ts-url* (cat "https://" name)) (choose! "tailscale" #t) (toast! (cat "On your tailnet: " *ts-url*)))
+              (toast! (cat "tailscale serve failed: " (clip (get r 'err) 200)))))))))
+(def ts-stop (fn ()
+  (proc/run (list "tailscale" "serve" "reset") nil nil 15000)
+  (def *extra-hosts* nil) (def *ts-url* nil) (choose! "tailscale" #f)))
+(on 'boot (fn (x) (if (choice "tailscale" #f) (ts-start) nil)))
+(defaction "tailscale" (fn (body page) (if *ts-url* (ts-stop) (ts-start))))
+(defstatus (fn () (if *ts-url* (str (list "<span title=\"Served on your tailnet\"><a" (attr "href" *ts-url*) " target=\"_blank\">⛓ tailnet</a></span>")) "")))
+(defcommand "Ultimate" "Tailscale: serve on my tailnet, or stop" "post:/api/tailscale" "")

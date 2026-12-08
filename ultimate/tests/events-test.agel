@@ -1,0 +1,125 @@
+; The event words (docs/host-contract.md, "Event words") on this host:
+; sockets, background processes and io/wait. Both hosts must pass it.
+;
+;   host ultimate/prelude.agel ultimate/tests/check.agel ultimate/tests/events-test.agel
+
+; Wait on one handle until (done?) holds, collecting text with (take!).
+(def drain (fn (h take! done? acc deadline)
+  (if (done? acc) acc
+      (if (< deadline (clock/ms)) acc
+          (begin (io/wait (list h) 200)
+                 (drain h take! done? (cat acc (take!)) deadline))))))
+
+(def finished (fn (p deadline)
+  (let ((code (proc/status p)))
+    (if (some? code) code
+        (if (< deadline (clock/ms)) 'timeout
+            (begin (io/wait (list p) 200) (finished p deadline)))))))
+
+(def check-procs (fn ()
+  ; Output from both streams, an exit code, and the stdin text.
+  (let ((p (proc/spawn (list "sh" "-c" "cat; printf ' done'; printf oops >&2; exit 3") nil "hello" )))
+    (let ((code (finished p (+ (clock/ms) 5000))))
+      (check "proc exit code" 3 code)
+      (let ((out (proc/read p)))
+        (check "proc stdout" "hello done" (get out 'out))
+        (check "proc stderr" "oops" (get out 'err))
+        (check "proc read again is empty" "" (get (proc/read p) 'out)))
+      (check "finished proc stays ready" (list p) (io/wait (list p) 0))
+      (proc/close p)))
+  ; Output arrives while the process still runs.
+  (let ((p (proc/spawn (list "sh" "-c" "printf first; sleep 0.4; printf second") nil nil)))
+    (let ((early (drain p (fn () (get (proc/read p) 'out)) (fn (acc) (= acc "first")) "" (+ (clock/ms) 3000))))
+      (check "partial output before exit" "first" early)
+      (check "still running" nil (proc/status p))
+      (finished p (+ (clock/ms) 5000))
+      (check "rest after exit" "second" (get (proc/read p) 'out))
+      (proc/close p)))
+  ; The working directory.
+  (let ((p (proc/spawn (list "pwd") "/" nil)))
+    (finished p (+ (clock/ms) 5000))
+    (check "proc cwd" "/\n" (get (proc/read p) 'out))
+    (proc/close p))
+  ; Kill ends the whole group.
+  (let ((p (proc/spawn (list "sh" "-c" "sleep 30; echo late") nil nil)) (start (clock/ms)))
+    (check "nothing ready yet" nil (io/wait (list p) 100))
+    (proc/kill p)
+    (let ((code (finished p (+ (clock/ms) 5000))))
+      (check "killed has a code" #t (= (type-of code) 'int))
+      (check "killed quickly" #t (< (- (clock/ms) start) 3000)))
+    (proc/close p))
+  ; UTF-8 survives.
+  (let ((p (proc/spawn (list "printf" "héllo → wörld") nil nil)))
+    (finished p (+ (clock/ms) 5000))
+    (check "utf-8 output" "héllo → wörld" (get (proc/read p) 'out))
+    (proc/close p))))
+
+(def check-net (fn ()
+  (let ((l (net/listen 0)))
+    (let ((port (net/port l)))
+      (check "port is a number" #t (< 0 port))
+      (check "taken port answers nil" nil (net/listen port))
+      (check "no connection yet" nil (net/accept l))
+      (let ((client (net/connect "127.0.0.1" port)))
+        (check "listener becomes ready" (list l) (io/wait (list l) 2000))
+        (let ((server (net/accept l)))
+          (check "accepted" #t (= (type-of server) 'int))
+          (check "send" #t (net/send client "GET / HTTP/1.1\r\n\r\nhéllo"))
+          (let ((got (drain server (fn () (net/recv server)) (fn (acc) (ends-with? acc "héllo")) "" (+ (clock/ms) 3000))))
+            (check "recv" "GET / HTTP/1.1\r\n\r\nhéllo" got))
+          (check "recv again is empty" "" (net/recv server))
+          (net/send server "reply")
+          (check "client recv" "reply" (drain client (fn () (net/recv client)) (fn (acc) (= acc "reply")) "" (+ (clock/ms) 3000)))
+          (net/close client)
+          (check "peer close makes it ready" (list server) (io/wait (list server) 2000))
+          (check "recv after close is nil" nil (net/recv server))
+          (net/close server)))
+      (net/close l)
+      (check "closed port is free again" #t (let ((again (net/listen port))) (if (nil? again) #f (begin (net/close again) #t))))))))
+
+(def check-wait (fn ()
+  (let ((start (clock/ms)))
+    (check "timeout answers ()" nil (io/wait nil 150))
+    (check "waited about the timeout" #t (< 100 (- (clock/ms) start))))
+  ; Two processes: wait reports the one that finished.
+  (let ((slow (proc/spawn (list "sleep" "5") nil nil)) (fast (proc/spawn (list "true") nil nil)))
+    (finished fast (+ (clock/ms) 5000))
+    (check "only the ready one" (list fast) (io/wait (list slow fast) 1000))
+    (proc/close slow)
+    (proc/close fast))))
+
+
+; Edge cases both hosts must answer alike: a character split across reads,
+; invalid bytes (one U+FFFD per invalid run), an unfinished character at the
+; end, a child that writes 1 MB before reading 1 MB of stdin, a peer that
+; went away, and a refused connection.
+(def check-edges (fn ()
+  (let ((p (proc/spawn (list "sh" "-c" "printf '\\303'; sleep 0.3; printf '\\251 \\377 \\340\\200x \\355\\240\\200 end \\342\\202'") nil nil)))
+    (finished p (+ (clock/ms) 5000))
+    (check "invalid utf-8" "é � ��x ��� end �" (get (proc/read p) 'out))
+    (proc/close p))
+  (let ((big (text/join (map-list (fn (i) "0123456789abcdef") (range 0 65536)) "")))
+    (let ((q (proc/spawn (list "sh" "-c" "head -c 1000000 /dev/zero | tr '\\0' a; wc -c") nil big)))
+      (let ((all (drain q (fn () (get (proc/read q) 'out)) (fn (acc) (some? (proc/status q))) "" (+ (clock/ms) 10000))))
+        (let ((all (cat all (get (proc/read q) 'out))))
+          (check "big output size" 1000009 (size all))
+          (check "big stdin read" "1048576" (text/trim (text-slice all 1000000 (size all))))))
+      (proc/close q))
+    (let ((l (net/listen 0)))
+      (let ((c (net/connect "localhost" (net/port l))))
+        (io/wait (list l) 1000)
+        (net/close (net/accept l))
+        (clock/sleep-ms 50)
+        (net/send c "x")
+        (clock/sleep-ms 50)
+        (check "send to a closed peer" #f (net/send c big))
+        (net/close c)
+        (check "closing twice" nil (net/close c)))
+      (net/close l)))
+  (check "refused" nil (net/connect "127.0.0.1" 1))))
+
+(check-procs)
+(check-edges)
+(check-net)
+(check-wait)
+(def main (fn (args) (check-report "events")))

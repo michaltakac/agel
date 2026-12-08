@@ -1,0 +1,24 @@
+; setup: what isn't set up on this machine and what that costs, as one
+; status item shown only when something is missing.
+(defextension "setup" "Setup issues on this machine, as one status item." #t)
+
+(def *setup-issues* nil)
+(def check-setup (fn ()
+  (let ((has (fn (cmd) (= 0 (get (proc/run (list "sh" "-c" (cat "command -v " cmd)) nil nil 3000) 'code)))))
+    (def *setup-issues*
+      (filter some?
+              (list (if (has "git") nil (list "git is not installed" "Branches, the lander and Review need git."))
+                    (if (= 0 (get (proc/run (list "git" "-C" *project* "rev-parse" "--git-dir") nil nil 3000) 'code)) nil
+                        (list "The project is not a git repository" "Run git init: isolated branches and the lander need it."))
+                    (if (if (= *provider* "claude-code") (not (has "claude")) #f) (list "Claude Code is not installed" "Install it and run claude auth login, or pick another provider in Get ready.") nil)
+                    (if (has "curl") nil (list "curl is not installed" "HTTPS features (web search, the Anthropic API provider, video) need curl."))
+                    (if (has "rg") nil (list "ripgrep is not installed" "Optional: faster code search for agents."))))))))
+(on 'boot (fn (x) (check-setup)))
+(defstatus (fn ()
+  (if (empty? *setup-issues*) ""
+      (str (list "<span class=\"warn-text\"><a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"setup\">⚠ " (count *setup-issues*) " setup issue" (if (= 1 (count *setup-issues*)) "" "s") "</a></span>")))))
+(defdialog "setup" (fn (page)
+  (dialog-frame "setup-recheck" "Setup" "What isn't set up on this machine, and what that costs."
+                (str (list "<div class=\"steps-box\">" (str (map-list (fn (i) (str (list "<div class=\"row\"><span class=\"warn\">!</span><span class=\"t\">" (e (car i)) "<small>" (e (second i)) "</small></span></div>"))) *setup-issues*)) "</div>"))
+                "Check again")))
+(defaction "setup-recheck" (fn (body page) (check-setup) (set-page page 'dialog (if (empty? *setup-issues*) "" "setup"))))

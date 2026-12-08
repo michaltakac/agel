@@ -1,0 +1,36 @@
+; shortcuts: change, turn off and reset the keyboard shortcut of any
+; command. Overrides are kept as one choice, so they survive restarts.
+(defextension "shortcuts" "Change, turn off and reset the keyboard shortcut of any command." #t)
+
+(def key-overrides (fn () (pairs->map (or2 (choice "shortcuts" nil) nil))))
+(defkeymap (fn (m)
+  (let ((over (key-overrides)))
+    ; drop the keys of overridden commands, then add the new ones
+    (let ((kept (fold (fn (acc k) (if (has-key? over (get m k)) acc (assoc acc k (get m k)))) (dict) (map-keys m))))
+      (fold (fn (acc run) (let ((combo (get over run))) (if (= combo "") acc (assoc acc combo run)))) kept (map-keys over))))))
+
+(def all-commands (fn () (flatten1 (map-list second (commands)))))
+(defdialog "shortcuts" (fn (page)
+  (let ((m (keymap-map)) (over (key-overrides)))
+    (let ((key-of (fn (run) (if (has-key? over run) (get over run)
+                                (or2 (find-first (fn (k) (= (get m k) run)) (map-keys m)) "")))))
+      (dialog-frame "shortcuts-save" "Keyboard shortcuts" "Write a combination like mod+shift+k (mod is ⌘ on a Mac, Ctrl elsewhere); leave empty to turn one off."
+                    (str (list "<div class=\"shortcut-list\">"
+                               (str (map-list (fn (cmd) (str (list "<label><span>" (e (car cmd)) "</span><input" (attr "name" (second cmd)) (attr "value" (key-of (second cmd))) " placeholder=\"none\"></label>")))
+                                              (dedupe (all-commands))))
+                               "</div><button type=\"button\" class=\"btn\" data-post=\"/api/shortcuts-reset\">Reset all</button>"))
+                    "Save")))))
+(defaction "shortcuts-save" (fn (body page)
+  (let ((m (keymap-map)) (base (dict)))
+    (let ((changed (fold (fn (acc run)
+                           (let ((v (text/trim (text-of (get body run)))) (current (or2 (find-first (fn (k) (= (get m k) run)) (map-keys m)) "")))
+                             (if (= v current) acc (assoc acc run v))))
+                         (key-overrides)
+                         (filter (fn (k) (member? k (map-list second (all-commands)))) (map-keys body)))))
+      (choose! "shortcuts" (map-list (fn (k) (list k (get changed k))) (map-keys changed)))
+      (def *keymap-json* nil)
+      (set-page page 'dialog "")
+      (toast! "Shortcuts saved; reload the page to use them.")))))
+(defaction "shortcuts-reset" (fn (body page) (choose! "shortcuts" nil) (def *keymap-json* nil) (set-page page 'dialog "")))
+(defcommand "Ultimate" "Keyboard shortcuts…" "post:/api/dialog?name=shortcuts" "")
+(defcss ".shortcut-list{max-height:55vh;overflow:auto;display:grid;gap:4px;margin:10px 0} .shortcut-list label{display:flex;justify-content:space-between;gap:10px;font-size:13px} .shortcut-list input{width:160px;font:12px var(--font-mono)}")

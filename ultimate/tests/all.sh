@@ -12,7 +12,11 @@ files=$(sed "s|^|$root/ultimate/|" "$root/ultimate/manifest")
 $host $files "$here/check.agel" "$here/prelude-test.agel"
 # shellcheck disable=SC2086
 $host $files "$here/check.agel" "$here/core-test.agel"
+$host "$root/ultimate/prelude.agel" "$here/check.agel" "$here/events-test.agel"
 AGEL_HOST="$host" sh "$here/scenario.sh"
 AGEL_HOST="$host" sh "$here/recovery.sh"
 AGEL_HOST="$host" sh "$here/swap.sh"
+AGEL_HOST="$host" sh "$here/web.sh"
+AGEL_HOST="$host" sh "$here/ext.sh"
+AGEL_HOST="$host" sh "$here/web-swap.sh"
 AGEL_HOST="$host" "$root/ultimate/ultimate" self-test

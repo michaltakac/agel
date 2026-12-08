@@ -1,0 +1,35 @@
+; browser: look at pages with headless Chrome. `screenshot` saves a PNG of a
+; URL (Ultimate's own UI included) under the state directory; the Reel
+; surface shows the screenshots a conversation took as a slideshow.
+(defextension "browser" "screenshot: a PNG of a page from headless Chrome; the Reel surface plays them back." #t)
+
+(def chrome-path (fn ()
+  (find-first (fn (p) (= 0 (get (proc/run (list "test" "-x" p) nil nil 2000) 'code)))
+              (list "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "/Applications/Chromium.app/Contents/MacOS/Chromium"
+                    "/usr/bin/google-chrome" "/usr/bin/chromium" "/usr/bin/chromium-browser"))))
+(def shots-dir (fn () (path-join *home* "screenshots")))
+
+(deftool "screenshot" #t "- (screenshot url [width height]): a PNG of the page; answers its path. Use it to check UI changes."
+  (fn (ctx args)
+    (let ((chrome (chrome-path)) (url (arg-text args 0 "screenshot")))
+      (if (nil? chrome) (fail "No Chrome or Chromium found.")
+          (let ((file (path-join (shots-dir) (str (list "c" (get ctx 'conv) "-" (clock/epoch-ms) ".png")))))
+            (fs/mkdir (shots-dir))
+            (proc-op (list chrome "--headless=new" "--disable-gpu" "--hide-scrollbars" (cat "--screenshot=" file)
+                           (str (list "--window-size=" (or2 (second args) 1280) "," (or2 (third args) 800))) "--virtual-time-budget=4000" url)
+                     nil nil
+                     (fn (out err code)
+                       (if (some? (fs/size file)) (ok (str (list "Saved " file " (" (kilo (fs/size file)) "B). It shows in the Reel surface.")))
+                           (fail (cat "Chrome did not save a screenshot: " (clip err 600)))))))))))
+(grant "screenshot" 'all)
+
+; PNGs are bytes and Agel text is UTF-8, so images go to the page as
+; base64 data URIs (made by the system's base64), the newest twelve.
+(def png-data-uri (fn (file)
+  (cat "data:image/png;base64," (text/replace-all (text/trim (get (proc/run (list "base64" "-i" file) nil nil 10000) 'out)) "\n" ""))))
+(defsurface "reel" (fn (page)
+  (let ((files (take (reverse (sort-by (fn (x) x) (filter (fn (f) (ends-with? f ".png")) (or2 (fs/list (shots-dir)) nil)))) 12)))
+    (surface-main "reel"
+               (if (empty? files) "<div class=\"muted\">No screenshots yet. Agents take them with (screenshot url).</div>"
+                   (str (list "<div class=\"reel\">" (str (map-list (fn (f) (str (list "<figure><img src=\"" (png-data-uri (path-join (shots-dir) f)) "\"><figcaption>" (e f) "</figcaption></figure>"))) files)) "</div>")))))))
+(defcss ".reel{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px} .reel img{width:100%;border:1px solid var(--border);border-radius:8px} .reel figcaption{font-size:11px;color:var(--muted-foreground)}")

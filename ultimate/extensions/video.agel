@@ -1,0 +1,30 @@
+; video: asks Gemini questions about a video (a YouTube URL or a local
+; file under 20 MB), whatever model the agent itself runs on. Needs the
+; GEMINI_API_KEY secret; the model is settings "videoModel".
+(defextension "video" "Ask Gemini about a video (YouTube URL or local file); needs GEMINI_API_KEY." #t)
+
+(def video-mime (fn (p) (if (ends-with? p ".mov") "video/quicktime" (if (ends-with? p ".webm") "video/webm" "video/mp4"))))
+(deftool "video" #t "- (video url-or-path question): Gemini watches the video and answers the question."
+  (fn (ctx args)
+    (let ((key (secret "GEMINI_API_KEY")) (src (arg-text args 0 "video")) (q (arg-text args 1 "video")))
+      (if (nil? key) (fail "The video tool needs a Gemini API key: add the GEMINI_API_KEY secret.")
+          (let ((body (path-join *home* (str (list "video-" (get ctx 'call) ".json"))))
+                (model (get-or *settings* "videoModel" "gemini-2.5-flash"))
+                (part (fn (inner) (str (list "{\"contents\":[{\"parts\":[" inner ",{\"text\":" (json-quote q) "}]}]}")))))
+            (if (starts-with? src "http")
+                (fs/write body (part (str (list "{\"file_data\":{\"file_uri\":" (json-quote src) "}}"))))
+                (proc/run (list "sh" "-c" (str (list "{ printf '%s' " (sh-quote (str (list "{\"contents\":[{\"parts\":[{\"inline_data\":{\"mime_type\":\"" (video-mime src) "\",\"data\":\"")))
+                                                     "; base64 < " (sh-quote (resolve-path ctx src)) " | tr -d '\\n'; printf '%s' " (sh-quote (str (list "\"}},{\"text\":" (json-quote q) "}]}]}")))
+                                                     "; } > " (sh-quote body))))
+                          nil nil 60000))
+            (proc-op (list "curl" "-sS" "--max-time" "600" "-X" "POST" "-H" "content-type: application/json" "-H" (cat "x-goog-api-key: " key)
+                           "--data-binary" (cat "@" body) "-w" "\n%{http_code}"
+                           (str (list "https://generativelanguage.googleapis.com/v1beta/models/" model ":generateContent")))
+                     nil nil
+                     (fn (out err code)
+                       (fs/remove body)
+                       (let ((r (curl-result out)))
+                         (if (not (= (car r) 200)) (fail (str (list "Gemini answered " (car r) ": " (clip (second r) 600))))
+                             (let ((cands (get-or (json-parse (second r)) "candidates" nil)))
+                               (ok (text/join (map-list (fn (p) (text-of (get-or p "text" ""))) (get-or (get-or (car cands) "content" (dict)) "parts" nil)) ""))))))))))))
+(grant "video" 'all)

@@ -1,0 +1,34 @@
+; attachments: a file attached in the composer (a paste, a drop, or the
+; paperclip) is saved under the project's .ultimate/attachments and its path
+; goes into the message, where agents read it. The browser sends the file
+; as base64; the system's base64 decodes it, so any bytes survive.
+(defextension "attachments" "Attach files in the composer; they are saved in the project and named in the message." #t)
+
+(def attach-dir (fn () (path-join *project* ".ultimate/attachments")))
+(def safe-name (fn (n)
+  (let ((b (basename (text-of n))))
+    (text/join (filter (fn (x) (not (= x ""))) (text/split (text/replace-all (text/replace-all b " " "-") "/" "-") "..")) "."))))
+(defaction "attach" (fn (body page)
+  (let ((name (str (list (clock/epoch-ms) "-" (safe-name (or2 (arg body "name") "file"))))) (data (text-of (arg body "data"))))
+    (fs/mkdir (attach-dir))
+    (let ((tmp (path-join *home* "attach.b64")) (out (path-join (attach-dir) name)))
+      (fs/write tmp data)
+      (let ((r (proc/run (list "sh" "-c" (str (list "base64 -d < " (sh-quote tmp) " > " (sh-quote out)))) nil nil 30000)))
+        (fs/remove tmp)
+        (if (= (get r 'code) 0)
+            (json-response 200 (dict "path" (cat ".ultimate/attachments/" name)))
+            (json-response 500 (dict "error" (get r 'err)))))))))
+(defcomposer (fn (c page) "<button type=\"button\" class=\"icon-btn\" title=\"Attach a file\" data-action=\"attach\">📎</button>"))
+(defclient "(() => {
+  async function send(file) {
+    const data = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.readAsDataURL(file); });
+    const res = await fetch('/api/attach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: file.name || 'pasted.png', data }) });
+    const j = await res.json().catch(() => ({}));
+    const box = document.getElementById('composer-text');
+    if (j.path && box) { box.value += (box.value && !box.value.endsWith('\\n') ? '\\n' : '') + '[attached: ' + j.path + ']\\n'; box.focus(); }
+  }
+  Ultimate.actions.attach = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.onchange = () => [...i.files].forEach(send); i.click(); };
+  document.addEventListener('paste', (e) => { if (e.target.id !== 'composer-text') return; const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); fs.forEach(send); } });
+  document.addEventListener('dragover', (e) => { if (e.target.closest?.('.composer')) e.preventDefault(); });
+  document.addEventListener('drop', (e) => { if (!e.target.closest?.('.composer')) return; e.preventDefault(); [...e.dataTransfer.files].forEach(send); });
+})();")
