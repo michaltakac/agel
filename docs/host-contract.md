@@ -64,6 +64,39 @@ it is not an error.
 | `agel/print` | value | Canonical source text, which `agel/read` reads back |
 | `agel/eval` | source fuel | Evaluates `source` in a fresh world with this host table, as one transaction. Answers `{ok #t values steps}` or `{ok #f kind message}` |
 
+### Event words
+
+A server needs to wait on several things at once: a listening socket,
+browser connections, and model or shell processes that run for seconds.
+These words never block, except `io/wait`, `net/send` and `net/connect`. A
+program loops on `io/wait`, then reads what is ready.
+
+A handle is a positive integer, unique within the process across all kinds.
+Text read from a socket or a process is cut at the last complete UTF-8
+character; the rest waits for the next read. Invalid UTF-8 becomes U+FFFD.
+
+| Word | Arguments | Answer |
+|---|---|---|
+| `net/listen` | port | A listener on `127.0.0.1:port` (0 picks a free port); nil if the port is taken |
+| `net/port` | handle | The listener's bound port |
+| `net/accept` | listener | A connection handle, or nil if none is waiting |
+| `net/connect` | host port | A connection handle (waits up to 5 s); nil if refused |
+| `net/recv` | conn | The text received since the last `net/recv`; `""` if none; nil once the peer has closed and everything is read |
+| `net/send` | conn text | Writes all of it (waits up to 5 s); `#t`, or `#f` if the peer is gone |
+| `net/close` | handle | Closes a listener or a connection; nil |
+| `proc/spawn` | argv cwd stdin | Starts a process in its own process group; `stdin` (text or nil) is written, then closed; a handle |
+| `proc/read` | proc | `{out err}`: output since the last `proc/read`, `""` when none |
+| `proc/status` | proc | nil while running or while output is still arriving; then the exit code (-1 if a signal ended it) |
+| `proc/kill` | proc | Kills the process group; nil |
+| `proc/close` | proc | Kills it if running and frees the handle; nil |
+| `io/wait` | handles timeout-ms | The listed handles that are ready, waiting up to `timeout-ms` (nil: no limit) for one; `()` on timeout |
+
+Ready means: a listener has a connection waiting; a connection has unread
+text or has closed; a process has unread output or has finished. A finished
+process or a closed connection stays ready until the program closes it.
+`proc/status` answers a code only after both output streams have ended, so
+a final `proc/read` after it gets everything.
+
 Offsets are byte offsets into UTF-8. The core words `size`, `text-slice` and
 `text-byte` work in bytes too.
 
