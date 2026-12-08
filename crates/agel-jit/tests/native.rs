@@ -139,26 +139,26 @@ fn malformed_ir_is_rejected_before_codegen() {
             "{source}"
         );
     }
-    let mut node = Value::List(vec![Value::Symbol("i64".into()), Value::Int(1)]);
+    let mut node = Value::list(vec![Value::Symbol("i64".into()), Value::Int(1)]);
     for _ in 0..40 {
-        node = Value::List(vec![
+        node = Value::list(vec![
             Value::Symbol("add".into()),
             node.clone(),
-            Value::List(vec![Value::Symbol("i64".into()), Value::Int(1)]),
+            Value::list(vec![Value::Symbol("i64".into()), Value::Int(1)]),
         ]);
     }
-    let ir = Value::List(vec![
+    let ir = Value::list(vec![
         Value::Symbol("agel/jit-v1".into()),
         Value::Int(0),
         node,
     ]);
     assert!(matches!(Compiled::compile(&ir), Err(Error::Invalid(_))));
     // A shallow, wide tree must also hit the total-node limit.
-    let mut node = Value::List(vec![Value::Symbol("i64".into()), Value::Int(1)]);
+    let mut node = Value::list(vec![Value::Symbol("i64".into()), Value::Int(1)]);
     for _ in 0..8 {
-        node = Value::List(vec![Value::Symbol("add".into()), node.clone(), node]);
+        node = Value::list(vec![Value::Symbol("add".into()), node.clone(), node]);
     }
-    let ir = Value::List(vec![
+    let ir = Value::list(vec![
         Value::Symbol("agel/jit-v1".into()),
         Value::Int(0),
         node,

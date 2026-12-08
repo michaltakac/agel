@@ -1,0 +1,73 @@
+== first process
+#2/1 user: Make hello.sh greet people by name.
+#2/2 assistant: I'll record what I know and start a branch.
+```call
+(remember ((add "shape" fact "A tiny shell project: hello.sh and check.sh." "check.sh runs hello.sh with NAME=Ada and compares the output.")))
+(branch "Make hello.sh greet the user by name, read from NAME, defaulting to world." "Greet by name" #t)
+```
+#2/3 tool: remember → Remembered 1 change(s) on #1
+#1/4 tally: #3 started by #2 from #2/3: Greet by name
+#3/5 user: <project_memory root="#1">
+shape [fact] — A tiny shell project: hello.sh and check.sh. (updated 2026-01-01)
+</project_memory>
+
+Make hello.sh greet the user by name, read from NAME, defaulting to world.
+#2/6 tool: branch → Started branch #3 in WORK/home/worktrees/3. It runs on its own; you wake when it finishes.
+#3/7 assistant: ```call
+(read "hello.sh")
+(subagent "scout" "How does check.sh verify hello.sh?")
+```
+#2/8 assistant: Started a branch for it; I'll report when it finishes.
+#3/9 tool: read → #!/bin/sh
+echo hello
+
+#4/10 user: How does check.sh verify hello.sh?
+#4/11 assistant: ```call
+(read "check.sh")
+```
+#4/12 tool: read → out=$(NAME=Ada sh hello.sh)
+[ "$out" = "Hello, Ada!" ] || { echo "got: $out"; exit 1; }
+echo check ok
+
+#4/13 assistant: check.sh runs hello.sh with NAME=Ada and expects "Hello, Ada!".
+#3/14 tool: subagent → Subagent #4 (scout) answered:
+check.sh runs hello.sh with NAME=Ada and expects "Hello, Ada!".
+#3/15 assistant: ```call
+(edit "hello.sh" "echo hello" "echo \"Hello, ${NAME:-world}!\"")
+(bash "sh check.sh && git add -A && git commit -qm 'Greet by name' && git log --oneline -1")
+(workspace "submit" "None")
+```
+#3/16 tool: edit → Edited WORK/home/worktrees/3/hello.sh: 1 replacement(s)
+#3/17 tool: bash → check ok
+5eff624 Greet by name
+[exit 0]
+#3/18 tool: workspace → Submitted 3-5eff624-0 at position 1; the lander reports back.
+#3/19 report: Submission 3-5eff624-0: Landed 5eff624 on main
+passed: sh check.sh
+#1/20 tally: #3 landed 5eff624 on main · divergence: None
+#2/21 report: #3 landed on main: Greet by name
+#2/22 assistant: The branch finished. Let me check the history.
+```call
+(codemode "(count (search \"landed\"))")
+(memory)
+```
+#3/23 assistant: hello.sh greets by name; check.sh passes; submitted for landing.
+#2/24 report: #3 finished · Greet by name
+hello.sh greets by name; check.sh passes; submitted for landing.
+#2/25 tool: codemode → 3
+#2/26 tool: memory → shape [fact] — A tiny shell project: hello.sh and check.sh. (updated 2026-01-01)
+#2/27 assistant: Done: hello.sh now greets by name. It landed on main after check.sh passed.
+== second process (replays the journal)
+#2/28 user: What did we do?
+#2/29 assistant: ```call
+(memory "shape")
+```
+#2/30 tool: memory → shape [fact] — A tiny shell project: hello.sh and check.sh.
+
+check.sh runs hello.sh with NAME=Ada and compares the output.
+#2/31 assistant: We made hello.sh greet by name (branch #3, landed on main). Memory: it is a tiny shell project.
+== main after landing
+5eff624 Greet by name
+137b537 init
+#!/bin/sh
+echo "Hello, ${NAME:-world}!"

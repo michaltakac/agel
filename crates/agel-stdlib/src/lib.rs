@@ -87,14 +87,14 @@ mod tests {
             .values;
         assert_eq!(
             values.last(),
-            Some(&Value::List(vec![
-                Value::List(vec![
+            Some(&Value::list(vec![
+                Value::list(vec![
                     Value::Int(1),
                     Value::Int(4),
                     Value::Int(9),
                     Value::Int(16)
                 ]),
-                Value::List(vec![Value::Int(2)]),
+                Value::list(vec![Value::Int(2)]),
                 Value::Int(10),
                 Value::Int(99),
             ]))
@@ -124,23 +124,23 @@ mod tests {
             .unwrap();
         assert_eq!(
             result,
-            Value::List(vec![
-                Value::List(vec![
+            Value::list(vec![
+                Value::list(vec![
                     Value::Symbol("result".into()),
                     Value::Agent(2),
                     Value::Int(101),
                 ]),
-                Value::List(vec![
+                Value::list(vec![
                     Value::Symbol("result".into()),
                     Value::Agent(3),
                     Value::Int(202),
                 ]),
-                Value::List(vec![
+                Value::list(vec![
                     Value::Symbol("result".into()),
                     Value::Agent(2),
                     Value::Int(103),
                 ]),
-                Value::List(vec![Value::Agent(3), Value::Agent(2)]),
+                Value::list(vec![Value::Agent(3), Value::Agent(2)]),
             ])
         );
     }
@@ -182,7 +182,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             value,
-            Value::List(vec![Value::Int(720), Value::Int(720), Value::Int(12)])
+            Value::list(vec![Value::Int(720), Value::Int(720), Value::Int(12)])
         );
 
         let error = world
@@ -232,7 +232,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             value,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("fixed/done".into()),
                 Value::Symbol("launched".into()),
                 Value::Symbol("done".into()),
@@ -267,7 +267,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             exhausted,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("fixed/exhausted".into()),
                 Value::Symbol("steps".into()),
                 Value::Int(2),
@@ -345,12 +345,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             value,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("fixed/done".into()),
                 Value::String("A replayable answer.".into()),
                 Value::Int(1),
                 Value::Symbol("done".into()),
-                Value::List(vec![
+                Value::list(vec![
                     Value::Symbol("system/model-result".into()),
                     Value::Int(1),
                     Value::Symbol("claude".into()),
@@ -377,7 +377,7 @@ mod tests {
         assert!(world.pending_model_requests().is_empty());
         assert_eq!(
             limited,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("fixed/exhausted".into()),
                 Value::Symbol("model-calls".into()),
             ])
@@ -431,13 +431,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             value,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("fixed/evolved".into()),
                 Value::Int(1),
                 Value::Symbol("fixed/preview".into()),
                 Value::Int(1),
                 Value::Symbol("fixed/done".into()),
-                Value::List(vec![Value::Symbol("fast".into()), Value::Int(0)]),
+                Value::list(vec![Value::Symbol("fast".into()), Value::Int(0)]),
                 Value::Int(1),
                 Value::Int(5),
             ])
@@ -469,7 +469,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             rejected_and_discarded,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("fixed/rejected".into()),
                 Value::Symbol("stale-version".into()),
                 Value::Symbol("fixed/preview".into()),
@@ -500,7 +500,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             result,
-            Value::List(vec![Value::Int(42), Value::Int(42), Value::Int(42)])
+            Value::list(vec![Value::Int(42), Value::Int(42), Value::Int(42)])
         );
     }
 
@@ -819,10 +819,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             result,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Bool(true),
                 Value::Symbol("button".into()),
-                Value::Map(vec![
+                Value::map(vec![
                     (Value::Symbol("kind".into()), Value::Symbol("intent".into())),
                     (
                         Value::Symbol("action".into()),
@@ -874,7 +874,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             result,
-            Value::List(vec![
+            Value::list(vec![
                 Value::String("Before".into()),
                 Value::String("After".into()),
                 Value::String("live".into()),
@@ -930,7 +930,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             result,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("preview".into()),
                 Value::Symbol("committed".into()),
                 Value::Symbol("ui/stale-revision".into()),
@@ -973,7 +973,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             result,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("rejected".into()),
                 Value::Symbol("running".into()),
                 Value::Int(0),
@@ -1015,7 +1015,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             result,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Bool(true),
                 Value::Bool(true),
                 Value::Bool(true),
@@ -1082,7 +1082,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             result,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("rendered".into()),
                 Value::Symbol("action".into()),
                 Value::Symbol("terminal".into()),
@@ -1125,7 +1125,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             result,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Bool(true),
                 Value::Bool(true),
                 Value::Int(2560),
@@ -1189,7 +1189,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             result,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("vectorized".into()),
                 Value::Symbol("vector-rejected".into()),
                 Value::Bool(true),

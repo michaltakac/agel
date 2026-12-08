@@ -1,0 +1,14 @@
+(list) (list 1 2 3) (cons 0 '(1 2)) (cons 1 nil) (car '(1 2)) (car nil) (cdr '(1 2 3)) (cdr '(1)) (cdr nil)
+;---
+(count nil) (count '(1 2 3)) (count "žltý") (count (dict 'a 1))
+;---
+(def m (dict 'name "Agel" 'revision 1))
+m (get m 'name) (get m 'missing) (has-key? m 'revision) (has-key? m 'missing)
+(assoc m 'revision 2) (assoc m 'new #t) (dissoc m 'name) (keys m)
+(dict 'a 1 'a 2) (= (dict 'a 1 'b 2) (dict 'a 1 'b 2))
+;---
+(cons 1 2)
+;---
+(dict 'odd)
+;---
+(type-of 1) (type-of "s") (type-of 's) (type-of nil) (type-of '(1)) (type-of (dict)) (type-of car) (type-of (fn (x) x)) (type-of #t)

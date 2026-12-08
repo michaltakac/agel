@@ -1,0 +1,16 @@
+(with-handler (arithmetic/division-by-zero problem) (get problem 'kind) (/ 10 0))
+(with-handler (* problem) (get problem 'message) (signal 'custom/kind "custom message" 42))
+(with-handler (custom/kind problem) (get problem 'data) (signal 'custom/kind "with data" '(1 2)))
+(with-handler (other/kind problem) 'not-this 'body-value)
+;---
+(with-handler (other/kind problem) 'not-this (signal 'custom/kind "escapes"))
+;---
+(with-restart (use-value replacement) replacement
+  (with-handler (arithmetic/division-by-zero problem)
+    (invoke-restart use-value 0)
+    (/ 10 0)))
+(with-restart (pair a b) (list b a) (invoke-restart pair 1 2))
+;---
+(invoke-restart nowhere)
+;---
+(signal 'custom/kind 42)

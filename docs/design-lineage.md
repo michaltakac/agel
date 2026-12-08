@@ -52,6 +52,14 @@ projects are inputs, not dependencies, and Agel keeps the mechanisms separable:
   a name outside that capability is unreachable however it is spelled. Agel does
   not fork Redox; it writes its own personality against its own kernel contract.
 
+- [Pi Durable](https://earendil.com/posts/pi-durable/), [Ultimate](https://github.com/HazAT/ultimate)
+  and [Durable Actors](https://github.com/TerseAI/durable-actors), with the
+  Smalltalk, Lisp Machine and Realtalk lineage, motivate the proposed
+  object model and application layer in
+  [`docs/agentic-smalltalk.md`](agentic-smalltalk.md): durable named agents,
+  request/reply, an unknown-message hook through the judged gate, and durable
+  tasks.
+
 The synthesis specific to Agel is the invariant stack: code remains ordinary
 data, but privileged change crosses content-bound proposals, zero-authority
 canaries, typed effects, event-sourced images, A/B promotion, and an independent

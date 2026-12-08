@@ -1,0 +1,122 @@
+; Ultimate in Agel — workspaces and the lander.
+;
+; An isolated branch works in its own git worktree,
+; <home>/worktrees/<id>, on branch ultimate/<id>. `(workspace submit
+; divergence)` checks that the worktree is clean and still on its branch,
+; then queues a submission. The lander runs no model. For each submission it:
+;   1. resets its detached checkout (<home>/lander) to the target's tip,
+;   2. merges the submitted tip with a merge commit (a conflict fails it
+;      with the paths),
+;   3. runs the settings' lander checks in order (a failure reruns once;
+;      passing then counts as flaky),
+;   4. fast-forwards the target (merge --ff-only where it is checked out,
+;      update-ref otherwise), retrying from step 1 if the target moved,
+;   5. reports: a landing concludes the branch and wakes its starter; a
+;      failure wakes the branch to fix it and submit again.
+
+(def git (fn (dir args) (proc/run (cons "git" (cons "-C" (cons dir args))) nil nil 300000)))
+(def git-out (fn (dir args)
+  (let ((run (git dir args)))
+    (if (= (get run 'code) 0) (text/trim (get run 'out))
+        (signal 'git/failed (say (list "git " (text/join args " ") ": " (text/trim (cat (get run 'out) (get run 'err))))))))))
+(def git-ok? (fn (dir args) (= (get (git dir args) 'code) 0)))
+
+(def lander-target (fn () (get-or (setting "lander") "target" "main")))
+
+(def open-workspace (fn (c)
+  (let ((dir (str (list *home* "/worktrees/" c))) (branch (say (list "ultimate/" c))) (target (lander-target)))
+    (let ((base (git-out *project* (list "rev-parse" target))))
+      (if (fs/dir? dir) nil (git-out *project* (list "worktree" "add" "-q" "-b" branch dir base)))
+      (commit (list 'workspace c dir branch base target))
+      dir))))
+
+(def workspace-status (fn (c)
+  (let ((ws (conv-field c 'workspace)))
+    (if (nil? ws) "This conversation has no workspace."
+        (say (list "Workspace " (get ws 'dir) " on " (get ws 'branch) " from " (get ws 'target) "\n"
+                   (git-out (get ws 'dir) (list "status" "--short" "--branch"))))))))
+
+(def submit (fn (c divergence)
+  (let ((ws (conv-field c 'workspace)))
+    (if (nil? ws) (fail "This conversation has no workspace to submit.")
+    (if (= (text/trim (or2 divergence "")) "") (fail "State the divergence from the task as given, or \"None\".")
+    (if (some? (conv-field c 'owner)) (fail "Only a top-level conversation submits.")
+    (if (not (= (git-out (get ws 'dir) (list "status" "--porcelain")) ""))
+        (fail "The worktree has uncommitted changes; commit them first.")
+    (if (not (= (git-out (get ws 'dir) (list "rev-parse" "--abbrev-ref" "HEAD")) (get ws 'branch)))
+        (fail (cat "HEAD is no longer on " (get ws 'branch)))
+        (let ((tip (git-out (get ws 'dir) (list "rev-parse" "HEAD"))))
+          (let ((id (say (list c "-" (text-slice tip 0 7) "-" (count (map-keys (st 'subs)))))))
+            (commit (list 'submit id c tip (get ws 'target) divergence))
+            (ok (say (list "Submitted " id " at position " (count (st 'queue)) "; the lander reports back.")))))))))))))
+
+(deftool "workspace" #f "- (workspace \"status\") or (workspace \"submit\" divergence): inspect or submit this branch's worktree for landing."
+  (fn (ctx args)
+    (if (= (car args) "submit") (submit (get ctx 'conv) (second args))
+        (ok (workspace-status (get ctx 'conv))))))
+
+; ---- the lander
+
+(def lander-dir (fn () (str (list *home* "/lander"))))
+
+(def run-check (fn (dir command)
+  (let ((run (proc/run (list "/bin/sh" "-c" command) dir nil 600000)))
+    (list (if (get run 'timed-out) #f (= (get run 'code) 0)) (clip (cat (get run 'out) (get run 'err)) 4000)))))
+
+; Each check: pass, flaky (failed then passed), or the failure's output.
+(def run-checks (fn (dir checks acc)
+  (if (empty? checks) (list #t (reverse acc))
+      (let ((first-try (run-check dir (car checks))))
+        (if (car first-try) (run-checks dir (cdr checks) (cons (cat "passed: " (car checks)) acc))
+            (let ((second-try (run-check dir (car checks))))
+              (if (car second-try) (run-checks dir (cdr checks) (cons (cat "flaky: " (car checks)) acc))
+                  (list #f (reverse (cons (str (list "failed: " (car checks) "\n" (second second-try))) acc))))))))))
+
+(def checked-out-at (fn (target)
+  (if (= (with-handler (* p) "" (git-out *project* (list "rev-parse" "--abbrev-ref" "HEAD"))) target) *project* nil)))
+
+(def land-attempt (fn (sub attempt)
+  (let ((dir (lander-dir)) (target (get sub 'target)) (tip (get sub 'tip)) (c (get sub 'conv)))
+    (if (fs/dir? dir) nil (git-out *project* (list "worktree" "add" "-q" "--detach" dir target)))
+    (let ((base (git-out *project* (list "rev-parse" target))))
+      (git-out dir (list "checkout" "-q" "--detach" base))
+      (git-out dir (list "reset" "-q" "--hard" base))
+      (let ((merge (git dir (list "merge" "--no-edit" "-m"
+                                  (say (list "Merge " (text-slice tip 0 7) " from #" c " into " target
+                                             "\n\nUltimate-Conversation: " c))
+                                  tip))))
+        (if (not (= (get merge 'code) 0))
+            (let ((paths (with-handler (* p) "" (git-out dir (list "diff" "--name-only" "--diff-filter=U")))))
+              (git dir (list "merge" "--abort"))
+              (list 'failed (str (list "Merge conflict in:\n" paths
+                                       "\nMerge " target " into your workspace, resolve, verify and submit again."))))
+            (let ((checks (run-checks dir (get-or (setting "lander") "checks" nil) nil)))
+              (if (not (car checks)) (list 'failed (cat "A lander check failed:\n" (unlines (second checks))))
+                  (let ((integrated (git-out dir (list "rev-parse" "HEAD"))))
+                    (if (not (= (git-out *project* (list "rev-parse" target)) base))
+                        (if (< attempt 3) (land-attempt sub (+ attempt 1))
+                            (list 'failed "The target kept moving; submit again."))
+                        (let ((at (checked-out-at target)))
+                          (if at (git-out at (list "merge" "-q" "--ff-only" integrated))
+                              (git-out *project* (list "update-ref" (cat "refs/heads/" target) integrated base)))
+                          (list 'landed (str (list "Landed " (text-slice integrated 0 7) " on " target "\n"
+                                                   (unlines (second checks)))))))))))))))
+)
+(def land (fn (id)
+  (let ((sub (get (st 'subs) id)))
+    (let ((outcome (with-handler (* problem) (list 'failed (cat "The lander stopped: " (get problem 'message)))
+                     (land-attempt sub 1)))
+          (c (get sub 'conv)))
+      (commit (list 'landing id (car outcome) (second outcome)))
+      (add-entry c 'report (list (say (list "Submission " id ": " (second outcome)))))
+      (if (= (car outcome) 'landed)
+          (let ((starter (conv-field c 'starter)))
+            (tally (root-of c) (say (list "#" c " landed " (text-slice (get sub 'tip) 0 7) " on " (get sub 'target)
+                                          " · divergence: " (get sub 'divergence))))
+            (commit (list 'status c (if (has-work? c) 'landed-open 'concluded)))
+            (if (some? starter)
+                (begin (add-entry starter 'report (list (say (list "#" c " landed on " (get sub 'target) ": " (conv-field c 'title)))))
+                       (if (conv-field starter 'ready) nil (commit (list 'ready starter #t))))
+                nil))
+          (if (conv-field c 'ready) nil (commit (list 'ready c #t))))
+      outcome))))

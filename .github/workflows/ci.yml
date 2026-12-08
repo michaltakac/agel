@@ -18,9 +18,9 @@ jobs:
       - name: Install bootstrap and VM tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y sbcl binutils clang lld \
-            qemu-system-x86 qemu-system-arm qemu-system-misc
-          clang --version && ld.lld --version && qemu-system-x86_64 --version
+          sudo apt-get install -y sbcl binutils clang lld llvm \
+            qemu-system-x86 qemu-system-arm qemu-system-misc qemu-system-riscv
+          clang --version && ld.lld --version && qemu-system-x86_64 --version && qemu-system-riscv64 --version
       - name: Add freestanding targets
         run: |
           rustup target add x86_64-unknown-none
@@ -117,6 +117,17 @@ jobs:
       - run: cargo clippy --manifest-path boot/kernel/Cargo.toml --target aarch64-unknown-none-softfloat --features native-graphics,board-raspi5 -- -D warnings
       - run: cargo clippy --manifest-path boot/kernel/Cargo.toml --target riscv64imac-unknown-none-elf --features isolation-selftest -- -D warnings
       - run: cargo clippy --manifest-path boot/kernel/Cargo.toml --target riscv64imac-unknown-none-elf --features isolated-repl -- -D warnings
+
+  ultimate:
+    # Ultimate in Agel on the Rust host: unit checks, the end-to-end scenario,
+    # crash and torn-journal recovery, and core swap with rollback. The Nim
+    # host runs the same suite locally (docs/ultimate-in-agel.md).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p agel-host
+      - run: sh ultimate/tests/all.sh
 
   sel4:
     # The assurance backend: the same contract on an unmodified seL4 kernel.

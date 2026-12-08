@@ -90,7 +90,7 @@ fn retained_combat_policy_replays_with_a_cap_below_the_measured_bound() {
              (def clock-us (fn () 0))
              (def print-form (fn (_) \"retained lineage\"))
              (def check (fn (ok reason) (if ok #t (signal 'test/failure reason))))",
-            Value::String(audit)
+            Value::text(audit)
         ))
         .unwrap();
     world
@@ -111,6 +111,6 @@ fn retained_combat_policy_replays_with_a_cap_below_the_measured_bound() {
             .unwrap()
             .values
             .pop(),
-        Some(Value::List(vec![Value::Int(327), Value::Int(192), Value::Int(2), Value::Bool(false)]))
+        Some(Value::list(vec![Value::Int(327), Value::Int(192), Value::Int(2), Value::Bool(false)]))
     );
 }

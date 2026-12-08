@@ -33,7 +33,7 @@ fn agel_frames_recover_after_every_torn_sector_prefix() {
         let text = String::from_utf8(torn).unwrap();
         let call = format!(
             "(get (journal-read (text-concat {} later)) 'records)",
-            Value::String(text)
+            Value::text(text)
         );
         let actual = world
             .evaluate_with(&call, &options())
@@ -49,7 +49,7 @@ fn agel_frames_recover_after_every_torn_sector_prefix() {
         } else {
             vec![Value::String("later".into())]
         };
-        assert_eq!(actual, Value::List(expected), "cut {cut}");
+        assert_eq!(actual, Value::list(expected), "cut {cut}");
     }
 }
 
@@ -66,7 +66,7 @@ fn utf8_and_incomplete_records_survive_framing() {
       (def packed (journal-pack {}))
       (def whole (join packed \"\"))
       (get (journal-read whole) 'records)",
-        Value::String(text.clone())
+        Value::text(text.clone())
     );
     let result = world
         .evaluate_with(&call, &options())
@@ -74,15 +74,15 @@ fn utf8_and_incomplete_records_survive_framing() {
         .values
         .pop()
         .unwrap();
-    assert_eq!(result, Value::List(vec![Value::String(text)]));
+    assert_eq!(result, Value::list(vec![Value::text(text)]));
     let result = world.evaluate_with(
         "(get (journal-read (text-concat (car packed) (car (journal-pack \"recovered\")))) 'records)",
         &options()).unwrap().values.pop().unwrap();
-    assert_eq!(result, Value::List(vec![Value::String("recovered".into())]));
+    assert_eq!(result, Value::list(vec![Value::String("recovered".into())]));
     assert!(world.evaluate("(text-from-bytes '(255))").is_err());
     assert!(world.evaluate("(text-from-bytes '(256))").is_err());
     assert_eq!(
         world.evaluate("(text-from-bytes nil)").unwrap().values,
-        vec![Value::String(String::new())]
+        vec![Value::text(String::new())]
     );
 }

@@ -15,13 +15,13 @@ fn read_one(reader: &Native, source: &str) -> Result<Value, Box<dyn std::error::
             ..Limits::default()
         },
     )?;
-    let Value::List(mut forms) = result.value else {
+    let Value::List(forms) = result.value else {
         return Err("expected one function".into());
     };
     if forms.len() != 1 {
         return Err("expected exactly one function".into());
     }
-    Ok(forms.remove(0))
+    Ok(forms.into_vec().remove(0))
 }
 
 pub fn run(source: &str) -> Result<Value, Box<dyn std::error::Error>> {

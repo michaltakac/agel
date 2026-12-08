@@ -24,8 +24,8 @@ fn same_answers(world: &mut World) {
         .unwrap();
     assert_eq!(
         commit.values.last(),
-        Some(&Value::List(vec![
-            Value::List(vec![Value::Int(1), Value::Int(4), Value::Int(9)]),
+        Some(&Value::list(vec![
+            Value::list(vec![Value::Int(1), Value::Int(4), Value::Int(9)]),
             Value::Int(42),
             Value::Symbol("kept".into()),
             Value::Symbol("hello".into()),

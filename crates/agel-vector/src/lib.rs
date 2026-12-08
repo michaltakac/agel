@@ -92,7 +92,7 @@ impl SvgRenderer {
 
         let mut path_segments = 0usize;
         let mut depth = 0usize;
-        for command in commands {
+        for command in &commands {
             validate_command(command, &mut path_segments, self.limits.max_path_segments)?;
             match symbol(get(map(command, "command")?, "op")?, "command operation")? {
                 "push-transform" | "push-clip" => {
@@ -156,10 +156,10 @@ fn map<'a>(value: &'a Value, context: &str) -> Result<&'a [(Value, Value)], Rend
     }
 }
 
-fn list<'a>(value: &'a Value, context: &str) -> Result<&'a [Value], RenderError> {
+fn list(value: &Value, context: &str) -> Result<Vec<Value>, RenderError> {
     match value {
-        Value::List(values) => Ok(values),
-        Value::Nil => Ok(&[]),
+        Value::List(values) => Ok(values.to_vec()),
+        Value::Nil => Ok(Vec::new()),
         _ => Err(RenderError::new(format!("{context} must be a list"))),
     }
 }
@@ -327,7 +327,7 @@ fn validate_shape(
             if *path_segments > max_path_segments {
                 return Err(RenderError::new("path segment limit exceeded"));
             }
-            for segment in segments {
+            for segment in &segments {
                 validate_segment(segment)?;
             }
         }
@@ -461,7 +461,8 @@ fn emit_command(svg: &mut String, value: &Value, index: usize) -> Result<(), Ren
 
 fn data_id(command: &[(Value, Value)]) -> Result<String, RenderError> {
     let id = match get(command, "id")? {
-        Value::Symbol(value) | Value::String(value) => value.clone(),
+        Value::Symbol(value) => value.clone(),
+        Value::String(value) => value.to_string(),
         Value::Int(value) => value.to_string(),
         _ => {
             return Err(RenderError::new(
@@ -504,7 +505,7 @@ fn emit_shape(svg: &mut String, value: &Value) -> Result<(), RenderError> {
         }
         "path" => {
             svg.push_str("<path d=\"");
-            for segment in list(get(shape, "segments")?, "segments")? {
+            for segment in &list(get(shape, "segments")?, "segments")? {
                 emit_segment(svg, segment)?;
             }
             svg.push_str("\"/>");
@@ -653,7 +654,7 @@ mod tests {
         let Value::Map(entries) = &mut frame else {
             panic!("frame map")
         };
-        let physical = entries
+        let physical = std::sync::Arc::make_mut(entries)
             .iter_mut()
             .find(|(key, _)| key == &Value::Symbol("physical-width".into()))
             .unwrap();
@@ -668,17 +669,19 @@ mod tests {
         let Value::Map(entries) = &mut frame else {
             panic!("frame map")
         };
-        let commands = entries
+        let commands = std::sync::Arc::make_mut(entries)
             .iter_mut()
             .find(|(key, _)| key == &Value::Symbol("commands".into()))
             .unwrap();
         let Value::List(commands) = &mut commands.1 else {
             panic!("commands list")
         };
-        commands.push(Value::Map(vec![(
+        let mut items = commands.to_vec();
+        items.push(Value::map(vec![(
             Value::Symbol("op".into()),
             Value::Symbol("restore".into()),
         )]));
+        *commands = items.into();
         assert!(SvgRenderer::default()
             .render(&frame)
             .unwrap_err()
@@ -692,25 +695,29 @@ mod tests {
         let Value::Map(entries) = &mut frame else {
             panic!("frame map")
         };
-        let commands = entries
+        let commands = std::sync::Arc::make_mut(entries)
             .iter_mut()
             .find(|(key, _)| key == &Value::Symbol("commands".into()))
             .unwrap();
         let Value::List(commands) = &mut commands.1 else {
             panic!("commands list")
         };
-        let text = commands
-            .iter_mut()
-            .find_map(|command| {
-                let Value::Map(entries) = command else {
-                    return None;
-                };
-                entries
-                    .iter_mut()
-                    .find(|(key, _)| key == &Value::Symbol("content".into()))
-            })
-            .unwrap();
-        text.1 = Value::String("<agent & human>".into());
+        let mut items = commands.to_vec();
+        {
+            let text = items
+                .iter_mut()
+                .find_map(|command| {
+                    let Value::Map(entries) = command else {
+                        return None;
+                    };
+                    std::sync::Arc::make_mut(entries)
+                        .iter_mut()
+                        .find(|(key, _)| key == &Value::Symbol("content".into()))
+                })
+                .unwrap();
+            text.1 = Value::String("<agent & human>".into());
+        }
+        *commands = items.into();
         let svg = SvgRenderer::default().render(&frame).unwrap();
         assert!(svg.contains("&lt;agent &amp; human&gt;"));
         assert!(!svg.contains("<agent & human>"));

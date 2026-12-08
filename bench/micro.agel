@@ -1,0 +1,48 @@
+; Agel evaluator microbenchmarks over the host contract (agel-host, or
+; seeds/nim `agel host`). Each line: name, size, microseconds, checksum.
+
+(def fib (fn (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))))
+
+(def build (fn (n acc) (if (= n 0) acc (build (- n 1) (cons n acc)))))
+(def sum (fn (xs acc) (if xs (sum (cdr xs) (+ acc (car xs))) acc)))
+(def rev (fn (xs acc) (if xs (rev (cdr xs) (cons (car xs) acc)) acc)))
+
+(def pieces (fn (n acc) (if (= n 0) acc (pieces (- n 1) (cons (int->text n) acc)))))
+
+(def fill (fn (n m) (if (= n 0) m (fill (- n 1) (assoc m n (* n n))))))
+(def probe (fn (n m acc) (if (= n 0) acc (probe (- n 1) m (+ acc (get m n))))))
+
+(def take (fn (xs n acc) (if (= n 0) (list (rev acc nil) xs) (take (cdr xs) (- n 1) (cons (car xs) acc)))))
+(def merge (fn (a b acc)
+  (if (not-nil? a)
+      (if (not-nil? b)
+          (if (< (car b) (car a)) (merge a (cdr b) (cons (car b) acc)) (merge (cdr a) b (cons (car a) acc)))
+          (rev acc a))
+      (rev acc b))))
+(def not-nil? (fn (x) (if x #t #f)))
+(def rev-onto (fn (acc tail) (if acc (rev-onto (cdr acc) (cons (car acc) tail)) tail)))
+(def rev (fn (xs acc) (if xs (rev (cdr xs) (cons (car xs) acc)) acc)))
+(def len (fn (xs n) (if xs (len (cdr xs) (+ n 1)) n)))
+(def msort (fn (xs n)
+  (if (< n 2) xs
+    (let ((half (/ n 2)))
+      (let ((parts (take xs half nil)))
+        (merge (msort (car parts) half) (msort (car (cdr parts)) (- n half)) nil))))))
+(def scramble (fn (n seed acc) (if (= n 0) acc (scramble (- n 1) (- (* seed 1103515245) (* (/ (* seed 1103515245) 2147483648) 2147483648)) (cons (/ seed 65536) acc)))))
+(def sorted? (fn (xs) (if (not-nil? (cdr xs)) (if (< (car (cdr xs)) (car xs)) #f (sorted? (cdr xs))) #t)))
+
+(def time (fn (name size thunk)
+  (let ((start (clock/us)))
+    (let ((result (thunk)))
+      (io/print (text/join (list name (int->text size) (int->text (- (clock/us) start)) (agel/print result)) " "))
+      (io/print "\n")))))
+
+(def main (fn (args)
+  (let ((scale (if args (text->int (car args)) 1)))
+    (time "fib" 25 (fn () (fib 25)))
+    (time "list-build-walk" (* scale 2000) (fn () (sum (build (* scale 2000) nil) 0)))
+    (time "list-reverse" (* scale 2000) (fn () (car (rev (build (* scale 2000) nil) nil))))
+    (time "text-join" (* scale 2000) (fn () (text-bytes (text/join (pieces (* scale 2000) nil) ","))))
+    (time "map-fill-probe" (* scale 300) (fn () (probe (* scale 300) (fill (* scale 300) (dict)) 0)))
+    (time "merge-sort" (* scale 1000) (fn () (sorted? (msort (scramble (* scale 1000) 42 nil) (* scale 1000)))))
+    0)))

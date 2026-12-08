@@ -166,8 +166,8 @@ unsafe fn carve(heap: &mut Heap, bytes: usize, align: usize) -> *mut u8 {
             let cached = heap.runs.cached_pages();
             process.report(2, b"agel: cached large-run pages ", cached as i64, b"\n");
             let mut class_bytes = 0;
-            for class in 0..CLASSES {
-                let mut block = heap.free[class];
+            for (class, &head) in heap.free.iter().enumerate() {
+                let mut block = head;
                 while block != 0 {
                     class_bytes += 1 << (class as u32 + CLASS_FIRST);
                     block = *(block as *const usize);
@@ -541,7 +541,7 @@ fn file_read(arguments: &[Value]) -> Result<Value, HostError> {
     };
     process.close(descriptor as u64);
     outcome?;
-    Ok(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    Ok(Value::text(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 fn file_put(word: &str, arguments: &[Value], append: bool) -> Result<Value, HostError> {
@@ -590,7 +590,7 @@ fn file_list(arguments: &[Value]) -> Result<Value, HostError> {
     let outcome = loop {
         match process.readdir(descriptor as u64, &mut name) {
             Ok(Some((length, _, _))) => {
-                names.push(Value::String(
+                names.push(Value::text(
                     String::from_utf8_lossy(&name[..length]).into_owned(),
                 ));
             }
@@ -600,7 +600,7 @@ fn file_list(arguments: &[Value]) -> Result<Value, HostError> {
     };
     process.close(descriptor as u64);
     outcome?;
-    Ok(Value::List(names))
+    Ok(Value::list(names))
 }
 
 /// Seconds since the machine came up, whole.
@@ -618,7 +618,7 @@ fn console_log(arguments: &[Value]) -> Result<Value, HostError> {
     expect_arguments("console-log", arguments, 1)?;
     let process = process();
     let line = match &arguments[0] {
-        Value::String(text) => text.clone(),
+        Value::String(text) => String::from(&**text),
         other => format!("{other}"),
     };
     process.write(1, line.as_bytes());
@@ -629,7 +629,7 @@ fn console_log(arguments: &[Value]) -> Result<Value, HostError> {
 /// The printed form of a value: what the reader reads back.
 fn print_form(arguments: &[Value]) -> Result<Value, HostError> {
     expect_arguments("print-form", arguments, 1)?;
-    Ok(Value::String(format!("{}", arguments[0])))
+    Ok(Value::text(format!("{}", arguments[0])))
 }
 
 /// Run a program from the table as a child with this process's namespace,
@@ -695,9 +695,9 @@ fn exec_canary(arguments: &[Value]) -> Result<Value, HostError> {
     let status = process.wait(child as u64);
     let text = String::from_utf8(out)
         .map_err(|_| fail("process/error", String::from("non-UTF8 canary output")))?;
-    Ok(Value::List(alloc::vec![
+    Ok(Value::list(alloc::vec![
         Value::Int(status),
-        Value::String(text)
+        Value::text(text)
     ]))
 }
 
@@ -729,7 +729,7 @@ fn program_result(result: i64) -> Result<i64, HostError> {
 fn program_region(arguments: &[Value]) -> Result<Value, HostError> {
     expect_arguments("program-region", arguments, 0)?;
     let info = program_result(process().program_info())? as u64;
-    Ok(Value::List(alloc::vec![
+    Ok(Value::list(alloc::vec![
         Value::Int((info & 0xffff_ffff) as i64),
         Value::Int((info >> 32) as i64)
     ]))
@@ -770,16 +770,16 @@ fn program_sector_write(arguments: &[Value]) -> Result<Value, HostError> {
     }
     let mut bytes = [0; 512];
     let mut offset = 0;
-    let parts: Vec<&[Value]> = if values.iter().all(|v| matches!(v, Value::List(_))) {
+    let parts: Vec<Vec<Value>> = if values.iter().all(|v| matches!(v, Value::List(_))) {
         values
             .iter()
             .map(|v| match v {
-                Value::List(xs) => xs.as_slice(),
+                Value::List(xs) => xs.to_vec(),
                 _ => unreachable!(),
             })
             .collect()
     } else {
-        alloc::vec![values.as_slice()]
+        alloc::vec![values.to_vec()]
     };
     for value in parts.into_iter().flatten() {
         if offset == 512 {
@@ -789,7 +789,7 @@ fn program_sector_write(arguments: &[Value]) -> Result<Value, HostError> {
             return Err(fail("type", String::from("expected byte")));
         };
         bytes[offset] =
-            u8::try_from(*value).map_err(|_| fail("type", String::from("expected byte")))?;
+            u8::try_from(value).map_err(|_| fail("type", String::from("expected byte")))?;
         offset += 1;
     }
     if offset != 512 {
@@ -845,9 +845,7 @@ fn model_request(arguments: &[Value]) -> Result<Value, HostError> {
             continue;
         }
         if let Some(reply) = line.strip_prefix(prefix.as_bytes()) {
-            return Ok(Value::String(String::from(
-                String::from_utf8_lossy(reply).trim(),
-            )));
+            return Ok(Value::text(String::from_utf8_lossy(reply).trim()));
         }
     }
 }
@@ -877,7 +875,7 @@ fn byte_request(arguments: &[Value]) -> Result<Value, HostError> {
             continue;
         }
         if let Some(reply) = line.strip_prefix(prefix.as_bytes()) {
-            return Ok(Value::String(String::from_utf8_lossy(reply).trim().into()));
+            return Ok(Value::text(String::from_utf8_lossy(reply).trim()));
         }
     }
 }

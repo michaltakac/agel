@@ -1,6 +1,6 @@
 use agel_core::{
-    read_all, Commit, EvaluationOptions, ModelCompletion, ModelOutcome, ModelRequest, ReadError,
-    Snapshot, Value, World,
+    print_lisp, print_surface, read_all, read_surface, Commit, EvaluationOptions, ModelCompletion,
+    ModelOutcome, ModelRequest, ReadError, Snapshot, Value, World,
 };
 use agel_image::{Image, ImageSession, ImageStore};
 use agel_integrity::{encode_hex, Digest, SigningKey, VerifyingKey};
@@ -43,6 +43,9 @@ struct CliConfig {
     signing_key: Option<PathBuf>,
     trust_key: Option<PathBuf>,
     keygen: Option<PathBuf>,
+    surface: bool,
+    to_surface: Option<PathBuf>,
+    to_lisp: Option<PathBuf>,
 }
 
 impl CliConfig {
@@ -70,6 +73,9 @@ impl CliConfig {
             signing_key: None,
             trust_key: None,
             keygen: None,
+            surface: false,
+            to_surface: None,
+            to_lisp: None,
         };
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
@@ -79,6 +85,13 @@ impl CliConfig {
                 "--enable-codex" => config.codex = true,
                 "--enable-jev" => config.jev = true,
                 "--no-stdlib" => config.stdlib = false,
+                "--surface" => config.surface = true,
+                "--to-surface" => {
+                    config.to_surface = Some(required_value(&mut arguments, &argument)?.into())
+                }
+                "--to-lisp" => {
+                    config.to_lisp = Some(required_value(&mut arguments, &argument)?.into())
+                }
                 "--image" => config.image = Some(required_value(&mut arguments, &argument)?.into()),
                 "--signing-key" => {
                     config.signing_key = Some(required_value(&mut arguments, &argument)?.into())
@@ -510,6 +523,18 @@ fn main() -> io::Result<()> {
         print_usage();
         return Ok(());
     };
+    if let Some(path) = &config.to_surface {
+        let forms = read_all(&std::fs::read_to_string(path)?)
+            .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
+        print!("{}", print_surface(&forms).map_err(io::Error::other)?);
+        return Ok(());
+    }
+    if let Some(path) = &config.to_lisp {
+        let forms = read_surface(&std::fs::read_to_string(path)?)
+            .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
+        print!("{}", print_lisp(&forms).map_err(io::Error::other)?);
+        return Ok(());
+    }
     if let Some(path) = &config.keygen {
         let public = generate_key(path).map_err(io::Error::other)?;
         println!("wrote signing seed to {}", path.display());
@@ -660,7 +685,11 @@ fn main() -> io::Result<()> {
             providers.names().collect::<Vec<_>>().join(", ")
         );
     }
-    println!("Enter Lisp forms or :help.");
+    if config.surface {
+        println!("Enter surface statements or :help; a blank line ends a block.");
+    } else {
+        println!("Enter Lisp forms or :help.");
+    }
 
     loop {
         if source.is_empty() {
@@ -671,6 +700,10 @@ fn main() -> io::Result<()> {
         io::stdout().flush()?;
         line.clear();
         if stdin.read_line(&mut line)? == 0 {
+            if config.surface && !source.is_empty() {
+                let chunk = std::mem::take(&mut source);
+                evaluate_surface(&mut runtime, &chunk, &mut last_steps, &mut pending);
+            }
             println!();
             break;
         }
@@ -878,24 +911,40 @@ fn main() -> io::Result<()> {
             continue;
         }
 
+        if config.surface {
+            let text = line.trim_end();
+            let blank = text.trim().is_empty();
+            let at_margin = !blank && !line.starts_with(' ');
+            let continues = text.starts_with("elif ") || text.starts_with("else");
+            // A blank line, or a new statement at the margin, ends the
+            // statements gathered so far.
+            if !source.is_empty() && (blank || (at_margin && !continues)) {
+                let chunk = std::mem::take(&mut source);
+                evaluate_surface(&mut runtime, &chunk, &mut last_steps, &mut pending);
+            }
+            if blank {
+                continue;
+            }
+            source.push_str(&line);
+            // One complete line is answered at once, unless a block or an
+            // `else` may follow it.
+            if source == line
+                && !text.ends_with(':')
+                && !text.starts_with("if ")
+                && read_surface(&source).is_ok()
+            {
+                let chunk = std::mem::take(&mut source);
+                evaluate_surface(&mut runtime, &chunk, &mut last_steps, &mut pending);
+            }
+            continue;
+        }
+
         source.push_str(&line);
         match read_all(&source) {
             Err(error) if is_incomplete(&error) => continue,
             _ => {}
         }
-
-        match runtime.evaluate(&source) {
-            Ok(commit) => {
-                last_steps = commit.steps_used;
-                for value in commit.values {
-                    println!("{value}");
-                }
-                if pending.take().is_some() {
-                    println!("pending proposal dropped: its base revision is no longer live");
-                }
-            }
-            Err(error) => eprintln!("{error} (transaction aborted)"),
-        }
+        evaluate_and_report(&mut runtime, &source, &mut last_steps, &mut pending);
         source.clear();
     }
 
@@ -992,19 +1041,21 @@ impl Gate {
     ) -> Result<(Verdict, String), String> {
         match self {
             Self::Agel => {
-                let form = Value::List(vec![
+                let form = Value::list(vec![
                     Value::String("model/infer".into()),
-                    Value::String(request.provider.clone()),
+                    Value::text(request.provider.clone()),
                     Value::Int(request.id as i64),
                     Value::Int(request.requester as i64),
-                    Value::String(request.prompt.clone()),
+                    Value::text(request.prompt.clone()),
                 ]);
                 let commit = runtime.evaluate(&format!("(effect-gate (quote {form}))"))?;
                 let answer = commit.values.last().cloned().unwrap_or(Value::Nil);
                 let (verdict, text) = match &answer {
                     Value::Symbol(name) => (name.as_str(), String::new()),
                     Value::List(items) if items.len() == 2 => match (&items[0], &items[1]) {
-                        (Value::Symbol(name), Value::String(text)) => (name.as_str(), text.clone()),
+                        (Value::Symbol(name), Value::String(text)) => {
+                            (name.as_str(), text.to_string())
+                        }
                         _ => ("", String::new()),
                     },
                     _ => ("", String::new()),
@@ -1157,6 +1208,42 @@ fn provider_failure(error: ProviderError) -> ModelOutcome {
     error.into_outcome()
 }
 
+/// Commits one transaction and prints its values, or reports why it
+/// aborted.
+fn evaluate_and_report(
+    runtime: &mut Runtime,
+    source: &str,
+    last_steps: &mut u64,
+    pending: &mut Option<PendingProposal>,
+) {
+    match runtime.evaluate(source) {
+        Ok(commit) => {
+            *last_steps = commit.steps_used;
+            for value in commit.values {
+                println!("{value}");
+            }
+            if pending.take().is_some() {
+                println!("pending proposal dropped: its base revision is no longer live");
+            }
+        }
+        Err(error) => eprintln!("{error} (transaction aborted)"),
+    }
+}
+
+/// Surface statements are read into forms and committed as their Lisp
+/// notation, so the image and replay record the canonical forms.
+fn evaluate_surface(
+    runtime: &mut Runtime,
+    source: &str,
+    last_steps: &mut u64,
+    pending: &mut Option<PendingProposal>,
+) {
+    match read_surface(source).and_then(|forms| print_lisp(&forms)) {
+        Ok(lisp) => evaluate_and_report(runtime, &lisp, last_steps, pending),
+        Err(error) => eprintln!("{error} (nothing committed)"),
+    }
+}
+
 fn is_incomplete(error: &ReadError) -> bool {
     error.message.starts_with("unterminated") || error.message == "expected an expression"
 }
@@ -1211,6 +1298,9 @@ fn print_usage() {
     );
     println!("  --gate-question TEXT         the yes/no question the jev gate asks");
     println!("  --no-stdlib                  start with only the postcard-sized core");
+    println!("  --surface                    read the indented surface notation instead of Lisp");
+    println!("  --to-surface FILE            print a Lisp file in the surface notation, exit");
+    println!("  --to-lisp FILE               print a surface file in Lisp notation, exit");
     println!("  --claude-bin PATH            Claude executable (default: claude)");
     println!("  --codex-bin PATH             Codex executable (default: codex)");
     println!("  --claude-model NAME          select a Claude model");
@@ -1575,7 +1665,7 @@ mod tests {
         assert_eq!(commit.values.len(), 2);
         assert_eq!(
             runtime.evaluate("(transform-list '(41))").unwrap().values[0],
-            Value::List(vec![Value::Int(42)])
+            Value::list(vec![Value::Int(42)])
         );
 
         std::fs::write(

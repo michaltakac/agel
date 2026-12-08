@@ -1,0 +1,214 @@
+; Ultimate in Agel — the forest of conversation trees.
+;
+; Conversation 1 is the project's root: it runs no turns and keeps the
+; project memory and the tally (one line per branch, landing and note).
+; Conversation 2 is @ultimate, the standing agent the user talks to. It
+; starts coordinator branches; a branch may start subagents (children owned
+; by the conversation that started them, run to their answer). `note` leaves
+; context in another conversation without waking it; `notify` wakes the
+; caller when a conversation finishes; `conclude` and `resume` close and
+; reopen branches.
+
+(def *root* 1)
+(def *standing* 2)
+
+(def new-conv (fn (kind agent title parent owner starter cwd)
+  (let ((id (st 'next-conv)))
+    (commit (list 'conv id kind agent title parent owner starter cwd))
+    id)))
+
+(def conv-cwd (fn (c) (or2 (conv-field c 'cwd) *project*)))
+(def conv-exists? (fn (c) (some? (conv c))))
+
+(def ensure-forest (fn ()
+  (if (conv-exists? *root*) nil (new-conv 'root "ultimate" (basename *project*) nil nil nil nil))
+  (if (conv-exists? *standing*) nil (new-conv 'standing "ultimate" "@ultimate" *root* nil nil nil))))
+
+(def root-of (fn (c)
+  (if (nil? c) *root*
+      (if (= (conv-field c 'kind) 'root) c
+          (root-of (or2 (conv-field c 'owner) (conv-field c 'parent)))))))
+
+(def input (fn (c text)
+  (add-entry c 'user (list text))
+  (if (conv-field c 'ready) nil (commit (list 'ready c #t)))
+  (if (= (conv-field c 'status) 'concluded) (commit (list 'status c 'open)) nil)))
+
+; ---- dates for memory entries (the civil calendar from epoch days)
+
+(def today (fn ()
+  (let ((fixed (env/get "ULTIMATE_TODAY")))
+    (if fixed fixed (civil-date (/ (clock/epoch-ms) 86400000))))))
+(def civil-date (fn (days)
+  (let ((z (+ days 719468)))
+    (let ((era (/ z 146097)))
+      (let ((doe (- z (* era 146097))))
+        (let ((yoe (/ (- (+ (- doe (/ doe 1460)) (/ doe 36524)) (/ doe 146096)) 365)))
+          (let ((doy (- doe (- (+ (* 365 yoe) (/ yoe 4)) (/ yoe 100)))))
+            (let ((mp (/ (+ (* 5 doy) 2) 153)))
+              (let ((d (+ (- doy (/ (+ (* 153 mp) 2) 5)) 1))
+                    (m (if (< mp 10) (+ mp 3) (- mp 9))))
+                (let ((y (+ (+ yoe (* era 400)) (if (< m 3) 1 0))))
+                  (say (list y "-" (pad2 m) "-" (pad2 d)))))))))))))
+(def pad2 (fn (n) (if (< n 10) (cat "0" (int->text n)) (int->text n))))
+
+; ---- memory: decisions, facts and lessons by slug, on the root
+
+(def slug? (fn (s)
+  (if (= (type-of s) 'string)
+      (if (< 0 (size s)) (if (< (size s) 49) (slug-bytes? s 0) #f) #f) #f)))
+(def slug-bytes? (fn (s i)
+  (if (= i (size s)) #t
+      (let ((b (text-byte s i)))
+        (if (if (digit? b) #t (if (< 96 b) (< b 123) (if (< 0 i) (= b 45) #f)))
+            (slug-bytes? s (+ i 1)) #f)))))
+
+(def memory-problem (fn (memory op)
+  (let ((verb (car op)) (slug (second op)))
+    (if (not (slug? slug)) (say (list "bad slug " (agel/print slug) "; use ^[a-z0-9][a-z0-9-]{0,47}$"))
+    (if (= verb 'delete) (if (has-key? memory slug) nil (cat "no memory " slug))
+    (if (not (member? verb '(add update))) (say (list "unknown memory op " verb))
+    (if (if (= verb 'add) (has-key? memory slug) #f) (str (list "memory exists: " slug "; use update"))
+    (if (if (= verb 'update) (not (has-key? memory slug)) #f) (cat "no memory " slug)
+    (let ((kind (third op)) (line (text-of (fourth op))) (body (text-of (fifth op))))
+      (if (not (member? kind '(decision fact lesson archive))) (say (list "bad kind " kind))
+      (if (< 120 (size line)) "line is over 120 bytes"
+      (if (< (if (= kind 'archive) 10000 2000) (size body)) "body is too long"
+          nil))))))))))))
+
+(def remember (fn (caller ops)
+  (if (not (= caller *standing*)) (fail "only @ultimate keeps the memory")
+      (let ((root (root-of caller)))
+        (let ((outcome (fold (fn (acc op)
+                               (if (some? (second acc)) acc
+                                   (let ((problem (memory-problem (car acc) op)))
+                                     (if problem (list (car acc) problem)
+                                         (list (if (= (car op) 'delete) (dissoc (car acc) (second op))
+                                                   (assoc (car acc) (second op) #t))
+                                               nil)))))
+                             (list (conv-field root 'memory) nil) ops)))
+          (if (some? (second outcome)) (fail (cat "No memory written: " (second outcome)))
+              (if (< 150 (count (map-keys (car outcome)))) (fail "No memory written: a root keeps at most 150 memories")
+                  (begin (commit (list 'memory root ops (today)))
+                         (ok (say (list "Remembered " (count ops) " change(s) on #" root)))))))))))
+
+(def memory-index (fn (root)
+  (let ((m (conv-field root 'memory)))
+    (unlines (map-list (fn (slug) (let ((e (get m slug)))
+                                    (say (list slug " [" (car e) "] — " (second e) " (updated " (fourth e) ")"))))
+                       (sort-by (fn (s) s) (map-keys m)))))))
+
+(def memory-read (fn (root query)
+  (let ((m (conv-field root 'memory)))
+    (if (has-key? m query)
+        (let ((e (get m query))) (say (list query " [" (car e) "] — " (second e) "\n\n" (third e))))
+        (unlines (filter (fn (line) (contains? line query)) (lines (memory-index root))))))))
+
+; What a branch starts from: the memory index and the last landings.
+(def memory-brief (fn (root)
+  (let ((index (memory-index root))
+        (landings (take-last (filter (fn (e) (if (= (entry-role e) 'tally) (contains? (car (entry-payload e)) " landed") #f))
+                                     (entries-of root)) 10)))
+    (if (if (= index "") (empty? landings) #f) ""
+        (str (list "<project_memory root=\"#" root "\">\n" index
+                   (if (empty? landings) "" (cat "\n\nRecent landings:\n" (unlines (map-list (fn (e) (car (entry-payload e))) landings))))
+                   "\n</project_memory>\n\n"))))))
+
+; ---- tally lines on the root
+
+(def tally (fn (root text) (add-entry root 'tally (list text))))
+
+; ---- branches
+
+(def intent-of (fn (title prompt) (if (= (or2 title "") "") (cut (first-line prompt) 80) (cut title 60))))
+
+(def start-branch (fn (caller prompt title isolated)
+  (if (not (= (conv-field caller 'kind) 'standing)) (fail "only a standing agent starts branches; use subagent for bounded work")
+      (let ((root (root-of caller)) (source caller) (at (entry-id (last-entry caller))))
+        (let ((b (new-conv 'branch "coordinator" (intent-of title prompt) source nil caller nil)))
+          (tally root (say (list "#" b " started by #" caller " from #" source "/" at ": " (intent-of title prompt))))
+          (if isolated (open-workspace b) nil)
+          (commit (list 'watch caller b #t))
+          (input b (cat (memory-brief root) prompt))
+          (ok (say (list "Started branch #" b (if isolated (cat " in " (conv-cwd b)) "")
+                         ". It runs on its own; you wake when it finishes."))))))))
+
+; ---- subagents: a child conversation run to its answer, reported once
+
+(def subagent (fn (caller agent task call)
+  (if (nil? (get *agents* agent)) (fail (cat "no agent definition named " agent))
+      (let ((child (memo (say (list "subagent:" call))
+                         (fn () (let ((id (new-conv 'subagent agent (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
+                                  (input id task)
+                                  id)))))
+        (run-conv child)
+        (let ((answer (final-answer child)))
+          (if (nil? answer) (fail (say (list "[subagent #" child " failed: ended its turn without an answer]")))
+              (ok (say (list "Subagent #" child " (" agent ") answered:\n" answer)))))))))
+
+(def final-answer (fn (c)
+  (let ((e (last-entry c)))
+    (if (nil? e) nil
+        (if (= (entry-role e) 'assistant)
+            (if (empty? (second (entry-payload e))) (strip-calls (car (entry-payload e))) nil)
+            nil)))))
+
+; ---- notes, notify, conclude, resume
+
+(def note (fn (caller to text)
+  (let ((target (if (= to 'root) (root-of caller) to)))
+    (if (not (conv-exists? target)) (fail (say (list "no conversation #" target)))
+        (begin (add-entry target 'note (list caller text))
+               (ok (say (list "Left a note in #" target))))))))
+
+(def notify (fn (caller target wake)
+  (if (= target caller) (fail "a conversation cannot notify itself")
+      (if (not (conv-exists? target)) (fail (say (list "no conversation #" target)))
+          (begin (commit (list 'watch caller target wake))
+                 (ok (say (list "You will " (if wake "wake" "get a note") " when #" target " finishes."))))))))
+
+; A finished run tells its watchers: a report that wakes them, or a note.
+(def deliver-finished (fn (c)
+  (let ((answer (or2 (final-answer c) "(no answer)")) (watchers (conv-field c 'watchers)))
+    (each (fn (w)
+            (let ((text (say (list "#" c " finished · " (conv-field c 'title) "\n" (clip answer 1500)))))
+              (commit (list 'unwatch (car w) c))
+              (if (second w)
+                  (begin (add-entry (car w) 'report (list text))
+                         (if (conv-field (car w) 'ready) nil (commit (list 'ready (car w) #t))))
+                  (add-entry (car w) 'note (list c text)))))
+          watchers))))
+
+(def conclude (fn (caller ids)
+  (let ((problem (find-first (fn (c) (if (not (conv-exists? c)) #t (not (= (conv-field c 'kind) 'branch)))) ids)))
+    (if (some? problem) (fail (say (list "#" problem " is not a branch; only branches are concluded")))
+        (begin (each (fn (c) (commit (list 'status c 'concluded)) (commit (list 'ready c #f))
+                       (tally (root-of c) (say (list "#" c " concluded by #" caller))))
+                     ids)
+               (ok (say (list "Concluded " (text/join (map-list (fn (c) (cat "#" (int->text c))) ids) ", ")))))))))
+
+(def resume (fn (caller ids)
+  (each (fn (c) (if (conv-exists? c) (commit (list 'status c 'open)) nil)) ids)
+  (ok (say (list "Resumed " (count ids) " conversation(s)")))))
+
+; ---- the forest's tools
+
+(deftool "remember" #f "- (remember ((add slug kind line body) (update slug kind line body) (delete slug))): change the project memory, all or nothing (@ultimate only). kind: decision fact lesson archive."
+  (fn (ctx args) (remember (get ctx 'conv) (car args))))
+(deftool "memory" #t "- (memory [slug-or-text]): the memory index, one memory, or the index lines that contain the text."
+  (fn (ctx args)
+    (let ((root (root-of (get ctx 'conv))))
+      (ok (let ((answer (if (nil? (car args)) (memory-index root) (memory-read root (car args)))))
+            (if (= answer "") "(no memories)" answer))))))
+(deftool "branch" #f "- (branch prompt [title isolated]): start a coordinator branch for a feature or fix (@ultimate only); isolated #t gives it a git worktree."
+  (fn (ctx args) (start-branch (get ctx 'conv) (arg-text args 0 "branch") (second args) (third args))))
+(deftool "subagent" #f "- (subagent agent task): run a subagent (scout, worker, reviewer, ...) on a bounded task and get its answer."
+  (fn (ctx args) (subagent (get ctx 'conv) (arg-text args 0 "subagent") (arg-text args 1 "subagent") (get ctx 'call))))
+(deftool "note" #f "- (note to text): leave context for conversation `to` (an id or 'root) without waking it."
+  (fn (ctx args) (note (get ctx 'conv) (car args) (arg-text args 1 "note"))))
+(deftool "notify" #f "- (notify id [wake]): be told when conversation id finishes; wake #f makes it a note."
+  (fn (ctx args) (notify (get ctx 'conv) (car args) (if (= (count args) 1) #t (second args)))))
+(deftool "conclude" #f "- (conclude id ...): conclude finished branches."
+  (fn (ctx args) (conclude (get ctx 'conv) args)))
+(deftool "resume" #f "- (resume id ...): reopen concluded branches."
+  (fn (ctx args) (resume (get ctx 'conv) args)))

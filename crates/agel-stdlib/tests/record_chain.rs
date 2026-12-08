@@ -26,6 +26,6 @@ fn sealed_history_preserves_order_and_existing_snapshots() {
         .unwrap();
     assert_eq!(
         result.values.last(),
-        Some(&Value::List(vec![Value::Int(0); 4]))
+        Some(&Value::list(vec![Value::Int(0); 4]))
     );
 }

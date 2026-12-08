@@ -1,0 +1,116 @@
+; Ultimate in Agel — the turn loop and the scheduler.
+;
+; A conversation advances in steps. A step either answers the next
+; unanswered tool call of its last model reply, or, when the conversation
+; is ready, asks the model for the next reply. Each step commits before it
+; shows anything. The scheduler runs the lander's queue first, then gives
+; one step to each conversation with work, round robin, until none has any:
+; conversations interleave at turn boundaries the way Pi Durable's tasks
+; interleave at phase boundaries.
+;
+; After a restart, an unanswered call of a replay-safe tool runs again; any
+; other unanswered call is answered "interrupted", so nothing with effects
+; runs twice behind the model's back.
+
+(def *display* nil)
+(def *turn-us* 0)
+(def *tool-us* 0)
+(def *steps* 0)
+
+(def calls-of (fn (e) (second (entry-payload e))))
+
+; The last model reply's calls that have no result yet. Results follow
+; their reply, so the walk stops at the newest reply.
+(def unanswered (fn (c) (unanswered-loop (conv-field c 'entries) nil)))
+(def unanswered-loop (fn (es answered)
+  (if (empty? es) nil
+      (let ((e (car es)))
+        (if (= (entry-role e) 'tool) (unanswered-loop (cdr es) (cons (car (entry-payload e)) answered))
+            (if (= (entry-role e) 'assistant)
+                (filter (fn (call) (not (member? (car call) answered))) (calls-of e))
+                (unanswered-loop (cdr es) answered)))))))
+
+(def has-work? (fn (c)
+  (if (= (conv-field c 'kind) 'root) #f
+      (if (= (conv-field c 'status) 'concluded) #f
+          (if (conv-field c 'ready) #t (not (empty? (unanswered c))))))))
+
+; Turns since the run began (the last input).
+(def run-turns (fn (es n)
+  (if (empty? es) n
+      (let ((role (entry-role (car es))))
+        (if (member? role '(user report)) n
+            (run-turns (cdr es) (if (= role 'assistant) (+ n 1) n)))))))
+
+(def run-tool (fn (c call)
+  (let ((form (second call)) (start (clock/us)))
+    (let ((name (text-of (car form))) (args (cdr form)))
+      (let ((tool (get *tools* name)) (agent (agent-def (conv-field c 'agent))))
+        (let ((result (if (nil? tool) (fail (say (list "Unknown tool " name ". Tools: " (text/join (agent-tools agent) ", "))))
+                          (if (not (member? name (agent-tools agent))) (fail (cat name " is not one of your tools"))
+                              (with-handler (* problem) (fail (say (list (get problem 'kind) ": " (get problem 'message))))
+                                ((get tool 'run) (dict 'conv c 'call (car call) 'cwd (conv-cwd c)) args))))))
+          (add-entry c 'tool (list (car call) name (car result) (second result)))
+          (def *tool-us* (+ *tool-us* (- (clock/us) start)))
+          result))))))
+
+(def model-turn (fn (c)
+  (if (< (get-or *settings* "maxTurns" 40) (+ (run-turns (conv-field c 'entries) 0) 1))
+      (begin (add-entry c 'system (list "Turn limit reached; the run ends here. Send a message to continue."))
+             (commit (list 'ready c #f)))
+      (let ((start (clock/us)))
+        (let ((reply (model-reply c)))
+          (let ((calls (parse-calls reply)) (first-entry (st 'next-entry)))
+            (let ((ids (map-list (fn (i) (say (list first-entry "." (+ i 1)))) (range 0 (count calls)))))
+              (add-entry c 'assistant (list reply (map-list (fn (i) (list (nth ids i) (nth calls i))) (range 0 (count calls)))))
+              (def *turn-us* (+ *turn-us* (- (clock/us) start)))
+              (if (empty? calls)
+                  (begin (commit (list 'ready c #f))
+                         (if (= (conv-field c 'status) 'landed-open) (commit (list 'status c 'concluded)) nil)
+                         (deliver-finished c))
+                  nil))))))))
+
+(def step (fn (c)
+  (def *steps* (+ *steps* 1))
+  (let ((pending (unanswered c)))
+    (if (not (empty? pending)) (run-tool c (car pending))
+        (model-turn c)))))
+
+; Run one conversation until it has no work (a subagent's foreground run).
+(def run-conv (fn (c) (if (has-work? c) (begin (step c) (run-conv c)) c)))
+
+(def next-with-work (fn (after)
+  (let ((ids (sort-by (fn (x) x) (filter has-work? (conv-ids)))))
+    (if (empty? ids) nil (or2 (find-first (fn (id) (< after id)) ids) (car ids))))))
+
+(def run-all-loop (fn (after)
+  (if (st 'swap) 'swap
+      (if (not (empty? (st 'queue))) (begin (land (car (st 'queue))) (run-all-loop after))
+          (let ((c (next-with-work after)))
+            (if (nil? c) 'idle (begin (step c) (run-all-loop c))))))))
+(def run-all (fn () (run-all-loop 0)))
+
+; After replay: an unanswered unsafe call was cut off by the restart.
+(def settle-interrupted (fn ()
+  (each (fn (c)
+          (each (fn (call)
+                  (let ((tool (get *tools* (text-of (car (second call))))))
+                    (if (if tool (get tool 'safe) #f) nil
+                        (add-entry c 'tool (list (car call) (text-of (car (second call)))
+                                                 "[interrupted: the harness restarted before this call finished; check its effects before retrying]"
+                                                 #t)))))
+                (unanswered c)))
+        (filter (fn (c) (not (= (conv-field c 'kind) 'root))) (conv-ids)))))
+
+; ---- display (runs after the commit, never before)
+
+(def show-record (fn (record result)
+  (if (= (car record) 'entry)
+      (let ((c (second record)) (role (third record)) (p (cdr (cdr (cdr record)))))
+        (io/print (say (list "#" c "/" result " " role ": "
+                             (clip (if (= role 'tool) (say (list (second p) " → " (third p)))
+                                       (if (= role 'note) (say (list "from #" (car p) ": " (second p)))
+                                           (text-of (car p))))
+                                   (if (= role 'tool) 600 4000))
+                             "\n"))))
+      nil)))

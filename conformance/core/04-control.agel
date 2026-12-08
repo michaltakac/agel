@@ -1,0 +1,6 @@
+(if #t 'yes 'no) (if nil 'yes 'no) (if 0 'zero-is-true 'no) (if '() 'yes 'empty-is-nil)
+;---
+(if #t 1)
+;---
+(def classify (fn (n) (if (< n 0) 'negative (if (= n 0) 'zero 'positive))))
+(list (classify -3) (classify 0) (classify 8))

@@ -149,7 +149,7 @@ fn the_judge_written_in_agel_answers_on_the_same_line() {
     // Weights 1 each plus 6 on fire: 12 in all; fire 583, the rest 83. The
     // levels weigh 1, 3 and 5 of 9: a score of 1443 thousandths of a level.
     assert_eq!(
-        line,
+        &*line,
         "act choice 6 fire 500 83 83 83 83 583 83 foe noul 900 risk score 3 1443 222 111 333 555"
     );
     world.evaluate(&format!("(def line \"{line}\")")).unwrap();

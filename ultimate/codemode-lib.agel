@@ -1,0 +1,24 @@
+; Loaded into codemode's sandbox after the prelude, with *journal* bound to
+; the journal's path. It reads committed records, like Ultimate's
+; `ultimate.entries` and `ultimate.search` read the store.
+
+(def journal-records (fn ()
+  (let ((text (fs/read *journal*))) (if (nil? text) nil (agel/read text)))))
+
+; Entries as (entry-id conversation role payload...), oldest first. Entry
+; ids are counted as the store counts them.
+(def all-entries (fn ()
+  (reverse (car (fold (fn (acc rec)
+                        (if (= (second rec) 'entry)
+                            (list (cons (cons (second acc) (cdr (cdr rec))) (car acc)) (+ (second acc) 1))
+                            acc))
+                      (list nil 1) (journal-records))))))
+
+(def entries (fn (c) (filter (fn (e) (= (second e) c)) (all-entries))))
+(def recent (fn (c limit) (take-last (entries c) limit)))
+
+(def search (fn (needle)
+  (filter (fn (e) (contains? (agel/print e) needle)) (all-entries))))
+
+(def conversations (fn ()
+  (map-list cdr (filter (fn (rec) (= (second rec) 'conv)) (journal-records)))))

@@ -1,6 +1,6 @@
 use agel_core::{Budget, EvaluationOptions, HostError, HostWord, Value, World};
 fn render(args: &[Value]) -> Result<Value, HostError> {
-    Ok(Value::String(args[0].to_string()))
+    Ok(Value::text(args[0].to_string()))
 }
 const HOST: &[HostWord] = &[HostWord {
     name: "render",
@@ -44,13 +44,13 @@ fn append_log(args: &[Value]) -> Result<Value, HostError> {
     let [Value::String(path), Value::String(text)] = args else {
         panic!("append arguments")
     };
-    assert_eq!(path, "judge-log");
+    assert_eq!(&**path, "judge-log");
     LOG.lock().unwrap().push_str(text);
     Ok(Value::Int(text.len() as i64))
 }
 fn read_log(args: &[Value]) -> Result<Value, HostError> {
     assert_eq!(args, &[Value::String("judge-log".into())]);
-    Ok(Value::String(LOG.lock().unwrap().clone()))
+    Ok(Value::text(LOG.lock().unwrap().clone()))
 }
 fn console_log(_: &[Value]) -> Result<Value, HostError> {
     Ok(Value::Nil)

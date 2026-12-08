@@ -1,0 +1,160 @@
+; Ultimate in Agel — prompts, model providers and tool-call parsing.
+;
+; A model sees one system prompt (fixed per conversation, so a provider's
+; prompt cache stays valid) and the conversation rendered as text. It asks
+; for tools by writing Agel forms in a fenced `call` block:
+;
+;   ```call
+;   (read "README.md")
+;   (bash "cargo test -q")
+;   ```
+;
+; Providers:
+;   scripted      replies from a script file, per agent, in order — the
+;                 deterministic provider tests and benchmarks use
+;   claude-code   the Claude Code CLI with its own tools switched off
+;                 (`claude -p --tools "" --system-prompt ...`), as Ultimate's
+;                 recommended provider
+
+(def *provider* "scripted")
+(def *model* "")
+(def *script* nil)
+(def *model-calls* 0)
+(def *model-us* 0)
+(def *prompt-bytes* 0)
+(def *reply-bytes* 0)
+(def *usage* nil)
+
+; ---- the system prompt
+
+(def tool-docs (fn (names)
+  (unlines (filter some? (map-list (fn (name) (let ((tool (get *tools* name))) (if tool (get tool 'doc) nil))) names)))))
+
+(def agent-tools (fn (agent)
+  (let ((allowed (get-or agent "tools" nil)) (denied (get-or agent "denyTools" nil)))
+    (filter (fn (name) (not (member? name denied)))
+            (if (empty? allowed) *tool-order* (filter (fn (name) (member? name allowed)) *tool-order*))))))
+
+(def system-prompt (fn (c)
+  (let ((agent (agent-def (conv-field c 'agent))))
+    (str (list
+      "<identity>\nYou are " (get agent "name") ", an agent of Ultimate in Agel, a coding agent that runs on the Agel "
+      "language. You are conversation #" c " (" (symbol->text (conv-field c 'kind)) ") in project "
+      (basename *project*) ".\n</identity>\n\n"
+      "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
+      "When you are done, answer without a call block: that ends your turn.\n</principles>\n\n"
+      "<tools>\nCall tools with Agel forms in a fenced block whose info string is `call`; strings use \\\" "
+      "and \\n escapes. Results come back in the next message, in order.\n" (tool-docs (agent-tools agent)) "\n</tools>\n\n"
+      (str (map-list (fn (p) (str (list "<project_instructions path=\"" (car p) "\">\n" (second p) "\n</project_instructions>\n\n")))
+                     (project-instructions)))
+      (if (empty? (map-keys *skills*)) ""
+          (str (list "<skills>\n" (unlines (map-list (fn (k) (let ((s (get *skills* k))) (str (list "- " k ": " (get s "description") " (" (get s "path") ")"))))
+                                                    (map-keys *skills*))) "\n</skills>\n\n")))
+      "<environment>\nWorking directory: " (conv-cwd c) "\n</environment>\n\n"
+      "<instructions>\n" (get agent "instructions") "\n</instructions>\n")))))
+
+; ---- the transcript
+
+(def render-entry (fn (e)
+  (let ((role (entry-role e)) (p (entry-payload e)))
+    (if (= role 'user) (cat "[user]\n" (car p))
+    (if (= role 'assistant) (cat "[assistant]\n" (car p))
+    (if (= role 'tool) (say (list "[result " (car p) " " (second p) (if (fourth p) " error" "") "]\n" (third p)))
+    (if (= role 'note) (say (list "[note]\nNote from #" (car p) ": " (second p)))
+    (if (= role 'report) (cat "[report]\n" (car p))
+    (if (= role 'system) (cat "[system]\n" (car p))
+    (if (= role 'tally) (cat "[tally]\n" (car p))
+        ""))))))))))
+
+; Older entries are left out once the transcript passes the budget; the
+; model is told how to read them (codemode `(entries id)`). Nothing is lost:
+; the journal keeps every entry.
+(def transcript (fn (c)
+  (let ((budget (get-or *settings* "transcriptBytes" 400000)) (cache (rendered c)))
+    (if (< (third cache) (+ budget 1)) (fourth cache)
+        (transcript-loop (second cache) budget nil 0 c)))))
+(def transcript-loop (fn (texts budget acc used c)
+  (if (empty? texts) (unlines acc)
+      (let ((text (car texts)))
+        (if (< budget (+ used (size text)))
+            (unlines (cons (say (list "[system]\n" (count texts) " earlier entries are not shown; read them with "
+                                      "(codemode \"(entries " c ")\").")) acc))
+            (transcript-loop (cdr texts) budget (cons text acc) (+ used (size text) 1) c))))))
+
+; Entries only ever get added, so each is rendered once per process. The
+; cache keeps, per conversation: how many entries are rendered, their texts
+; (newest first, as the entries are), the bytes of the whole transcript, and
+; the whole transcript joined, which is the prompt while it fits the budget.
+(def *rendered* (dict))
+(def rendered (fn (c)
+  (let ((es (conv-field c 'entries)) (cached (get-or *rendered* c (list 0 nil 0 ""))))
+    (let ((fresh (- (count es) (car cached))))
+      (if (= fresh 0) cached
+          (let ((new (reverse (map-list render-entry (take es fresh)))))
+            (let ((joined (text/join (if (= (car cached) 0) new (cons (fourth cached) new)) "\n")))
+              (let ((entry (list (count es) (append (reverse new) (second cached)) (size joined) joined)))
+                (def *rendered* (assoc *rendered* c entry))
+                entry))))))))
+
+(def build-prompt (fn (c) (cat (transcript c) "\n[assistant]\n")))
+
+; ---- providers
+
+(def load-script (fn (path)
+  (def *script* (pairs->map (map-list (fn (form) (list (text-of (car form)) (cdr form))) (agel/read (fs/read path)))))))
+
+; The next reply is the one after those already given to this agent's
+; conversations, counted from the journal, so a restart continues the script.
+(def scripted-reply (fn (c)
+  (let ((agent (conv-field c 'agent)))
+    (let ((key (if (has-key? *script* agent) agent "default")))
+      (let ((given (sum (map-list (fn (id) (if (if (= key "default") #t (= (conv-field id 'agent) key))
+                                               (conv-field id 'turns) 0))
+                                  (conv-ids)))))
+        (let ((reply (nth (get *script* key) given)))
+          (if (nil? reply) "(the script has no more replies)" reply)))))))
+
+(def claude-reply (fn (c system prompt)
+  (let ((argv (append (list "claude" "-p" "--output-format" "json" "--no-session-persistence"
+                            "--tools" "" "--system-prompt" system)
+                      (if (= *model* "") nil (list "--model" *model*)))))
+    (let ((run (proc/run argv (conv-cwd c) prompt 600000)))
+      (if (not (= (get run 'code) 0))
+          (signal 'model/failed (say (list "claude exited " (get run 'code) ": " (clip (get run 'err) 2000) (clip (get run 'out) 2000))))
+          (let ((answer (json-parse (get run 'out))))
+            (def *usage* (cons (list (get answer "usage") (get answer "total_cost_usd") (get answer "duration_api_ms")) *usage*))
+            (if (get answer "is_error") (signal 'model/failed (text-of (get answer "result")))
+                (text-of (get answer "result")))))))))
+
+(def *prompt-us* 0)
+
+(def model-reply (fn (c)
+  (let ((built (clock/us)) (system (system-prompt c)) (prompt (build-prompt c)) (start (clock/us)))
+    (def *prompt-us* (+ *prompt-us* (- start built)))
+    (let ((reply (if (= *provider* "claude-code") (claude-reply c system prompt) (scripted-reply c))))
+      (def *model-calls* (+ *model-calls* 1))
+      (def *model-us* (+ *model-us* (- (clock/us) start)))
+      (def *prompt-bytes* (+ *prompt-bytes* (size system) (size prompt)))
+      (def *reply-bytes* (+ *reply-bytes* (size reply)))
+      reply))))
+
+; ---- tool calls in a reply
+
+(def parse-calls (fn (text) (calls-loop text 0 nil)))
+(def calls-loop (fn (text from acc)
+  (let ((start (text/find text "```call" from)))
+    (if (nil? start) (reverse acc)
+        (let ((end (text/find text "```" (+ start 7))))
+          (if (nil? end) (reverse acc)
+              (let ((forms (with-handler (* problem) (list (list 'parse-error (get problem 'message)))
+                             (agel/read (text-slice text (+ start 7) end)))))
+                (calls-loop text (+ end 3)
+                            (rev-onto (map-list (fn (f) (if (= (type-of f) 'list) f (list f))) forms) acc)))))))))
+
+; The answer a reply gives once its call blocks are taken out.
+(def strip-calls (fn (text)
+  (let ((start (text/find text "```call" 0)))
+    (if (nil? start) (text/trim text)
+        (let ((end (text/find text "```" (+ start 7))))
+          (if (nil? end) (text/trim (text-slice text 0 start))
+              (strip-calls (cat (text-slice text 0 start) (text-slice text (+ end 3) (size text))))))))))

@@ -1,0 +1,8 @@
+(text-concat "Ag" "el") (text-bytes "žlté") (text-byte "Agel" 0) (text-slice "Agel" 1 3) (text-symbol "made")
+(text-from-bytes '(65 103 101 108)) (text-from-bytes nil)
+;---
+(text-slice "ž" 0 1)
+;---
+(text-byte "A" 5)
+;---
+(text-from-bytes '(256))

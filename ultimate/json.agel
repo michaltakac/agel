@@ -1,0 +1,113 @@
+; Ultimate in Agel — JSON.
+;
+; Objects read as maps with text keys, arrays as lists (an empty array is
+; nil), integers as integers and other numbers as their text. Strings scan
+; with text/find between escapes, so long strings cost few steps.
+
+(def json-space? (fn (b) (if (= b 32) #t (if (= b 10) #t (if (= b 13) #t (= b 9))))))
+(def json-ws (fn (s i)
+  (if (< i (size s)) (if (json-space? (text-byte s i)) (json-ws s (+ i 1)) i) i)))
+
+(def json-parse (fn (s)
+  (let ((parsed (json-value s (json-ws s 0))))
+    (car parsed))))
+
+; Each reader answers (value next-offset).
+(def json-value (fn (s i)
+  (if (< i (size s))
+      (let ((b (text-byte s i)))
+        (if (= b 123) (json-object s (json-ws s (+ i 1)) (dict))
+        (if (= b 91) (json-array s (json-ws s (+ i 1)) nil)
+        (if (= b 34) (json-string s (+ i 1) nil)
+        (if (= b 116) (list #t (+ i 4))
+        (if (= b 102) (list #f (+ i 5))
+        (if (= b 110) (list nil (+ i 4))
+        (json-number s i (+ i 1)))))))))
+      (signal 'json/syntax "unexpected end of JSON"))))
+
+(def json-object (fn (s i m)
+  (if (= (text-byte s i) 125) (list m (+ i 1))
+      (let ((key (json-string s (+ i 1) nil)))
+        (let ((colon (json-ws s (second key))))
+          (let ((value (json-value s (json-ws s (+ colon 1)))))
+            (let ((next (json-ws s (second value))))
+              (let ((m2 (assoc m (car key) (car value))))
+                (if (= (text-byte s next) 44)
+                    (json-object s (json-ws s (+ next 1)) m2)
+                    (list m2 (+ next 1)))))))))))
+
+(def json-array (fn (s i acc)
+  (if (= (text-byte s i) 93) (list (reverse acc) (+ i 1))
+      (let ((value (json-value s i)))
+        (let ((next (json-ws s (second value))))
+          (if (= (text-byte s next) 44)
+              (json-array s (json-ws s (+ next 1)) (cons (car value) acc))
+              (list (reverse (cons (car value) acc)) (+ next 1))))))))
+
+(def json-string (fn (s i parts)
+  (let ((quote-at (text/find s "\"" i)) (escape-at (text/find s "\\" i)))
+    (if (nil? quote-at) (signal 'json/syntax "unterminated JSON string")
+        (if (if (nil? escape-at) #t (< quote-at escape-at))
+            (list (str (reverse (cons (text-slice s i quote-at) parts))) (+ quote-at 1))
+            (let ((decoded (json-escape s (+ escape-at 1))))
+              (json-string s (second decoded)
+                           (cons (car decoded) (cons (text-slice s i escape-at) parts)))))))))
+
+(def json-escape (fn (s i)
+  (let ((b (text-byte s i)))
+    (if (= b 110) (list "\n" (+ i 1))
+    (if (= b 116) (list "\t" (+ i 1))
+    (if (= b 114) (list "\r" (+ i 1))
+    (if (= b 98) (list (text-from-bytes (list 8)) (+ i 1))
+    (if (= b 102) (list (text-from-bytes (list 12)) (+ i 1))
+    (if (= b 117) (json-unicode s (+ i 1))
+    (list (text-slice s i (+ i 1)) (+ i 1)))))))))))
+
+(def hex-digit (fn (b) (if (digit? b) (- b 48) (- (lower-byte b) 87))))
+(def hex4 (fn (s i)
+  (+ (* 4096 (hex-digit (text-byte s i))) (* 256 (hex-digit (text-byte s (+ i 1))))
+     (* 16 (hex-digit (text-byte s (+ i 2)))) (hex-digit (text-byte s (+ i 3))))))
+
+(def json-unicode (fn (s i)
+  (let ((unit (hex4 s i)))
+    (if (if (< 55295 unit) (< unit 56320) #f)
+        (let ((low (hex4 s (+ i 6))))
+          (list (utf8 (+ 65536 (* 1024 (- unit 55296)) (- low 56320))) (+ i 10)))
+        (list (utf8 unit) (+ i 4))))))
+
+(def utf8 (fn (cp)
+  (text-from-bytes
+    (if (< cp 128) (list cp)
+    (if (< cp 2048) (list (+ 192 (/ cp 64)) (+ 128 (- cp (* 64 (/ cp 64)))))
+    (if (< cp 65536)
+        (list (+ 224 (/ cp 4096)) (+ 128 (- (/ cp 64) (* 64 (/ cp 4096)))) (+ 128 (- cp (* 64 (/ cp 64)))))
+        (list (+ 240 (/ cp 262144)) (+ 128 (- (/ cp 4096) (* 64 (/ cp 262144))))
+              (+ 128 (- (/ cp 64) (* 64 (/ cp 4096)))) (+ 128 (- cp (* 64 (/ cp 64)))))))))))
+
+(def json-number-byte? (fn (b) (if (digit? b) #t (if (= b 45) #t (if (= b 43) #t (if (= b 46) #t (if (= b 101) #t (= b 69))))))))
+(def json-number (fn (s start i)
+  (if (if (< i (size s)) (json-number-byte? (text-byte s i)) #f)
+      (json-number s start (+ i 1))
+      (let ((text (text-slice s start i)))
+        (let ((n (text->int text))) (list (if (nil? n) text n) i))))))
+
+; ---- writing
+
+(def json-quote (fn (s)
+  (str (list "\""
+             (text/replace-all (text/replace-all (text/replace-all (text/replace-all
+               (text/replace-all s "\\" "\\\\") "\"" "\\\"") "\n" "\\n") "\r" "\\r") "\t" "\\t")
+             "\""))))
+
+(def json-emit (fn (v)
+  (let ((kind (type-of v)))
+    (if (= kind 'string) (json-quote v)
+    (if (= kind 'int) (int->text v)
+    (if (= kind 'bool) (if v "true" "false")
+    (if (= kind 'nil) "null"
+    (if (= kind 'symbol) (json-quote (symbol->text v))
+    (if (= kind 'list) (str (list "[" (text/join (map-list json-emit v) ",") "]"))
+    (if (= kind 'map)
+        (str (list "{" (text/join (map-list (fn (k) (str (list (json-quote (text-of k)) ":" (json-emit (get v k)))))
+                                            (map-keys v)) ",") "}"))
+        (json-quote (agel/print v))))))))))))

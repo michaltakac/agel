@@ -62,7 +62,7 @@ fn agel_scheduler_and_behaviors_execute_natively_with_fifo_and_atomic_commits() 
     assert_eq!(field(machine.state(), "pending"), &Value::Int(0));
     assert_eq!(
         field(field(field(machine.state(), "agents"), "sink"), "state"),
-        &Value::List(vec![Value::Int(10), Value::Int(20)])
+        &Value::list(vec![Value::Int(10), Value::Int(20)])
     );
     assert_eq!(
         machine

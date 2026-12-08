@@ -8,7 +8,7 @@ mod workshop;
 fn text_workshop_example_is_executable_documentation() {
     assert_eq!(
         workshop::run(workshop::PROGRAM).unwrap(),
-        Value::Map(vec![
+        Value::map(vec![
             (Value::Symbol("answer".into()), Value::Int(3628800)),
             (
                 Value::Symbol("message".into()),
@@ -138,6 +138,7 @@ fn reader_reads_itself_and_compiler_from_text_without_seed_roundtrip() {
         let Value::List(forms) = read(&reader, text).unwrap() else {
             panic!("forms")
         };
+        let forms = forms.to_vec();
         assert_eq!(forms, vec![expected]);
         let ir = compiler.invoke(&forms, Limits::default()).unwrap().value;
         if name == "native-reader-source" {
@@ -154,7 +155,10 @@ fn reader_reads_itself_and_compiler_from_text_without_seed_roundtrip() {
     let Value::List(forms) = read(&reader, "(fn (n) (+ n 1))").unwrap() else {
         panic!("forms")
     };
-    let ir = compiler.invoke(&forms, Limits::default()).unwrap().value;
+    let ir = compiler
+        .invoke(&forms.to_vec(), Limits::default())
+        .unwrap()
+        .value;
     assert_eq!(
         Native::compile(&ir)
             .unwrap()
