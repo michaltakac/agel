@@ -166,8 +166,8 @@ unsafe fn carve(heap: &mut Heap, bytes: usize, align: usize) -> *mut u8 {
             let cached = heap.runs.cached_pages();
             process.report(2, b"agel: cached large-run pages ", cached as i64, b"\n");
             let mut class_bytes = 0;
-            for class in 0..CLASSES {
-                let mut block = heap.free[class];
+            for (class, &head) in heap.free.iter().enumerate() {
+                let mut block = head;
                 while block != 0 {
                     class_bytes += 1 << (class as u32 + CLASS_FIRST);
                     block = *(block as *const usize);
