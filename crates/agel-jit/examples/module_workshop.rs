@@ -47,7 +47,7 @@ impl Tools {
         let Value::List(forms) = forms else {
             return Err("expected linker function".into());
         };
-        let linker = Native::compile(&compiler.invoke(&forms, Limits::default())?.value)?;
+        let linker = Native::compile(&compiler.invoke(&forms.to_vec(), Limits::default())?.value)?;
         Ok(Self {
             reader,
             compiler,
@@ -68,7 +68,7 @@ impl Tools {
             .value;
         match forms {
             Value::Nil => Ok(vec![]),
-            Value::List(xs) => Ok(xs),
+            Value::List(xs) => Ok(xs.into_vec()),
             _ => Err("expected forms".into()),
         }
     }
@@ -82,7 +82,7 @@ impl Tools {
             .linker
             .invoke(
                 &[
-                    Value::List(self.read(text)?),
+                    Value::list(self.read(text)?),
                     Value::Symbol(module.into()),
                     Value::Symbol(name.into()),
                 ],

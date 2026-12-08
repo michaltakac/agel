@@ -1,0 +1,6 @@
+; Replies for the swap test: @ultimate changes Ultimate's own source twice.
+(ultimate
+  "I'll add a line to the prelude and swap to it.\n```call\n(bash \"echo '; generation 2' >> \\\"$ULTIMATE_CLONE/prelude.agel\\\" && tail -1 \\\"$ULTIMATE_CLONE/prelude.agel\\\"\")\n(restart)\n```"
+  "The new core is running. Now a broken one, to see the rollback.\n```call\n(bash \"echo '(' >> \\\"$ULTIMATE_CLONE/prelude.agel\\\"\")\n(restart)\n```"
+  "```call\n(bash \"tail -1 \\\"$ULTIMATE_CLONE/prelude.agel\\\"\")\n```"
+  "Rolled back to generation 2; the broken core never ran.")

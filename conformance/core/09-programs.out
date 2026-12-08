@@ -1,0 +1,39 @@
+--- 1
+= #<closure>
+= #<closure>
+= #<closure>
+= #<closure>
+= #<closure>
+= #<closure>
+= (9 8 7 6 5 4 3 2 1 0)
+= (1 4 9 16 25 36 49)
+= (0 3 6 9 12 15 18)
+= (a b c d)
+steps 1755
+--- 2
+= #<closure>
+= (4 5 8 9 15 23 26 31 33 35 62 64 84 93 97)
+steps 3667
+--- 3
+= #<closure>
+= 610
+steps 24661
+--- 4
+= #<closure>
+= {the 3 cat 1 sat 1 on 1 mat 1 end 1}
+steps 281
+--- 5
+= #<closure>
+= "one, two, three"
+steps 144
+--- 6
+= #<closure>
+= (12 6 undefined 4 undefined 3)
+steps 190
+--- 7
+= #<closure>
+= 42
+= 2
+steps 35
+--- 8
+! resource/fuel-exhausted

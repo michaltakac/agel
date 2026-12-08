@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs Ultimate in Agel on an Agel host.
+#   AGEL_HOST   the host command (default: the Rust host, target/release/agel-host);
+#               for the Nim seed: AGEL_HOST="seeds/nim/agel host"
+#   ultimate/ultimate serve --project ~/code/app --provider claude-code
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+host=${AGEL_HOST:-$root/target/release/agel-host}
+files=""
+while read -r file; do files="$files $here/$file"; done < "$here/manifest"
+export ULTIMATE_CLONE="$here"
+# shellcheck disable=SC2086
+exec $host $files -- "$@"

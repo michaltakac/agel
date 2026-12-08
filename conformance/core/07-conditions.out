@@ -1,0 +1,16 @@
+--- 1
+= arithmetic/division-by-zero
+= "custom message"
+= (1 2)
+= body-value
+steps 31
+--- 2
+! custom/kind
+--- 3
+= 0
+= (2 1)
+steps 17
+--- 4
+! control/unhandled-restart
+--- 5
+! type

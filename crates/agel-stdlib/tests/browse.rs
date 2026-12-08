@@ -66,7 +66,7 @@ fn last(world: &mut World, source: &str) -> Value {
 
 fn text(world: &mut World, source: &str) -> String {
     match last(world, source) {
-        Value::String(text) => text,
+        Value::String(text) => text.to_string(),
         other => panic!("{source}: {other}"),
     }
 }

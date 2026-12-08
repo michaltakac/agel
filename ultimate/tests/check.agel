@@ -1,0 +1,12 @@
+; A tiny check harness: (check name expected actual), then (check-report).
+(def *checks* 0)
+(def *failures* nil)
+(def check (fn (name expected actual)
+  (def *checks* (+ *checks* 1))
+  (if (= expected actual) #t
+      (begin (def *failures* (cons name *failures*))
+             (io/print (say (list "FAIL " name "\n  expected " (agel/print expected) "\n  actual   " (agel/print actual) "\n")))
+             #f))))
+(def check-report (fn (suite)
+  (io/print (say (list suite ": " (- *checks* (count *failures*)) "/" *checks* " checks pass\n")))
+  (if (empty? *failures*) 0 1)))

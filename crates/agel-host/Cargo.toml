@@ -1,0 +1,13 @@
+[package]
+name = "agel-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Runs Agel programs with the host contract: files, processes, clock, text and evaluation words."
+
+[dependencies]
+agel-core = { path = "../agel-core" }
+
+[lints]
+workspace = true

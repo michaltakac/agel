@@ -64,7 +64,7 @@ fn default_desktop_is_deterministic_and_scales_without_changing_geometry() {
 fn malformed_and_oversized_frames_are_rejected() {
     let renderer = SvgRenderer::default();
     assert!(renderer.render(&Value::Nil).is_err());
-    assert!(renderer.render(&Value::List(vec![])).is_err());
+    assert!(renderer.render(&Value::list(vec![])).is_err());
     let mut world = world();
     for source in [
         "(dict 'kind 'vector-frame)",

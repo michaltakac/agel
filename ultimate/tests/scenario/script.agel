@@ -1,0 +1,15 @@
+; Replies for the scenario, per agent, in order (the scripted provider).
+(ultimate
+  "I'll record what I know and start a branch.\n```call\n(remember ((add \"shape\" fact \"A tiny shell project: hello.sh and check.sh.\" \"check.sh runs hello.sh with NAME=Ada and compares the output.\")))\n(branch \"Make hello.sh greet the user by name, read from NAME, defaulting to world.\" \"Greet by name\" #t)\n```"
+  "Started a branch for it; I'll report when it finishes."
+  "The branch finished. Let me check the history.\n```call\n(codemode \"(count (search \\\"landed\\\"))\")\n(memory)\n```"
+  "Done: hello.sh now greets by name. It landed on main after check.sh passed."
+  "```call\n(memory \"shape\")\n```"
+  "We made hello.sh greet by name (branch #3, landed on main). Memory: it is a tiny shell project.")
+(coordinator
+  "```call\n(read \"hello.sh\")\n(subagent \"scout\" \"How does check.sh verify hello.sh?\")\n```"
+  "```call\n(edit \"hello.sh\" \"echo hello\" \"echo \\\"Hello, ${NAME:-world}!\\\"\")\n(bash \"sh check.sh && git add -A && git commit -qm 'Greet by name' && git log --oneline -1\")\n(workspace \"submit\" \"None\")\n```"
+  "hello.sh greets by name; check.sh passes; submitted for landing.")
+(scout
+  "```call\n(read \"check.sh\")\n```"
+  "check.sh runs hello.sh with NAME=Ada and expects \"Hello, Ada!\".")

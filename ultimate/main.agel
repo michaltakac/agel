@@ -1,0 +1,169 @@
+; Ultimate in Agel — the entry point.
+;
+;   serve [options]        talk to @ultimate on standard input
+;   run [options] --input TEXT...   send inputs, run until idle, exit
+;   replay [options]       open the journal, report its size and timing
+;   self-test              boot a scratch project on the scripted provider
+;
+; options: --project DIR  --home DIR  --user-dir DIR  --clone DIR  --trust
+;          --provider scripted|claude-code  --script FILE  --model NAME
+;          --stats         print measurements as JSON when done
+;
+; Exit status 75 asks the supervisor for a core swap (see supervisor.agel).
+
+(def *options* nil)
+(def *boot-us* 0)
+(def *replayed* 0)
+
+(def parse-options (fn (args opts)
+  (if (empty? args) opts
+      (let ((flag (car args)))
+        (if (member? flag '("--trust" "--stats" "--quiet"))
+            (parse-options (cdr args) (assoc opts flag #t))
+            (if (= flag "--input")
+                (parse-options (drop args 2) (assoc opts "--input" (append (get-or opts "--input" nil) (list (second args)))))
+                (if (starts-with? flag "--")
+                    (parse-options (drop args 2) (assoc opts flag (second args)))
+                    (parse-options (cdr args) (assoc opts 'command flag)))))))))
+
+(def option (fn (name) (get *options* name)))
+
+(def absolute (fn (path) (if (starts-with? path "/") path (path-join (env/cwd) path))))
+
+(def text-hash (fn (s) (hash-loop s 0 2166136261)))
+(def hash-loop (fn (s i h)
+  (if (= i (size s)) h
+      (let ((mixed (* (+ h (text-byte s i)) 16777619)))
+        (hash-loop s (+ i 1) (- mixed (* (/ mixed 4294967296) 4294967296)))))))
+
+(def default-home (fn ()
+  (let ((explicit (env/get "ULTIMATE_HOME")))
+    (if explicit explicit
+        (str (list (or2 (env/get "HOME") "/tmp") "/.ultimate-agel/projects/" (basename *project*) "-" (text-hash *project*)))))))
+
+(def boot (fn ()
+  (let ((start (clock/us)))
+    (def *project* (absolute (or2 (option "--project") ".")))
+    (def *clone* (absolute (or2 (option "--clone") (or2 (env/get "ULTIMATE_CLONE") "ultimate"))))
+    (def *home* (absolute (or2 (option "--home") (default-home))))
+    (def *user-dir* (or2 (option "--user-dir") (let ((home (env/get "HOME"))) (if home (cat home "/.ultimate") nil))))
+    (def *trusted* (or2 (option "--trust") #f))
+    (load-layers)
+    (def *provider* (or2 (option "--provider") (get-or *settings* "provider" "scripted")))
+    (def *model* (or2 (option "--model") (get-or *settings* "model" "")))
+    (if (option "--script") (load-script (option "--script")) (def *script* (dict)))
+    (def *replayed* (journal-open (path-join *home* "journal.agel")))
+    (def *boot-us* (- (clock/us) start))
+    (if (option "--quiet") nil (def *on-commit* show-record))
+    (ensure-forest)
+    (if (st 'swap) (swap-done) nil)
+    (settle-interrupted))))
+
+; The first boot after a swap: record it, and tell the conversation that
+; asked (before its next turn) that the build changed.
+(def swap-done (fn ()
+  (let ((by (st 'swap-by)))
+    (commit (list 'swap-done))
+    (if (some? by) (add-entry by 'system (list (or2 (option "--swap-note") "Build changed: the core restarted on its current source."))) nil))))
+
+; ---- the core swap request
+
+(deftool "restart" #f "- (restart): swap to the core's current source (after editing Ultimate itself); the supervisor self-tests it and rolls back if it fails."
+  (fn (ctx args)
+    (commit (list 'swap (get ctx 'conv)))
+    (ok "The core swaps after this step; this conversation continues on the new core.")))
+
+; ---- commands typed at the prompt
+
+(def show-conv (fn (c)
+  (unlines (map-list (fn (e) (say (list "#" c "/" (entry-id e) " " (render-entry e)))) (entries-of c)))))
+
+(def tree-line (fn (c)
+  (say (list "#" c " " (conv-field c 'kind) " " (conv-field c 'agent) " · " (conv-field c 'title)
+             (if (= (conv-field c 'status) 'concluded) " · concluded" "")
+             (if (has-work? c) " · working" "")))))
+
+(def command (fn (line)
+  (let ((words (text/split line " ")))
+    (let ((name (car words)) (rest (cdr words)))
+      (if (= name "/tree") (io/print (cat (unlines (map-list tree-line (sort-by (fn (x) x) (conv-ids)))) "\n"))
+      (if (= name "/show") (io/print (cat (show-conv (text->int (car rest))) "\n"))
+      (if (= name "/memory") (io/print (cat (memory-index *root*) "\n"))
+      (if (= name "/tally") (io/print (cat (show-conv *root*) "\n"))
+      (if (= name "/stats") (io/print (cat (json-emit (stats)) "\n"))
+      (if (= name "/to") (begin (input (text->int (car rest)) (text/join (cdr rest) " ")) (run-all))
+      (if (= name "/conclude") (io/print (cat (car (conclude 0 (map-list text->int rest))) "\n"))
+      (if (= name "/resume") (io/print (cat (car (resume 0 (map-list text->int rest))) "\n"))
+      (if (= name "/restart") (begin (commit (list 'swap *standing*)) 'swap)
+          (io/print "commands: /tree /show N /memory /tally /stats /to N text /conclude N /resume N /restart /quit\n"))))))))))))))
+
+(def serve-loop (fn ()
+  (if (st 'swap) 75
+      (begin
+        (io/print "> ")
+        (let ((line (io/read-line)))
+          (if (nil? line) 0
+              (if (= line "/quit") 0
+                  (begin
+                    (if (= line "") nil
+                        (if (starts-with? line "/") (command line)
+                            (begin (input *standing* line) (run-all))))
+                    (serve-loop)))))))))
+
+; ---- measurements
+
+(def stats (fn ()
+  (dict "host" (or2 (env/get "ULTIMATE_HOST_NAME") "agel")
+        "replayedRecords" *replayed* "bootMs" (/ *boot-us* 1000)
+        "commits" *commits* "commitUsTotal" *commit-us*
+        "commitUsMean" (if (= *commits* 0) 0 (/ *commit-us* *commits*))
+        "modelCalls" *model-calls* "modelUsTotal" *model-us* "promptBuildUsTotal" *prompt-us*
+        "promptBytes" *prompt-bytes* "replyBytes" *reply-bytes*
+        "toolUsTotal" *tool-us* "steps" *steps*
+        "conversations" (count (conv-ids)) "entries" (- (st 'next-entry) 1)
+        "journalBytes" (or2 (fs/size *journal*) 0))))
+
+(def finish (fn (status)
+  (if (option "--stats") (io/print (cat (json-emit (stats)) "\n")) nil)
+  status))
+
+; ---- self-test: what the supervisor runs before it accepts a new core
+
+(def self-test (fn ()
+  (let ((scratch (str (list (or2 (env/get "TMPDIR") "/tmp") "/ultimate-self-test-" (clock/epoch-ms)))))
+    (fs/write (path-join scratch "project/hello.txt") "hello from the self-test\n")
+    (fs/write (path-join scratch "script.agel")
+              "(ultimate \"Reading.\\n```call\\n(read \\\"hello.txt\\\")\\n```\" \"It says hello.\")")
+    (def *options* (dict "--project" (path-join scratch "project") "--home" (path-join scratch "home")
+                         "--user-dir" (path-join scratch "user") "--script" (path-join scratch "script.agel")
+                         "--provider" "scripted" "--quiet" #t))
+    (boot)
+    (input *standing* "What does hello.txt say?")
+    (run-all)
+    (let ((answer (final-answer *standing*)))
+      (fs/remove scratch)
+      (if (= answer "It says hello.")
+          (begin (io/print "self-test: ok\n") 0)
+          (begin (io/print (str (list "self-test: unexpected answer " (agel/print answer) "\n"))) 1))))))
+
+; Each input is sent once: a restarted core (after a swap) skips the inputs
+; its journal already has, by request id, and resumes the work in flight.
+(def run-inputs (fn (texts n)
+  (if (empty? texts) (if (st 'swap) 75 0)
+      (begin
+        (memo (say (list "input:" n ":" (car texts))) (fn () (input *standing* (car texts)) #t))
+        (if (= (run-all) 'swap) 75 (run-inputs (cdr texts) (+ n 1)))))))
+
+(def main (fn (args)
+  (def *options* (parse-options args (dict)))
+  (let ((mode (or2 (option 'command) "serve")))
+    (if (= mode "self-test") (self-test)
+        (begin
+          (boot)
+          (if (= mode "replay")
+              (begin (io/print (say (list "replayed " *replayed* " records in " (/ *boot-us* 1000) " ms\n"))) (finish 0))
+              (if (= mode "run")
+                  (begin
+                    (if (= (run-all) 'swap) (finish 75)
+                        (finish (run-inputs (get-or *options* "--input" nil) 0))))
+                  (begin (run-all) (finish (serve-loop))))))))))

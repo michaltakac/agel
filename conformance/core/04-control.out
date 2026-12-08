@@ -1,0 +1,12 @@
+--- 1
+= yes
+= no
+= zero-is-true
+= empty-is-nil
+steps 12
+--- 2
+! arity
+--- 3
+= #<closure>
+= (negative zero positive)
+steps 41

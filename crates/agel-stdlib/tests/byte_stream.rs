@@ -93,7 +93,7 @@ fn packed_large_observations_fit_a_bounded_encoding_budget() {
         std::iter::repeat_n("165", 4096)
             .collect::<Vec<_>>()
             .join(" "),
-        Value::String("a5".repeat(4096))
+        Value::text("a5".repeat(4096))
     );
     assert_eq!(
         world

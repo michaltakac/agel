@@ -1,0 +1,30 @@
+; Ultimate in Agel: journal costs. Loaded after the core's files:
+;   host $(sed 's|^|ultimate/|' ultimate/manifest) bench/ultimate-journal.agel -- HOME_DIR N
+; Appends N user entries (about 200 bytes each, one fsync per record) to a
+; fresh journal at HOME_DIR/journal.agel, then replays it. Prints JSON.
+
+(def filler "The quick brown fox jumps over the lazy dog; this entry stands in for a typical user message or tool result in the journal. ")
+
+(def append-n (fn (n i)
+  (if (= i n) nil
+      (begin (add-entry *standing* 'user (list (cat filler (int->text i))))
+             (append-n n (+ i 1))))))
+
+(def main (fn (args)
+  (let ((home (car args)) (n (text->int (second args))))
+    (def *project* home)
+    (fs/remove (path-join home "journal.agel"))
+    (journal-open (path-join home "journal.agel"))
+    (ensure-forest)
+    (let ((t0 (clock/us)))
+      (append-n n 0)
+      (let ((write-us (- (clock/us) t0)) (t1 (clock/us)))
+        (let ((records (journal-open (path-join home "journal.agel"))))
+          (let ((replay-us (- (clock/us) t1)))
+            (io/print (cat (json-emit (dict "entries" n "records" records
+                                            "journalBytes" (fs/size *journal*)
+                                            "commitUsMean" (/ write-us n)
+                                            "replayMs" (/ replay-us 1000)
+                                            "replayUsPerRecord" (/ replay-us records)))
+                           "\n"))
+            0)))))))

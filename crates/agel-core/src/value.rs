@@ -1,5 +1,6 @@
 use crate::agent::Protocol;
 use crate::canon::{Canon, CanonError, Decoder, Encoder};
+pub use crate::list::List;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::{format, string::String, vec, vec::Vec};
@@ -160,10 +161,10 @@ pub enum Value {
     Nil,
     Bool(bool),
     Int(i64),
-    String(String),
+    String(Arc<str>),
     Symbol(String),
-    List(Vec<Value>),
-    Map(Vec<(Value, Value)>),
+    List(List),
+    Map(Arc<Vec<(Value, Value)>>),
     Agent(u64),
     Protocol(Protocol),
     Module(String),
@@ -175,6 +176,29 @@ pub enum Value {
 }
 
 impl Value {
+    /// A map value holding `entries` in order.
+    pub fn map(entries: Vec<(Value, Value)>) -> Self {
+        Self::Map(Arc::new(entries))
+    }
+
+    /// A list value (the empty list stays a list; `nil` is not built here).
+    pub fn list(items: Vec<Value>) -> Self {
+        Self::List(List::from(items))
+    }
+
+    pub fn text(value: impl Into<Arc<str>>) -> Self {
+        Self::String(value.into())
+    }
+
+    /// The characters of a string or a symbol.
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::String(text) => Some(text),
+            Self::Symbol(name) => Some(name),
+            _ => None,
+        }
+    }
+
     pub fn is_truthy(&self) -> bool {
         !matches!(self, Self::Nil | Self::Bool(false))
     }
@@ -360,7 +384,7 @@ impl Canon for Value {
             Self::Map(entries) => {
                 out.tag("map");
                 out.seq(entries.len());
-                for (key, value) in entries {
+                for (key, value) in entries.iter() {
                     key.canon(out);
                     value.canon(out);
                 }
@@ -392,9 +416,9 @@ impl Canon for Value {
                 "nil" => Self::Nil,
                 "bool" => Self::Bool(input.bool()?),
                 "int" => Self::Int(input.i64()?),
-                "string" => Self::String(input.text()?),
+                "string" => Self::String(input.text()?.into()),
                 "symbol" => Self::Symbol(input.text()?),
-                "list" => Self::List(input.items()?),
+                "list" => Self::List(List::from(input.items::<Value>()?)),
                 "map" => {
                     let count = input.seq()?;
                     let mut entries = Vec::with_capacity(count.min(4096));
@@ -403,7 +427,7 @@ impl Canon for Value {
                         let value = Self::decode(input)?;
                         entries.push((key, value));
                     }
-                    Self::Map(entries)
+                    Self::Map(Arc::new(entries))
                 }
                 "agent" => Self::Agent(input.u64()?),
                 "module" => Self::Module(input.text()?),

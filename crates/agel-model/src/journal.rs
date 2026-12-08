@@ -63,7 +63,7 @@ pub(crate) fn record(function: &str, arguments: Vec<Value>) -> Result<Vec<u8>, S
         .map_err(|error| error.to_string())?;
     let call = format!(
         "(import agel/judge-accounting) (apply {function} '{})",
-        Value::List(arguments)
+        Value::list(arguments)
     );
     let value = world
         .evaluate(&call)
@@ -93,7 +93,7 @@ fn framing(function: &str, arguments: Vec<Value>) -> Result<Value, String> {
         .map_err(|error| error.to_string())?;
     let call = format!(
         "(import agel/journal-frame) (apply {function} '{})",
-        Value::List(arguments)
+        Value::list(arguments)
     );
     world
         .evaluate_with(&call, &options)
@@ -107,14 +107,14 @@ pub fn frames(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     let values = framing("journal-pack", vec![Value::String(text.into())])?;
     let frames = match values {
-        Value::List(frames) => frames,
+        Value::List(frames) => frames.into_vec(),
         Value::Nil => Vec::new(),
         _ => return Err("framing policy returned no frames".into()),
     };
     frames
         .into_iter()
         .map(|value| match value {
-            Value::String(text) if text.len() == 512 => Ok(text.into_bytes()),
+            Value::String(text) if text.len() == 512 => Ok(text.as_bytes().to_vec()),
             _ => Err("framing policy returned an invalid sector".into()),
         })
         .collect()

@@ -138,10 +138,10 @@ struct Program {
     text: usize,
     tail_ir: bool,
 }
-fn sequence(value: &Value) -> Result<&[Value], Fault> {
+fn sequence(value: &Value) -> Result<Vec<Value>, Fault> {
     match value {
-        Value::Nil => Ok(&[]),
-        Value::List(xs) => Ok(xs),
+        Value::Nil => Ok(Vec::new()),
+        Value::List(xs) => Ok(xs.to_vec()),
         _ => Err(Fault::Invalid("expected IR list")),
     }
 }
@@ -172,7 +172,8 @@ impl Program {
         self.count(depth)?;
         match value {
             Value::Nil | Value::Bool(_) | Value::Int(_) => (),
-            Value::String(s) | Value::Symbol(s) => {
+            Value::String(_) | Value::Symbol(_) => {
+                let s = value.as_text().unwrap_or_default();
                 self.text = self.text.checked_add(s.len()).ok_or(Fault::Heap)?;
                 if self.text > 1_000_000 {
                     return Err(Fault::Invalid("IR text limit"));
@@ -184,7 +185,7 @@ impl Program {
                 }
             }
             Value::Map(xs) => {
-                for (k, v) in xs {
+                for (k, v) in xs.iter() {
                     self.data(k, depth + 1)?;
                     self.data(v, depth + 1)?;
                 }
@@ -684,15 +685,16 @@ impl Run<'_> {
             Value::Nil => return Ok(1),
             Value::Bool(b) => Datum::Bool(*b),
             Value::Int(n) => Datum::Int(*n),
-            Value::String(s) | Value::Symbol(s) => {
+            Value::String(_) | Value::Symbol(_) => {
+                let s = value.as_text().unwrap_or_default();
                 if s.len() > self.limits.text_bytes.saturating_sub(self.text) {
                     return Err(Fault::Heap);
                 }
                 self.spend(s.len())?;
                 if matches!(value, Value::String(_)) {
-                    Datum::String(s.clone())
+                    Datum::String(s.to_owned())
                 } else {
-                    Datum::Symbol(s.clone())
+                    Datum::Symbol(s.to_owned())
                 }
             }
             Value::List(xs) => {
@@ -740,21 +742,21 @@ impl Run<'_> {
             Datum::Int(n) => Value::Int(n),
             Datum::String(s) => {
                 self.spend(s.len())?;
-                Value::String(s)
+                Value::text(s)
             }
             Datum::Symbol(s) => {
                 self.spend(s.len())?;
                 Value::Symbol(s)
             }
-            Datum::List(xs) => Value::List(
+            Datum::List(xs) => Value::list(
                 xs.into_iter()
                     .map(|v| self.export(v, depth + 1))
-                    .collect::<Result<_, _>>()?,
+                    .collect::<Result<Vec<_>, _>>()?,
             ),
-            Datum::Map(xs) => Value::Map(
+            Datum::Map(xs) => Value::map(
                 xs.into_iter()
                     .map(|(k, v)| Ok((self.export(k, depth + 1)?, self.export(v, depth + 1)?)))
-                    .collect::<Result<_, Fault>>()?,
+                    .collect::<Result<Vec<_>, Fault>>()?,
             ),
             _ => return Err(Fault::NonData),
         })

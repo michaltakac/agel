@@ -275,7 +275,7 @@ fn quest_wait_can_stop_before_a_transient_observation_disappears() {
         .unwrap();
     assert_eq!(
         result.values.last(),
-        Some(&Value::List(vec![
+        Some(&Value::list(vec![
             Value::Bool(true),
             Value::Int(1),
             Value::Int(2),

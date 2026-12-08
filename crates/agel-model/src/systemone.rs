@@ -570,13 +570,13 @@ impl JevProvider {
         let mut attempt = 0;
         loop {
             let common = vec![
-                Value::String(id.clone()),
-                Value::String(self.url.clone()),
-                Value::String(self.model.clone()),
+                Value::text(id.clone()),
+                Value::text(self.url.clone()),
+                Value::text(self.model.clone()),
                 Value::Int(attempt as i64),
             ];
             let mut start = common.clone();
-            start.push(Value::String(request.clone()));
+            start.push(Value::text(request.clone()));
             start.push(journal_time());
             let bytes =
                 crate::journal::record("judge-attempt-start", start).map_err(ProviderError::Io)?;
@@ -604,7 +604,7 @@ impl JevProvider {
                     status,
                     token("input_tokens"),
                     token("output_tokens"),
-                    Value::String(response),
+                    Value::text(response),
                     journal_time(),
                 ]);
                 let bytes = crate::journal::record("judge-attempt-result", finish)

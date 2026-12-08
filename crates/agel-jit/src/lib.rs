@@ -60,9 +60,9 @@ struct Program {
     root: usize,
 }
 
-fn list(value: &AgelValue, length: usize) -> Result<&[AgelValue], Error> {
+fn list(value: &AgelValue, length: usize) -> Result<Vec<AgelValue>, Error> {
     match value {
-        AgelValue::List(values) if values.len() == length => Ok(values),
+        AgelValue::List(values) if values.len() == length => Ok(values.to_vec()),
         _ => Err(Error::Invalid("wrong IR list shape")),
     }
 }

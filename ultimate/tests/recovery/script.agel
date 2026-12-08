@@ -1,0 +1,5 @@
+; Replies for the recovery test.
+(ultimate
+  "```call\n(bash \"kill -9 $PPID\")\n(read \"notes.txt\")\n```"
+  "Recovered: the bash call was interrupted, the read reran.\n"
+  "Still here after the torn record.")

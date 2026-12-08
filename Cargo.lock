@@ -33,6 +33,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "agel-host"
+version = "0.2.97"
+dependencies = [
+ "agel-core",
+]
+
+[[package]]
 name = "agel-image"
 version = "0.2.97"
 dependencies = [

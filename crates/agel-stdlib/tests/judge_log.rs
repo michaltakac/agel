@@ -25,7 +25,7 @@ fn invoke(_: &[Value]) -> Result<Value, HostError> {
         .lock()
         .unwrap()
         .push(Value::Symbol("provider-called".into()));
-    Ok(Value::Map(vec![
+    Ok(Value::map(vec![
         (Value::Symbol("allowed".into()), Value::Bool(true)),
         (
             Value::Symbol("reason".into()),

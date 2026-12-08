@@ -24,8 +24,8 @@ fn write(arguments: &[Value]) -> Result<Value, HostError> {
         return Err(error("wire-write takes one byte list"));
     };
     let values = match value {
-        Value::List(values) if values.len() <= 65536 => values.as_slice(),
-        Value::Nil => &[],
+        Value::List(values) if values.len() <= 65536 => values.to_vec(),
+        Value::Nil => Vec::new(),
         _ => return Err(error("byte list exceeds transport bound")),
     };
     let bytes = values

@@ -13,9 +13,11 @@ extern crate alloc;
 mod agent;
 mod canon;
 mod eval;
+mod list;
 mod macro_expander;
 mod model;
 mod reader;
+mod surface;
 mod value;
 mod world;
 
@@ -28,7 +30,8 @@ pub use model::{
     ModelCompletionError, ModelDispatchError, ModelOutcome, ModelRequest,
 };
 pub use reader::{read_all, read_all_with_limits, ReadError, ReadLimits};
-pub use value::{Capability, Expr, Value};
+pub use surface::{print_lisp, print_surface, read_surface};
+pub use value::{Capability, Expr, List, Value};
 pub use world::{
     AuthorityError, Budget, Commit, EvaluationOptions, HostError, HostWord, Pulse, ReplayError,
     ReplayInput, ReplayReport, Snapshot, TransactionError, World,

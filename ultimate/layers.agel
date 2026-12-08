@@ -1,0 +1,161 @@
+; Ultimate in Agel — layers, settings, agents and skills.
+;
+; Lookup order is the clone, then the user's directory, then the project's
+; `.ultimate/` (only once the project is trusted, since its pieces run code);
+; later names win. Agents are markdown files with a frontmatter; a later file
+; with `addTools` and no `tools` overlays the earlier definition instead of
+; replacing it. Skills are folders with a SKILL.md.
+
+(def *clone* "ultimate")
+(def *user-dir* nil)
+(def *project* ".")
+(def *trusted* #f)
+(def *settings* nil)
+(def *agents* nil)
+(def *skills* nil)
+
+(def layers (fn ()
+  (filter (fn (layer) (some? (second layer)))
+          (list (list 'builtin *clone*)
+                (list 'user *user-dir*)
+                (list 'project (if *trusted* (path-join *project* ".ultimate") nil))))))
+
+; ---- frontmatter
+
+(def frontmatter-split (fn (text)
+  (if (starts-with? text "---\n")
+      (let ((parts (split-once (text-after text "---\n") "\n---")))
+        (if (nil? (second parts)) (list nil text)
+            (list (car parts) (text/trim (second (split-once (second parts) "\n"))))))
+      (list nil text))))
+
+(def yaml-scalar (fn (raw)
+  (let ((v (text/trim raw)))
+    (if (= v "true") #t
+    (if (= v "false") #f
+    (if (starts-with? v "[")
+        (filter (fn (x) (not (= x "")))
+                (map-list (fn (x) (yaml-unquote (text/trim x)))
+                          (text/split (text-slice v 1 (max2 1 (- (size v) 1))) ",")))
+        (yaml-unquote v)))))))
+
+(def yaml-unquote (fn (v)
+  (if (if (starts-with? v "\"") (ends-with? v "\"") #f) (text-slice v 1 (max2 1 (- (size v) 1)))
+      (if (if (starts-with? v "'") (ends-with? v "'") #f) (text-slice v 1 (max2 1 (- (size v) 1))) v))))
+
+; key: value lines; `key:` followed by `- item` lines makes a list.
+(def yaml-fields (fn (text) (yaml-loop (lines text) (dict) nil)))
+(def yaml-loop (fn (ls fields current)
+  (if (empty? ls) fields
+      (let ((line (car ls)))
+        (if (starts-with? (text/trim line) "- ")
+            (if (nil? current) (yaml-loop (cdr ls) fields current)
+                (yaml-loop (cdr ls)
+                           (assoc fields current (append (get-or fields current nil)
+                                                         (list (yaml-unquote (text/trim (text-after (text/trim line) "- "))))))
+                           current))
+            (let ((kv (split-once line ":")))
+              (if (nil? (second kv)) (yaml-loop (cdr ls) fields nil)
+                  (let ((key (text/trim (car kv))) (raw (text/trim (second kv))))
+                    (if (= raw "") (yaml-loop (cdr ls) (assoc fields key nil) key)
+                        (yaml-loop (cdr ls) (assoc fields key (yaml-scalar raw)) nil))))))))))
+
+; ---- agents
+
+(def agent-fields '("name" "description" "model" "thinking" "family" "tools" "addTools" "denyTools"
+                    "skills" "isolate" "resident" "chapters" "fast" "summaries" "title" "icon" "tint"))
+
+; A definition: a map with text keys from the frontmatter plus "instructions",
+; "path" and "source"; or (error message) when the file is invalid.
+(def parse-agent (fn (path text source)
+  (let ((parts (frontmatter-split text)))
+    (if (nil? (car parts)) (list 'error (cat path ": no frontmatter"))
+        (let ((fields (yaml-fields (car parts))))
+          (let ((unknown (filter (fn (k) (not (member? k agent-fields))) (map-keys fields))))
+            (if (not (empty? unknown)) (list 'error (say (list path ": unknown field " (car unknown))))
+                (if (= (get-or fields "name" "") "") (list 'error (cat path ": no name"))
+                    (if (= (second parts) "") (list 'error (cat path ": no instructions"))
+                        (assoc (assoc (assoc fields "instructions" (second parts)) "path" path)
+                               "source" source))))))))))
+
+(def overlay-agent (fn (base extra)
+  (let ((merged (fold (fn (acc k) (if (member? k '("addTools" "denyTools" "instructions" "path" "source"))
+                                      acc (assoc acc k (get extra k))))
+                      base (map-keys extra))))
+    (assoc (assoc (assoc merged "tools" (dedupe (append (get-or base "tools" nil) (get-or extra "addTools" nil))))
+                  "denyTools" (dedupe (append (get-or base "denyTools" nil) (get-or extra "denyTools" nil))))
+           "instructions" (str (list (get base "instructions") "\n\n## "
+                                     (if (= (get extra "source") 'project) "Project" "User")
+                                     " additions\n\n" (get extra "instructions")))))))
+
+(def markdown-files (fn (dir)
+  (filter (fn (name) (ends-with? name ".md")) (fs/list dir))))
+
+(def discover-agents (fn ()
+  (def *agent-errors* nil)
+  (fold (fn (winners layer)
+          (let ((dir (path-join (second layer) "agents")))
+            (fold (fn (acc name)
+                    (let ((parsed (parse-agent (path-join dir name) (fs/read (path-join dir name)) (car layer))))
+                      (if (= (type-of parsed) 'list)
+                          (begin (def *agent-errors* (cons (second parsed) *agent-errors*)) acc)
+                          (let ((agent-name (get parsed "name")))
+                            (if (if (has-key? acc agent-name) (if (has-key? parsed "addTools") (not (has-key? parsed "tools")) #f) #f)
+                                (assoc acc agent-name (overlay-agent (get acc agent-name) parsed))
+                                (assoc acc agent-name parsed))))))
+                  winners (markdown-files dir))))
+        (dict) (layers))))
+
+(def agent-def (fn (name)
+  (let ((found (get *agents* name)))
+    (if (nil? found) (signal 'ultimate/agent (cat "no agent definition named " name)) found))))
+
+; ---- skills
+
+(def discover-skills (fn ()
+  (fold (fn (winners layer)
+          (let ((dir (path-join (second layer) "skills")))
+            (fold (fn (acc entry)
+                    (if (ends-with? entry "/")
+                        (let ((path (str (list dir "/" entry "SKILL.md"))))
+                          (let ((text (fs/read path)))
+                            (if (nil? text) acc
+                                (let ((fields (yaml-fields (or2 (car (frontmatter-split text)) ""))))
+                                  (let ((name (get-or fields "name" (text-slice entry 0 (- (size entry) 1)))))
+                                    (assoc acc name (dict "name" name "description" (get-or fields "description" "")
+                                                          "path" path "body" (second (frontmatter-split text)))))))))
+                        acc))
+                  winners (fs/list dir))))
+        (dict) (layers))))
+
+; ---- settings: defaults, then each layer's settings.json, later wins
+
+(def default-settings (fn ()
+  (dict "maxTurns" 40 "bashTimeoutSeconds" 600 "provider" "scripted" "model" ""
+        "lander" (dict "checks" nil "target" "main"))))
+
+(def load-settings (fn ()
+  (fold (fn (acc layer)
+          (let ((text (fs/read (path-join (second layer) "settings.json"))))
+            (if (nil? text) acc (merge-settings acc (json-parse text)))))
+        (default-settings) (layers))))
+
+(def merge-settings (fn (base extra)
+  (fold (fn (acc k)
+          (let ((old (get acc k)) (new (get extra k)))
+            (assoc acc k (if (if (= (type-of old) 'map) (= (type-of new) 'map) #f) (merge-settings old new) new))))
+        base (map-keys extra))))
+
+(def setting (fn (key) (get *settings* key)))
+
+(def load-layers (fn ()
+  (def *settings* (load-settings))
+  (def *agents* (discover-agents))
+  (def *skills* (discover-skills))))
+
+; AGENTS.md files: the user's, then the project's.
+(def project-instructions (fn ()
+  (filter (fn (p) (some? (second p)))
+          (list (list (path-join (or2 *user-dir* "/nonexistent") "AGENTS.md")
+                      (if *user-dir* (fs/read (path-join *user-dir* "AGENTS.md")) nil))
+                (list (path-join *project* "AGENTS.md") (fs/read (path-join *project* "AGENTS.md")))))))

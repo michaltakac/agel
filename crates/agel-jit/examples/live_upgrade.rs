@@ -73,7 +73,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Value::Map(entries) = &mut sources else {
         unreachable!()
     };
-    entries
+    std::sync::Arc::make_mut(entries)
         .iter_mut()
         .find(|(k, _)| k == &Value::Symbol("counter".into()))
         .unwrap()

@@ -1,0 +1,74 @@
+; Ultimate in Agel — the supervisor: core swap with rollback.
+;
+; Loaded after the core's files (so it can use them), it runs the core as a
+; child process with the same arguments. The core exits 75 to ask for a
+; swap after an agent changed Ultimate's own source and called (restart):
+;   1. the candidate core runs `self-test` in a scratch project;
+;   2. passing, it becomes the known-good core (a copy in <home>/core-good)
+;      and the journal is backed up (the newest two backups are kept);
+;      failing, the known-good copy is restored over the source;
+;   3. the core restarts; replaying the journal puts every conversation
+;      back where it was, and the one that asked hears "Build changed".
+; A core that crashes is restarted up to three times, with backoff.
+;
+;   AGEL_HOST="seeds/nim/agel host" ultimate/ultimate-supervised serve ...
+
+(def host-argv (fn () (text/split (or2 (env/get "AGEL_HOST") "target/release/agel-host") " ")))
+
+(def core-files (fn ()
+  (map-list (fn (f) (path-join *clone* f))
+            (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join *clone* "manifest")))))))
+
+(def core-argv (fn (args) (append (host-argv) (append (core-files) (cons "--" args)))))
+
+(def good-dir (fn () (path-join *home* "core-good")))
+
+(def snapshot-core (fn ()
+  (fs/remove (good-dir))
+  (each (fn (f) (fs/copy (path-join *clone* f) (path-join (good-dir) f)))
+        (cons "manifest" (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join *clone* "manifest"))))))))
+
+(def restore-core (fn ()
+  (each (fn (f) (fs/copy (path-join (good-dir) (trim-slash f)) (path-join *clone* (trim-slash f))))
+        (fs/list (good-dir)))))
+
+(def self-test-ok? (fn ()
+  (let ((run (proc/run (core-argv (list "self-test")) nil nil 120000)))
+    (if (= (get run 'code) 0) #t
+        (begin (io/eprint (str (list "supervisor: self-test failed:\n" (clip (cat (get run 'out) (get run 'err)) 2000) "\n"))) #f)))))
+
+(def backup-journal (fn ()
+  (let ((dir (path-join *home* "backups")) (journal (path-join *home* "journal.agel")))
+    (if (fs/exists? journal) (fs/copy journal (str (list dir "/pre-swap-" (clock/epoch-ms) ".agel"))) nil)
+    (let ((backups (sort-by (fn (x) x) (filter (fn (f) (starts-with? f "pre-swap-")) (fs/list dir)))))
+      (each (fn (f) (fs/remove (path-join dir f))) (take backups (max2 0 (- (count backups) 2))))))))
+
+(def trim-slash (fn (f) (if (ends-with? f "/") (text-slice f 0 (- (count f) 1)) f)))
+
+(def pow2 (fn (n) (if (= n 0) 1 (* 2 (pow2 (- n 1))))))
+
+; note: what the restarted core tells the conversation that asked for the swap.
+(def supervise (fn (args generation failures note)
+  (let ((code (proc/exec (core-argv (if note (append args (list "--swap-note" note)) args)) nil)))
+    (if (= code 0) 0
+        (if (= code 75)
+            (if (self-test-ok?)
+                (begin (snapshot-core) (backup-journal)
+                       (io/eprint (str (list "supervisor: swapped to core generation " (+ generation 1) "\n")))
+                       (supervise args (+ generation 1) 0 "Build changed: the core restarted on its current source."))
+                (begin (restore-core)
+                       (io/eprint "supervisor: the new core failed its self-test; rolled back to the last good core\n")
+                       (supervise args generation failures "Build rolled back: the new core failed its self-test, so the last good core was restored over the source and restarted.")))
+            (if (< failures 3)
+                (begin (io/eprint (str (list "supervisor: core exited " (text-of code) "; restarting\n")))
+                       (clock/sleep-ms (* 500 (pow2 failures)))
+                       (supervise args generation (+ failures 1) nil))
+                (begin (io/eprint "supervisor: the core keeps failing; stopping\n") 1)))))))
+
+(def main (fn (args)
+  (def *options* (parse-options args (dict)))
+  (def *project* (absolute (or2 (option "--project") ".")))
+  (def *clone* (absolute (or2 (option "--clone") (or2 (env/get "ULTIMATE_CLONE") "ultimate"))))
+  (def *home* (absolute (or2 (option "--home") (default-home))))
+  (if (fs/dir? (good-dir)) nil (snapshot-core))
+  (supervise args 1 0 nil)))

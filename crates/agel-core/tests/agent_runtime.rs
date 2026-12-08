@@ -45,7 +45,7 @@ fn active_agent_processes_typed_messages_and_persists_private_heap() {
     );
     assert_eq!(
         values[values.len() - 2],
-        Value::List(vec![Value::Symbol("count".into()), Value::Int(12)])
+        Value::list(vec![Value::Symbol("count".into()), Value::Int(12)])
     );
     assert_eq!(values.last(), Some(&Value::Int(12)));
     assert_eq!(last(&mut world, "(pending-turns)"), Value::Int(0));
@@ -99,7 +99,7 @@ fn failed_turn_rolls_back_messages_and_restarts_from_initial_heap() {
     );
     assert_eq!(
         value,
-        Value::List(vec![
+        Value::list(vec![
             Value::Nil,
             Value::Int(99),
             Value::Symbol("running".into()),
@@ -138,11 +138,11 @@ fn exhausted_restart_budget_stops_and_escalates_to_supervisor() {
     );
     assert_eq!(
         value,
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("stopped".into()),
             Value::Int(1),
             Value::Int(1),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("reported".into()),
                 Value::Agent(3),
                 Value::Symbol("arithmetic/division-by-zero".into()),

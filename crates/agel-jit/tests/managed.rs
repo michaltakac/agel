@@ -70,7 +70,7 @@ fn budgets_cover_input_collections_output_expansion_and_small_host_stacks() {
     assert_eq!(
         identity
             .invoke(
-                &[Value::List(vec![Value::Int(1); 10])],
+                &[Value::list(vec![Value::Int(1); 10])],
                 Limits {
                     edges: 2,
                     ..Limits::default()
@@ -180,26 +180,26 @@ fn collection_graph_depth_and_forged_ir_size_are_bounded() {
     );
     let mut data = Value::Nil;
     for _ in 0..140 {
-        data = Value::List(vec![data]);
+        data = Value::list(vec![data]);
     }
-    let ir = Value::List(vec![
+    let ir = Value::list(vec![
         Value::Symbol("agel/native-v1".into()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("fn".into()),
             Value::Int(0),
-            Value::List(vec![Value::Symbol("const".into()), data]),
+            Value::list(vec![Value::Symbol("const".into()), data]),
         ]),
     ]);
     assert!(matches!(Native::compile(&ir), Err(Fault::Invalid(_))));
-    let node = Value::List(vec![Value::Symbol("const".into()), Value::Int(1)]);
+    let node = Value::list(vec![Value::Symbol("const".into()), Value::Int(1)]);
     let mut body = vec![Value::Symbol("begin".into())];
     body.extend(std::iter::repeat_n(node, 17_000));
-    let ir = Value::List(vec![
+    let ir = Value::list(vec![
         Value::Symbol("agel/native-v1".into()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("fn".into()),
             Value::Int(0),
-            Value::List(body),
+            Value::list(body),
         ]),
     ]);
     assert!(matches!(Native::compile(&ir), Err(Fault::Invalid(_))));
@@ -302,7 +302,7 @@ fn limits_errors_and_repeated_invocations_are_isolated() {
             code.invoke(&[Value::Int(1)], Limits::default())
                 .unwrap()
                 .value,
-            Value::List(vec![Value::Int(2), Value::Int(1)])
+            Value::list(vec![Value::Int(2), Value::Int(1)])
         );
     }
     assert_eq!(

@@ -1,0 +1,26 @@
+--- 1
+= 6
+= 42
+= nil
+steps 16
+--- 2
+! arity
+--- 3
+! type/not-callable
+--- 4
+= #<closure>
+= done
+steps 22011
+--- 5
+= #<closure>
+= #<closure>
+= (#t #t)
+steps 1201
+--- 6
+= #<closure>
+= 100
+steps 1411
+--- 7
+! resource/call-depth
+--- 8
+! resource/fuel-exhausted

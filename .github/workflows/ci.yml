@@ -118,6 +118,17 @@ jobs:
       - run: cargo clippy --manifest-path boot/kernel/Cargo.toml --target riscv64imac-unknown-none-elf --features isolation-selftest -- -D warnings
       - run: cargo clippy --manifest-path boot/kernel/Cargo.toml --target riscv64imac-unknown-none-elf --features isolated-repl -- -D warnings
 
+  ultimate:
+    # Ultimate in Agel on the Rust host: unit checks, the end-to-end scenario,
+    # crash and torn-journal recovery, and core swap with rollback. The Nim
+    # host runs the same suite locally (docs/ultimate-in-agel.md).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p agel-host
+      - run: sh ultimate/tests/all.sh
+
   sel4:
     # The assurance backend: the same contract on an unmodified seL4 kernel.
     # It is a separate job because it downloads a 66 MiB SDK and boots a 2 GiB

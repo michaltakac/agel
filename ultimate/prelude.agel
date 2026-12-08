@@ -1,0 +1,133 @@
+; Ultimate in Agel — prelude.
+;
+; List, map and text helpers in plain core Agel: no macros, no modules, so
+; both hosts (crates/agel-host and seeds/nim) run every file unchanged.
+; Every loop is a tail call: a long list never grows the call stack.
+
+(def not (fn (x) (if x #f #t)))
+(def nil? (fn (x) (= x nil)))
+(def empty? (fn (xs) (= (count xs) 0)))
+(def some? (fn (x) (if (= x nil) #f #t)))
+(def or2 (fn (a b) (if a a b)))
+(def and2 (fn (a b) (if a b #f)))
+(def max2 (fn (a b) (if (< a b) b a)))
+(def min2 (fn (a b) (if (< a b) a b)))
+(def inc (fn (n) (+ n 1)))
+(def dec (fn (n) (- n 1)))
+
+; ---- lists
+
+(def rev-onto (fn (xs acc) (if (empty? xs) acc (rev-onto (cdr xs) (cons (car xs) acc)))))
+(def reverse (fn (xs) (rev-onto xs nil)))
+(def append (fn (a b) (rev-onto (reverse a) b)))
+(def second (fn (xs) (car (cdr xs))))
+(def third (fn (xs) (car (cdr (cdr xs)))))
+(def fourth (fn (xs) (car (cdr (cdr (cdr xs))))))
+(def fifth (fn (xs) (car (cdr (cdr (cdr (cdr xs)))))))
+
+(def map-loop (fn (f xs acc) (if (empty? xs) (reverse acc) (map-loop f (cdr xs) (cons (f (car xs)) acc)))))
+(def map-list (fn (f xs) (map-loop f xs nil)))
+
+(def filter-loop (fn (f xs acc)
+  (if (empty? xs) (reverse acc)
+      (filter-loop f (cdr xs) (if (f (car xs)) (cons (car xs) acc) acc)))))
+(def filter (fn (f xs) (filter-loop f xs nil)))
+
+(def fold (fn (f acc xs) (if (empty? xs) acc (fold f (f acc (car xs)) (cdr xs)))))
+(def each (fn (f xs) (if (empty? xs) nil (begin (f (car xs)) (each f (cdr xs))))))
+
+(def find-first (fn (f xs) (if (empty? xs) nil (if (f (car xs)) (car xs) (find-first f (cdr xs))))))
+(def any? (fn (f xs) (if (empty? xs) #f (if (f (car xs)) #t (any? f (cdr xs))))))
+(def all? (fn (f xs) (if (empty? xs) #t (if (f (car xs)) (all? f (cdr xs)) #f))))
+(def member? (fn (x xs) (any? (fn (y) (= x y)) xs)))
+
+(def nth (fn (xs n) (if (empty? xs) nil (if (= n 0) (car xs) (nth (cdr xs) (- n 1))))))
+(def last (fn (xs) (if (empty? xs) nil (if (empty? (cdr xs)) (car xs) (last (cdr xs))))))
+(def drop (fn (xs n) (if (= n 0) xs (if (empty? xs) nil (drop (cdr xs) (- n 1))))))
+(def take-loop (fn (xs n acc) (if (= n 0) (reverse acc) (if (empty? xs) (reverse acc) (take-loop (cdr xs) (- n 1) (cons (car xs) acc))))))
+(def take (fn (xs n) (take-loop xs n nil)))
+(def take-last (fn (xs n) (let ((size (count xs))) (if (< n size) (drop xs (- size n)) xs))))
+(def range-loop (fn (from to acc) (if (< from to) (range-loop from (- to 1) (cons (- to 1) acc)) acc)))
+(def range (fn (from to) (range-loop from to nil)))
+(def index-of-loop (fn (x xs at) (if (empty? xs) nil (if (= x (car xs)) at (index-of-loop x (cdr xs) (+ at 1))))))
+(def index-of (fn (x xs) (index-of-loop x xs 0)))
+(def remove-value (fn (x xs) (filter (fn (y) (not (= x y))) xs)))
+(def dedupe-loop (fn (xs seen acc)
+  (if (empty? xs) (reverse acc)
+      (if (member? (car xs) seen) (dedupe-loop (cdr xs) seen acc)
+          (dedupe-loop (cdr xs) (cons (car xs) seen) (cons (car xs) acc))))))
+(def dedupe (fn (xs) (dedupe-loop xs nil nil)))
+(def flatten1 (fn (xss) (reverse (fold (fn (acc xs) (rev-onto xs acc)) nil xss))))
+(def sum (fn (xs) (fold + 0 xs)))
+
+; Stable merge sort by a key (integer or text compared with `before?`).
+(def before? (fn (a b) (if (= (type-of a) 'int) (< a b) (text-before? a b))))
+(def merge-by (fn (key a b acc)
+  (if (empty? a) (rev-onto acc b)
+      (if (empty? b) (rev-onto acc a)
+          (if (before? (key (car b)) (key (car a)))
+              (merge-by key a (cdr b) (cons (car b) acc))
+              (merge-by key (cdr a) b (cons (car a) acc)))))))
+(def sort-n (fn (key xs n)
+  (if (< n 2) (take xs n)
+      (let ((half (/ n 2)))
+        (merge-by key (sort-n key xs half) (sort-n key (drop xs half) (- n half)) nil)))))
+(def sort-by (fn (key xs) (sort-n key xs (count xs))))
+
+; ---- maps
+
+(def get-or (fn (m k d) (if (has-key? m k) (get m k) d)))
+(def update (fn (m k f) (assoc m k (f (get m k)))))
+(def map-keys (fn (m) (let ((ks (keys m))) (if (empty? ks) nil ks))))
+(def map-vals (fn (m) (map-list (fn (k) (get m k)) (map-keys m))))
+(def merge-maps (fn (a b) (fold (fn (acc k) (assoc acc k (get b k))) a (map-keys b))))
+(def pairs->map (fn (pairs) (fold (fn (m p) (assoc m (car p) (second p))) (dict) pairs)))
+
+; ---- text
+
+(def cat (fn (a b) (text-concat a b)))
+(def str (fn (parts) (text/join (map-list text-of parts) "")))
+(def text-of (fn (x)
+  (if (= (type-of x) 'string) x
+      (if (= (type-of x) 'int) (int->text x)
+          (if (= (type-of x) 'symbol) (symbol->text x)
+              (if (nil? x) "" (agel/print x)))))))
+(def say str)
+(def size (fn (s) (text-bytes s)))
+(def starts-with? (fn (s prefix)
+  (if (< (size s) (size prefix)) #f (= (text-slice s 0 (size prefix)) prefix))))
+(def ends-with? (fn (s suffix)
+  (if (< (size s) (size suffix)) #f (= (text-slice s (- (size s) (size suffix)) (size s)) suffix))))
+(def contains? (fn (s needle) (some? (text/find s needle 0))))
+(def lines (fn (s) (if (= s "") nil (text/split s "\n"))))
+(def unlines (fn (xs) (text/join xs "\n")))
+(def count-loop (fn (s needle from n)
+  (let ((at (text/find s needle from)))
+    (if (nil? at) n (count-loop s needle (+ at (size needle)) (+ n 1))))))
+(def occurrences (fn (s needle) (count-loop s needle 0 0)))
+
+; A byte offset at or below `at` that starts a UTF-8 character.
+(def char-start (fn (s at)
+  (if (< at 1) 0
+      (if (< at (size s))
+          (let ((b (text-byte s at))) (if (< b 128) at (if (< 191 b) at (char-start s (- at 1)))))
+          (size s)))))
+(def cut (fn (s at) (text-slice s 0 (char-start s at))))
+(def clip (fn (s limit)
+  (if (< limit (size s)) (cat (cut s limit) (say (list "\n[" (- (size s) (char-start s limit)) " more bytes]"))) s)))
+(def text-after (fn (s prefix) (text-slice s (size prefix) (size s))))
+(def split-once (fn (s sep)
+  (let ((at (text/find s sep 0)))
+    (if (nil? at) (list s nil) (list (text-slice s 0 at) (text-slice s (+ at (size sep)) (size s)))))))
+(def text-before-loop (fn (a b i)
+  (if (= i (size a)) (< i (size b))
+      (if (= i (size b)) #f
+          (let ((x (text-byte a i)) (y (text-byte b i)))
+            (if (= x y) (text-before-loop a b (+ i 1)) (< x y)))))))
+(def text-before? (fn (a b) (text-before-loop a b 0)))
+(def lower-byte (fn (b) (if (< 64 b) (if (< b 91) (+ b 32) b) b)))
+(def digit? (fn (b) (if (< 47 b) (< b 58) #f)))
+(def pad-left (fn (s width) (if (< (size s) width) (pad-left (cat " " s) width) s)))
+(def first-line (fn (s) (car (split-once s "\n"))))
+(def path-join (fn (a b) (if (ends-with? a "/") (cat a b) (str (list a "/" b)))))
+(def basename (fn (path) (last (text/split path "/"))))

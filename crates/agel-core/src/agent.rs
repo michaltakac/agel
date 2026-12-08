@@ -109,8 +109,9 @@ impl Protocol {
         let Some(tag_value) = parts.first() else {
             return Err(format!("protocol {} rejects an empty message", self.name));
         };
-        let tag = match tag_value {
-            Value::Symbol(tag) | Value::String(tag) => tag,
+        let tag: &str = match tag_value {
+            Value::Symbol(tag) => tag,
+            Value::String(tag) => tag,
             _ => {
                 return Err(format!(
                     "protocol {} requires a symbol or string message tag",
@@ -121,7 +122,7 @@ impl Protocol {
         let Some(types) = self.messages.get(tag) else {
             return Err(format!("protocol {} has no message named {tag}", self.name));
         };
-        let payload = &parts[1..];
+        let payload = parts.iter().skip(1).collect::<Vec<_>>();
         if payload.len() != types.len() {
             return Err(format!(
                 "protocol {} message {tag} expects {} payload value(s), got {}",
@@ -265,7 +266,7 @@ pub struct Event {
 
 impl Event {
     pub fn as_value(&self) -> Value {
-        Value::Map(vec![
+        Value::map(vec![
             (
                 Value::Symbol("sequence".into()),
                 Value::Int(i64::try_from(self.sequence).unwrap_or(i64::MAX)),

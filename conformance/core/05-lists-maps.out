@@ -1,0 +1,46 @@
+--- 1
+= nil
+= (1 2 3)
+= (0 1 2)
+= (1)
+= 1
+= nil
+= (2 3)
+= nil
+= nil
+steps 30
+--- 2
+= 0
+= 3
+= 4
+= 1
+steps 15
+--- 3
+= {name "Agel" revision 1}
+= {name "Agel" revision 1}
+= "Agel"
+= nil
+= #t
+= #f
+= {name "Agel" revision 2}
+= {name "Agel" revision 1 new #t}
+= {revision 1}
+= (name revision)
+= {a 2}
+= #t
+steps 61
+--- 4
+! type
+--- 5
+! arity
+--- 6
+= int
+= string
+= symbol
+= nil
+= list
+= map
+= callable
+= callable
+= bool
+steps 28

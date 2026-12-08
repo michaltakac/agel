@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let frame = String::from_utf8_lossy(frame).into_owned();
         let source = format!(
             "(begin (def journal-state (journal-feed journal-state {})) #t)",
-            Value::String(frame)
+            Value::text(frame)
         );
         world.evaluate_with(&source, &options)?;
     }

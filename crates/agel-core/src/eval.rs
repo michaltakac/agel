@@ -5,7 +5,7 @@ use crate::model::{
 };
 use crate::value::{Builtin, Capability, Closure, Env};
 use crate::world::{EvaluationOptions, Module, State};
-use crate::{Expr, Value};
+use crate::{Expr, List, Value};
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::{
@@ -35,17 +35,17 @@ impl Condition {
     }
 
     pub fn as_value(&self) -> Value {
-        Value::Map(vec![
+        Value::Map(Arc::new(vec![
             (
                 Value::Symbol("kind".into()),
                 Value::Symbol(self.kind.clone()),
             ),
             (
                 Value::Symbol("message".into()),
-                Value::String(self.message.clone()),
+                Value::String(self.message.as_str().into()),
             ),
             (Value::Symbol("data".into()), self.data.clone()),
-        ])
+        ]))
     }
 }
 
@@ -207,7 +207,7 @@ fn eval_inner(
         Expr::Nil => Ok(Value::Nil),
         Expr::Bool(value) => Ok(Value::Bool(*value)),
         Expr::Int(value) => Ok(Value::Int(*value)),
-        Expr::String(value) => Ok(Value::String(value.clone())),
+        Expr::String(value) => Ok(Value::String(value.as_str().into())),
         Expr::Symbol(name) => lookup(state, env, module, name)
             .ok_or_else(|| condition("name/unbound", format!("unbound symbol: {name}"))),
         Expr::ScopedSymbol { name, module } => lookup_scoped(state, module.as_deref(), name)
@@ -416,7 +416,7 @@ fn quote(expression: &Expr, runtime: &Runtime<'_>) -> Result<Value, Signal> {
         Expr::Nil => Ok(Value::Nil),
         Expr::Bool(value) => Ok(Value::Bool(*value)),
         Expr::Int(value) => Ok(Value::Int(*value)),
-        Expr::String(value) => Ok(Value::String(value.clone())),
+        Expr::String(value) => Ok(Value::String(value.as_str().into())),
         Expr::Symbol(value) | Expr::ScopedSymbol { name: value, .. } => {
             Ok(Value::Symbol(value.clone()))
         }
@@ -429,7 +429,7 @@ fn quote(expression: &Expr, runtime: &Runtime<'_>) -> Result<Value, Signal> {
                 .iter()
                 .map(|value| quote(value, runtime))
                 .collect::<Result<Vec<_>, _>>()
-                .map(Value::List)
+                .map(|items| Value::List(items.into()))
         }
     }
 }
@@ -936,7 +936,7 @@ fn apply_builtin(
             if arguments.is_empty() {
                 Ok(Value::Nil)
             } else {
-                Ok(Value::List(arguments))
+                Ok(Value::List(arguments.into()))
             }
         }
         Builtin::Cons => cons(arguments, runtime),
@@ -953,8 +953,8 @@ fn apply_builtin(
         Builtin::TextFromBytes => {
             expect_arity("text-from-bytes", arguments.len(), 1)?;
             let bytes = match &arguments[0] {
-                Value::Nil => &[][..],
-                Value::List(bytes) => bytes.as_slice(),
+                Value::Nil => Vec::new(),
+                Value::List(bytes) => bytes.to_vec(),
                 _ => return Err(condition("type", "text-from-bytes expects a byte list")),
             };
             runtime.check_collection(bytes.len())?;
@@ -969,7 +969,7 @@ fn apply_builtin(
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             String::from_utf8(bytes)
-                .map(Value::String)
+                .map(|text| Value::String(text.into()))
                 .map_err(|_| condition("text/range", "invalid UTF-8 bytes"))
         }
         Builtin::TextBytes
@@ -1059,12 +1059,11 @@ fn cons(arguments: Vec<Value>, runtime: &Runtime<'_>) -> Result<Value, Signal> {
     let mut values = arguments.into_iter();
     let head = values.next().expect("arity checked");
     match values.next().expect("arity checked") {
-        Value::List(mut tail) => {
+        Value::List(tail) => {
             runtime.check_collection(tail.len() + 1)?;
-            tail.insert(0, head);
-            Ok(Value::List(tail))
+            Ok(Value::List(tail.cons(head)))
         }
-        Value::Nil => Ok(Value::List(vec![head])),
+        Value::Nil => Ok(Value::List(List::new().cons(head))),
         other => Err(condition(
             "type",
             format!("cons expects a list, got {other}"),
@@ -1087,12 +1086,11 @@ fn car(arguments: Vec<Value>) -> Result<Value, Signal> {
 fn cdr(arguments: Vec<Value>) -> Result<Value, Signal> {
     expect_arity("cdr", arguments.len(), 1)?;
     match arguments.into_iter().next().expect("arity checked") {
-        Value::List(mut values) => {
+        Value::List(values) => {
             if values.len() <= 1 {
                 Ok(Value::Nil)
             } else {
-                values.remove(0);
-                Ok(Value::List(values))
+                Ok(Value::List(values.rest()))
             }
         }
         Value::Nil => Ok(Value::Nil),
@@ -1114,7 +1112,7 @@ fn dict(arguments: Vec<Value>, runtime: &Runtime<'_>) -> Result<Value, Signal> {
         let value = arguments.next().expect("even number of arguments");
         map_insert(&mut entries, key, value);
     }
-    Ok(Value::Map(entries))
+    Ok(Value::Map(Arc::new(entries)))
 }
 
 fn get(arguments: Vec<Value>) -> Result<Value, Signal> {
@@ -1125,9 +1123,9 @@ fn get(arguments: Vec<Value>) -> Result<Value, Signal> {
     };
     let key = arguments.next().expect("arity checked");
     Ok(entries
-        .into_iter()
+        .iter()
         .find(|(entry, _)| entry == &key)
-        .map(|(_, value)| value)
+        .map(|(_, value)| value.clone())
         .unwrap_or(Value::Nil))
 }
 
@@ -1149,7 +1147,7 @@ fn assoc(arguments: Vec<Value>, runtime: &Runtime<'_>) -> Result<Value, Signal> 
     };
     let key = arguments.next().expect("arity checked");
     let value = arguments.next().expect("arity checked");
-    map_insert(&mut entries, key, value);
+    map_insert(Arc::make_mut(&mut entries), key, value);
     runtime.check_collection(entries.len())?;
     Ok(Value::Map(entries))
 }
@@ -1161,7 +1159,9 @@ fn dissoc(arguments: Vec<Value>) -> Result<Value, Signal> {
         return Err(condition("type", "dissoc expects a map"));
     };
     let key = arguments.next().expect("arity checked");
-    entries.retain(|(entry, _)| entry != &key);
+    if entries.iter().any(|(entry, _)| entry == &key) {
+        Arc::make_mut(&mut entries).retain(|(entry, _)| entry != &key);
+    }
     Ok(Value::Map(entries))
 }
 
@@ -1228,9 +1228,9 @@ fn text_operation(
                     let Value::String(t) = &args[1] else {
                         return Err(condition("type", "expected text"));
                     };
-                    (s.as_str(), t.as_str())
+                    (&**s, &**t)
                 }
-                _ => (s.as_str(), ""),
+                _ => (&**s, ""),
             };
             let size = part
                 .len()
@@ -1244,7 +1244,7 @@ fn text_operation(
             Ok(if op == Builtin::TextSymbol {
                 Value::Symbol(result)
             } else {
-                Value::String(result)
+                Value::text(result)
             })
         }
     }
@@ -1259,7 +1259,7 @@ fn apply_arguments(mut arguments: Vec<Value>) -> Result<(Value, Vec<Value>), Sig
     expect_arity("apply", arguments.len(), 2)?;
     let values = match arguments.pop().expect("two arguments checked") {
         Value::Nil => Vec::new(),
-        Value::List(values) => values,
+        Value::List(values) => values.into_vec(),
         other => {
             return Err(condition(
                 "type",
@@ -1389,7 +1389,7 @@ fn spawn(arguments: Vec<Value>, state: &mut State, runtime: &Runtime<'_>) -> Res
     state.agents.insert(
         id,
         Agent {
-            name: name.clone(),
+            name: name.clone().to_string(),
             mailbox: Default::default(),
             behavior,
             heap: heap.clone(),
@@ -1407,7 +1407,7 @@ fn spawn(arguments: Vec<Value>, state: &mut State, runtime: &Runtime<'_>) -> Res
         state,
         EventKind::Spawned,
         id,
-        Value::Map(vec![
+        Value::map(vec![
             (Value::Symbol("name".into()), Value::String(name.clone())),
             (
                 Value::Symbol("supervisor".into()),
@@ -1500,7 +1500,7 @@ fn run_scheduler(
         turns += 1;
     }
     let emitted_events = state.events.len().saturating_sub(initial_events);
-    Ok(Value::Map(vec![
+    Ok(Value::map(vec![
         (
             Value::Symbol("turns".into()),
             Value::Int(i64::try_from(turns).unwrap_or(i64::MAX)),
@@ -1665,7 +1665,7 @@ fn supervise_failure(
                 .get(&supervisor_id)
                 .is_some_and(|agent| agent.status == AgentStatus::Running)
             {
-                let message = Value::List(vec![
+                let message = Value::list(vec![
                     Value::Symbol("system/child-failed".into()),
                     Value::Agent(agent_id),
                     failure.as_value(),
@@ -1756,10 +1756,10 @@ fn agent_info(
         .agents
         .get(&id)
         .ok_or_else(|| condition("agent/not-found", format!("unknown agent: {id}")))?;
-    Ok(Value::Map(vec![
+    Ok(Value::map(vec![
         (
             Value::Symbol("name".into()),
-            Value::String(agent.name.clone()),
+            Value::text(agent.name.clone()),
         ),
         (
             Value::Symbol("status".into()),
@@ -1889,7 +1889,7 @@ fn request_model(
         requester,
         reply_to,
         provider,
-        prompt: prompt.clone(),
+        prompt: prompt.clone().to_string(),
         prompt_digest,
         effect_key,
     };
@@ -1924,11 +1924,11 @@ fn pending_model_requests(
         .map(|record| model_request_value(&record.request))
         .collect::<Vec<_>>();
     runtime.check_collection(requests.len())?;
-    Ok(Value::List(requests))
+    Ok(Value::list(requests))
 }
 
 fn model_request_value(request: &ModelRequest) -> Value {
-    Value::Map(vec![
+    Value::map(vec![
         (
             Value::Symbol("id".into()),
             Value::Int(i64::try_from(request.id).unwrap_or(i64::MAX)),
@@ -1947,15 +1947,15 @@ fn model_request_value(request: &ModelRequest) -> Value {
         ),
         (
             Value::Symbol("prompt".into()),
-            Value::String(request.prompt.clone()),
+            Value::text(request.prompt.clone()),
         ),
         (
             Value::Symbol("prompt-digest".into()),
-            Value::String(request.prompt_digest.to_string()),
+            Value::text(request.prompt_digest.to_string()),
         ),
         (
             Value::Symbol("effect-key".into()),
-            Value::String(request.effect_key.to_string()),
+            Value::text(request.effect_key.to_string()),
         ),
     ])
 }
@@ -1977,21 +1977,21 @@ pub(crate) fn complete_model_request(
     let (kind, message) = match &completion.outcome {
         ModelOutcome::Success(text) => (
             EventKind::ModelCompleted,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("system/model-result".into()),
                 Value::Int(i64::try_from(request.id).unwrap_or(i64::MAX)),
                 Value::Symbol(request.provider.clone()),
-                Value::String(text.clone()),
+                Value::text(text.clone()),
             ]),
         ),
         ModelOutcome::Failure { kind, message } => (
             EventKind::ModelFailed,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("system/model-error".into()),
                 Value::Int(i64::try_from(request.id).unwrap_or(i64::MAX)),
                 Value::Symbol(request.provider.clone()),
                 Value::Symbol(kind.clone()),
-                Value::String(message.clone()),
+                Value::text(message.clone()),
             ]),
         ),
     };
@@ -2015,7 +2015,7 @@ pub(crate) fn complete_model_request(
             state,
             EventKind::ModelDeliveryDropped,
             request.requester,
-            Value::Map(vec![
+            Value::map(vec![
                 (
                     Value::Symbol("request-id".into()),
                     Value::Int(i64::try_from(request.id).unwrap_or(i64::MAX)),
@@ -2084,7 +2084,7 @@ fn signal_condition(arguments: Vec<Value>) -> Result<Value, Signal> {
     };
     Err(Condition::new(
         kind,
-        message.clone(),
+        message.to_string(),
         arguments.get(2).cloned().unwrap_or(Value::Nil),
     )
     .into())
@@ -2107,7 +2107,7 @@ fn apply_host(index: u16, arguments: Vec<Value>, runtime: &Runtime<'_>) -> Resul
             .as_deref()
             .unwrap_or(&runtime.options.capabilities);
         let scope = match arguments.first() {
-            Some(Value::String(scope)) => scope.as_str(),
+            Some(Value::String(scope)) => scope,
             _ => "*",
         };
         if !capabilities.iter().any(|capability| {
@@ -2159,9 +2159,9 @@ fn capability_field(arguments: Vec<Value>, kind: bool) -> Result<Value, Signal> 
         return Err(condition("type", "expected a capability"));
     };
     Ok(Value::String(if kind {
-        capability.kind().to_owned()
+        Arc::<str>::from(capability.kind().to_owned())
     } else {
-        capability.scope().to_owned()
+        Arc::<str>::from(capability.scope().to_owned())
     }))
 }
 
@@ -2280,7 +2280,8 @@ fn expr_name<'a>(expression: &'a Expr, context: &str) -> Result<&'a str, Signal>
 
 fn value_name<'a>(value: &'a Value, context: &str) -> Result<&'a str, Signal> {
     match value {
-        Value::Symbol(name) | Value::String(name) => Ok(name),
+        Value::Symbol(name) => Ok(name),
+        Value::String(name) => Ok(name),
         _ => Err(condition(
             "type",
             format!("{context} expects a symbol or string"),
@@ -2351,7 +2352,7 @@ mod tests {
         let condition = Condition::new("test", "failure", Value::Int(7));
         assert_eq!(
             condition.as_value(),
-            Value::Map(vec![
+            Value::map(vec![
                 (Value::Symbol("kind".into()), Value::Symbol("test".into())),
                 (
                     Value::Symbol("message".into()),

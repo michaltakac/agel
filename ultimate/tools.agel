@@ -1,0 +1,126 @@
+; Ultimate in Agel — the coding tools.
+;
+; A tool is a map: 'run (fn (ctx args) -> (output error?)), 'safe (whether a
+; rerun after a crash is harmless) and 'doc (its line in the system prompt).
+; ctx is a map: 'conv, 'call (the call id), 'cwd.
+;
+; read/write/edit/bash follow Pi's coding tools as Ultimate uses them: read
+; caps output at 2000 lines or 50 KB, edit replacements must match the file
+; exactly and once, are matched against the original file and must not
+; overlap; bash keeps the last 50 KB of output and saves the full text.
+
+(def *tools* (dict))
+(def *tool-order* nil)
+(def *home* nil)
+
+(def deftool (fn (name safe doc run)
+  (def *tools* (assoc *tools* name (dict 'run run 'safe safe 'doc doc)))
+  (if (member? name *tool-order*) nil (def *tool-order* (append *tool-order* (list name))))))
+
+(def ok (fn (output) (list output #f)))
+(def fail (fn (output) (list output #t)))
+
+(def resolve-path (fn (ctx path)
+  (let ((p (if (starts-with? path "@") (text-after path "@") path)))
+    (if (starts-with? p "/") p (path-join (get ctx 'cwd) p)))))
+
+(def arg-text (fn (args index name)
+  (let ((v (nth args index)))
+    (if (= (type-of v) 'string) v (signal 'tool/arguments (say (list name " needs text as argument " (+ index 1))))))))
+
+; ---- read
+
+(deftool "read" #t "- (read path [offset limit]): a file's text from line offset (1-based), up to limit lines (2000)."
+  (fn (ctx args)
+    (let ((path (resolve-path ctx (arg-text args 0 "read")))
+          (offset (max2 1 (or2 (second args) 1))) (limit (or2 (third args) 2000)))
+      (let ((text (fs/read path)))
+        (if (nil? text) (fail (cat "No such file: " path))
+            (let ((all (lines text)))
+              (let ((shown (take (drop all (- offset 1)) limit)) (after (- (count all) (+ offset limit -1))))
+                (ok (clip (cat (unlines shown)
+                               (if (< 0 after) (say (list "\n[" after " more lines; read again with offset " (+ offset limit) "]")) ""))
+                          51200)))))))))
+
+; ---- write
+
+(deftool "write" #f "- (write path content): create or overwrite a file."
+  (fn (ctx args)
+    (let ((path (resolve-path ctx (arg-text args 0 "write"))) (content (arg-text args 1 "write")))
+      (fs/write path content)
+      (ok (say (list "Wrote " (size content) " bytes to " path))))))
+
+; ---- edit
+
+(def edit-pairs (fn (args)
+  (if (= (type-of (second args)) 'list) (second args) (list (list (second args) (third args))))))
+
+(def edit-locate (fn (text pairs path)
+  (map-list (fn (pair)
+              (let ((old (car pair)) (new (second pair)))
+                (let ((n (if (= old "") 0 (occurrences text old))))
+                  (if (= n 0)
+                      (signal 'tool/edit (str (list "Could not find the text to replace in " path
+                                                    ". Read that region of the file again and copy oldText from it before retrying.")))
+                      (if (< 1 n)
+                          (signal 'tool/edit (say (list "oldText matches " n " times in " path "; add context so it matches once.")))
+                          (list (text/find text old 0) old new))))))
+            pairs)))
+
+(def edit-apply (fn (text spots at acc)
+  (if (empty? spots) (str (reverse (cons (text-slice text at (size text)) acc)))
+      (let ((spot (car spots)))
+        (if (< (car spot) at) (signal 'tool/edit "edits overlap; each oldText must cover its own region")
+            (edit-apply text (cdr spots) (+ (car spot) (size (second spot)))
+                        (cons (third spot) (cons (text-slice text at (car spot)) acc))))))))
+
+(deftool "edit" #f "- (edit path old new) or (edit path ((old new) ...)): replace exact text; each old must match the original file exactly once, without overlaps."
+  (fn (ctx args)
+    (let ((path (resolve-path ctx (arg-text args 0 "edit"))))
+      (let ((text (fs/read path)))
+        (if (nil? text) (fail (cat "No such file: " path))
+            (with-handler (tool/edit problem) (fail (get problem 'message))
+              (let ((spots (sort-by car (edit-locate text (edit-pairs args) path))))
+                (let ((result (edit-apply text spots 0 nil)))
+                  (fs/write path result)
+                  (ok (say (list "Edited " path ": " (count spots) " replacement(s)")))))))))))
+
+; ---- bash
+
+(deftool "bash" #f "- (bash command [timeout-seconds]): run a shell command in the working directory; output and exit code come back."
+  (fn (ctx args)
+    (let ((command (arg-text args 0 "bash"))
+          (seconds (or2 (second args) (get-or *settings* "bashTimeoutSeconds" 600))))
+      (let ((run (proc/run (list "/bin/sh" "-c" command) (get ctx 'cwd) nil (* seconds 1000))))
+        (let ((output (cat (get run 'out) (get run 'err))))
+          (let ((shown (if (< 51200 (size output)) (save-full-output ctx output) output)))
+            (if (get run 'timed-out)
+                (fail (say (list shown "\n[timed out after " seconds " s; the output above is the last the command printed]")))
+                (let ((code (get run 'code)))
+                  (list (say (list shown (if (ends-with? shown "\n") "" (if (= shown "") "" "\n")) "[exit " code "]"))
+                        (not (= code 0)))))))))))
+
+(def save-full-output (fn (ctx output)
+  (let ((path (str (list *home* "/outputs/" (get ctx 'call) ".txt"))))
+    (fs/write path output)
+    (let ((from (char-start output (- (size output) 51200))))
+      (say (list "[" from " earlier bytes cut; full output: " path "]\n" (text-slice output from (size output))))))))
+
+; ---- codemode: Agel run in a fresh sandbox world
+;
+; The sandbox has the host words (so `fs/read` and `proc/run` work there)
+; and this prelude plus `(entries id)`, `(recent id n)` and `(search text)`, which
+; read the committed journal. Its answer is the last value.
+
+(def codemode-library (fn ()
+  (str (list (fs/read (path-join *clone* "prelude.agel")) "\n"
+             (fs/read (path-join *clone* "codemode-lib.agel")) "\n"
+             "(def *journal* " (agel/print *journal*) ")\n"))))
+
+(deftool "codemode" #f "- (codemode source): run Agel source in a sandbox with (entries id), (recent id n), (search text), (conversations) and the host words; the last value comes back."
+  (fn (ctx args)
+    (let ((result (agel/eval (cat (codemode-library) (arg-text args 0 "codemode")) 50000000)))
+      (if (get result 'ok)
+          (let ((value (last (get result 'values))))
+            (ok (clip (if (= (type-of value) 'string) value (agel/print value)) 51200)))
+          (fail (say (list (get result 'kind) ": " (get result 'message))))))))

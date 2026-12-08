@@ -281,7 +281,7 @@ fn hex_text_decoder_preserves_utf8_across_chunk_boundaries() {
         .evaluate_with(
             &format!(
                 "(import agel/bytes) (text-from-hex (text-hex {}))",
-                agel_core::Value::String(text.clone())
+                agel_core::Value::text(text.clone())
             ),
             &EvaluationOptions {
                 budget: agel_core::Budget {
@@ -292,7 +292,7 @@ fn hex_text_decoder_preserves_utf8_across_chunk_boundaries() {
             },
         )
         .unwrap();
-    assert_eq!(result.values.last(), Some(&agel_core::Value::String(text)));
+    assert_eq!(result.values.last(), Some(&agel_core::Value::text(text)));
     assert!(world.evaluate("(text-from-hex \"c080\")").is_err());
 }
 
@@ -343,7 +343,7 @@ fn polling_inference_services_agel_between_polls_and_retains_acknowledged_state(
             .unwrap()
             .values
             .last(),
-        Some(&agel_core::Value::String(String::new()))
+        Some(&agel_core::Value::text(String::new()))
     );
     let long = world.evaluate_with(r#"(inference-serviced (dict 'writer "writer") (fn (r) "pending 19") 'writer "hi" (fn (n) (+ n 1)) 0 600)"#, &EvaluationOptions { budget: agel_core::Budget { fuel: 5_000_000, ..Default::default() }, ..Default::default() }).unwrap();
     assert!(long

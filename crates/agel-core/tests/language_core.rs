@@ -123,7 +123,7 @@ fn modules_export_values_and_macros_explicitly() {
     );
     assert_eq!(
         value,
-        Value::List(vec![Value::Int(49), Value::Int(64), Value::Int(11)])
+        Value::list(vec![Value::Int(49), Value::Int(64), Value::Int(11)])
     );
 }
 
@@ -179,7 +179,7 @@ fn structured_conditions_are_visible_to_handlers() {
     );
     assert_eq!(
         value,
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("arithmetic/division-by-zero".into()),
             Value::String("division by zero".into()),
         ])
@@ -211,7 +211,7 @@ fn persistent_maps_do_not_mutate_prior_values() {
     );
     assert_eq!(
         value,
-        Value::List(vec![
+        Value::list(vec![
             Value::Int(1),
             Value::Nil,
             Value::Int(2),
@@ -425,7 +425,7 @@ fn reflection_and_apply_are_small_homoiconic_primitives() {
     );
     assert_eq!(
         value,
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("list".into()),
             Value::Symbol("callable".into()),
             Value::Bool(true),
@@ -627,7 +627,7 @@ mod proper_tail_calls {
             .unwrap();
         assert_eq!(
             commit.values.last(),
-            Some(&Value::List(vec![Value::Bool(false), Value::Bool(true)]))
+            Some(&Value::list(vec![Value::Bool(false), Value::Bool(true)]))
         );
     }
 

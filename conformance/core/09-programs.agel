@@ -1,0 +1,50 @@
+; The sequence functions of agel/sequence, defined at top level.
+(def foldl (fn (function initial values)
+  (if (= (count values) 0) initial
+      (foldl function (function initial (car values)) (cdr values)))))
+(def reverse (fn (values) (foldl (fn (result value) (cons value result)) nil values)))
+(def append (fn (left right)
+  (if (= (count left) 0) right (cons (car left) (append (cdr left) right)))))
+(def map (fn (function values)
+  (if (= (count values) 0) nil (cons (function (car values)) (map function (cdr values))))))
+(def filter (fn (predicate values)
+  (if (= (count values) 0) nil
+      (if (predicate (car values))
+          (cons (car values) (filter predicate (cdr values)))
+          (filter predicate (cdr values))))))
+(def range (fn (from to) (if (< from to) (cons from (range (+ from 1) to)) nil)))
+(reverse (range 0 10))
+(map (fn (x) (* x x)) (range 1 8))
+(filter (fn (x) (= (- x (* (/ x 3) 3)) 0)) (range 0 20))
+(append '(a b) '(c d))
+;---
+(def quicksort (fn (values)
+  (if (= (count values) 0) nil
+      (let ((pivot (car values)) (rest (cdr values)))
+        (append (quicksort (filter (fn (x) (< x pivot)) rest))
+                (cons pivot (quicksort (filter (fn (x) (< pivot x)) rest))))))))
+(quicksort '(31 4 15 9 26 5 35 8 97 93 23 84 62 64 33))
+;---
+(def fib (fn (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))))
+(fib 15)
+;---
+(def counter-of (fn (words)
+  (foldl (fn (counts word)
+           (assoc counts word (+ 1 (if (has-key? counts word) (get counts word) 0))))
+         (dict) words)))
+(counter-of '(the cat sat on the mat the end))
+;---
+(def join (fn (texts separator)
+  (foldl (fn (result text) (if (= result "") text (text-concat (text-concat result separator) text)))
+         "" texts)))
+(join '("one" "two" "three") ", ")
+;---
+(def safe-div (fn (a b)
+  (with-handler (arithmetic/division-by-zero problem) 'undefined (/ a b))))
+(map (fn (b) (safe-div 12 b)) '(1 2 0 3 0 4))
+;---
+(def compose (fn (f g) (fn (x) (f (g x)))))
+((compose (fn (x) (* x 2)) (fn (x) (+ x 1))) 20)
+(apply (compose car cdr) '((1 2 3)))
+;---
+(fib 25)

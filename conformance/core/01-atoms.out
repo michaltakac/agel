@@ -1,0 +1,12 @@
+--- 1
+= 42
+= -7
+= "Ahoj, svet \"quoted\"\n"
+= #t
+= #f
+= nil
+= symbol
+= (1 two "three" (4 5))
+= nil
+= nil
+steps 10

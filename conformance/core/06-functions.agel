@@ -1,0 +1,21 @@
+(apply + '(1 2 3)) (apply (fn (a b) (* a b)) '(6 7)) (apply list nil)
+;---
+((fn (x) x) 1 2)
+;---
+(1 2)
+;---
+; Tail calls run in constant depth; fuel bounds the loop.
+(def count-down (fn (n) (if (= n 0) 'done (count-down (- n 1)))))
+(count-down 2000)
+;---
+(def even? (fn (n) (if (= n 0) #t (odd? (- n 1)))))
+(def odd? (fn (n) (if (= n 0) #f (even? (- n 1)))))
+(list (even? 100) (odd? 7))
+;---
+; Non-tail recursion is bounded by call depth.
+(def deep (fn (n) (if (= n 0) 0 (+ 1 (deep (- n 1))))))
+(deep 100)
+;---
+(deep 300)
+;---
+(count-down 100000)

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs Ultimate in Agel under its supervisor (core swap with rollback).
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+host=${AGEL_HOST:-$root/target/release/agel-host}
+export AGEL_HOST="$host" ULTIMATE_CLONE="${ULTIMATE_CLONE:-$here}"
+files=""
+while read -r file; do files="$files $ULTIMATE_CLONE/$file"; done < "$ULTIMATE_CLONE/manifest"
+# shellcheck disable=SC2086
+exec $host $files "$ULTIMATE_CLONE/supervisor.agel" -- "$@"
