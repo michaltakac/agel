@@ -220,7 +220,15 @@
                                        (str (map-list (fn (l) (str (list "<span class=\"add\">+ " (e l) "</span>\n"))) (lines (text-of (second pair))))))))
                  (edit-pairs args)))))
 
-(def tool-card (fn (c call result)
+;; (deftoolview name (fn (c call result) html-or-nil)): an extension's own
+;; card for a tool call (goal's proposal); nil falls back to the default.
+(def *tool-views* (dict))
+(def deftoolview (fn (name f) (def *tool-views* (assoc *tool-views* name (owned f)))))
+(def tool-view (fn (c call result)
+  (let ((f (get *tool-views* (call-name call))))
+    (if (nil? f) nil (let ((live (live-fns (list f)))) (if (empty? live) nil (with-handler (* p) nil ((car live) c call result))))))))
+(def tool-card (fn (c call result) (or2 (tool-view c call result) (tool-card-default c call result))))
+(def tool-card-default (fn (c call result)
   (let ((form (second call)) (name (call-name call)))
     (let ((args (cdr form))
           (state (if (nil? result) (if (in-flight? c) 'running 'queued)
@@ -446,7 +454,11 @@
 (def *block-cache* (dict))
 (def block-open? (fn (c b)
   (let ((entry (third b)))
-    (if (= (entry-role entry) 'assistant) (< (count (fourth b)) (count (second (entry-payload entry)))) #f))))
+    (if (= (entry-role entry) 'assistant)
+        (if (< (count (fourth b)) (count (second (entry-payload entry)))) #t
+            ;; an extension's card (goal's proposal) follows state beyond the block
+            (any? (fn (call) (has-key? *tool-views* (call-name call))) (second (entry-payload entry))))
+        #f))))
 (def block-html (fn (c b)
   (let ((cached (get *block-cache* (car b))))
     (if (if cached (= (car cached) (second b)) #f) (second cached)

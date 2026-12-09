@@ -1,0 +1,9 @@
+; Replies for tests/goal.sh (the scripted provider).
+(ultimate
+  "```call\n(goal propose \"Get hello.sh greeting by name.\")\n(goal criteria (\"x\"))\n```"
+  "Proposed."
+  "```call\n(goal criteria (\"hello.sh greets NAME\" \"README says so\"))\n(goal decide \"Which default?\" \"world\" \"it matches the old output\" 2)\n(goal failed 2)\n(goal failed 2)\n(goal failed 2)\n(goal met 1)\n(goal pause \"needs the user's token\")\n```"
+  "Paused."
+  "```call\n(goal resume)\n(goal finish \"met\" \"Done: hello.sh greets by name.\")\n```"
+  "Finished."
+  "Noted.")
