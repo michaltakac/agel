@@ -1,0 +1,557 @@
+; automations: durable schedules, domain events, context thresholds and
+; supervised scripts, with actions that start prompt runs or wake
+; subscribed conversations (the original's automations).
+;
+; One `automation` tool: events, list, create, update, pause, resume, run,
+; runs, log, abort, escalate, subscribe, unsubscribe, delete. Exactly one
+; trigger per automation:
+;   schedule  "cron M H DoM Mon DoW [Zone]", "at 2026-12-01T09:00:00Z",
+;             "in 30m" (once), "every 15m"
+;   event     a domain event name, with an optional where "field=value"
+;             (@ultimate stands for its conversation)
+;   condition "context @ultimate above 80" (re-arms below above-10)
+;   ask       a script: a watcher agent writes an executable `run`, tests
+;             it and resumes the automation; stdout `FIRE text` fires,
+;             `DONE text` stops a recurring script cleanly; any other exit
+;             wakes the watcher to repair it, and the third failure in a
+;             row escalates.
+; A prompt starts a fresh run conversation per fire; subscribers (#12 or
+; @ultimate) are woken with each fire, or with each run's answer when there
+; is a prompt. Without either, the creator subscribes. The seventh fire
+; within an hour pauses the automation and escalates.
+(defextension "automations" "Schedules, events, context thresholds and supervised scripts that start prompt runs or wake subscribers." #t)
+
+(def modn (fn (a b) (- a (* b (/ a b)))))
+
+; ---- the records: one dict per automation, replaced whole on each change
+
+(defrecord 'auto (fn (args) (put-in 'autos (car args) (second args))))
+(defrecord 'auto-drop (fn (args) (set-st 'autos (dissoc (map-of 'autos) (car args)))))
+(def autos (fn () (sort-by (fn (a) (text->int (text-slice (get a "id") 1 (size (get a "id"))))) (map-vals (map-of 'autos)))))
+(def auto-of (fn (id) (get (map-of 'autos) id)))
+(def put-auto! (fn (a) (commit (list 'auto (get a "id") a)) a))
+(def set-auto! (fn (id key value) (let ((a (auto-of id))) (if a (put-auto! (assoc a key value)) nil))))
+(def next-auto-id (fn () (say (list "A" (+ 1 (fold (fn (m a) (max2 m (text->int (text-slice (get a "id") 1 (size (get a "id")))))) 0 (autos)))))))
+
+; ---- time: the civil calendar, zones, ISO text
+
+(def civil-ymd (fn (days)
+  (let ((z (+ days 719468)))
+    (let ((era (/ z 146097)))
+      (let ((doe (- z (* era 146097))))
+        (let ((yoe (/ (- (+ (- doe (/ doe 1460)) (/ doe 36524)) (/ doe 146096)) 365)))
+          (let ((doy (- doe (- (+ (* 365 yoe) (/ yoe 4)) (/ yoe 100)))))
+            (let ((mp (/ (+ (* 5 doy) 2) 153)))
+              (let ((d (+ (- doy (/ (+ (* 153 mp) 2) 5)) 1)) (m (if (< mp 10) (+ mp 3) (- mp 9))))
+                (list (+ (+ yoe (* era 400)) (if (< m 3) 1 0)) m d))))))))))
+(def days-from-civil (fn (y m d)
+  (let ((y2 (if (< m 3) (- y 1) y)))
+    (let ((era (/ y2 400)))
+      (let ((yoe (- y2 (* era 400))))
+        (let ((doy (+ (/ (+ (* 153 (if (< 2 m) (- m 3) (+ m 9))) 2) 5) (- d 1))))
+          (let ((doe (+ (- (+ (* yoe 365) (/ yoe 4)) (/ yoe 100)) doy)))
+            (- (+ (* era 146097) doe) 719468))))))))
+(def weekday (fn (days) (modn (+ days 4) 7)))   ; 0 is Sunday
+
+;; A zone's offset from UTC in minutes now, from `date` (cached a minute).
+(def *zone-offsets* (dict))
+(def zone-offset (fn (zone)
+  (let ((key (or2 zone "")) (now (clock/epoch-ms)))
+    (let ((cached (get *zone-offsets* key)))
+      (if (if cached (< (- now (second cached)) 60000) #f) (car cached)
+          (let ((r (proc/run (list "sh" "-c" (cat (if zone (str (list "TZ='" zone "' ")) "") "date +%z")) nil nil 3000)))
+            (let ((z (text/trim (get r 'out))))
+              (let ((mins (if (= (size z) 5)
+                              (* (if (starts-with? z "-") -1 1) (+ (* 60 (text->int (text-slice z 1 3))) (text->int (text-slice z 3 5))))
+                              0)))
+                (def *zone-offsets* (assoc *zone-offsets* key (list mins now)))
+                mins))))))))
+
+(def iso-utc (fn (ms)
+  (let ((days (/ ms 86400000)) (secs (/ (modn ms 86400000) 1000)))
+    (let ((ymd (civil-ymd days)))
+      (say (list (car ymd) "-" (pad2 (second ymd)) "-" (pad2 (third ymd)) "T"
+                 (pad2 (/ secs 3600)) ":" (pad2 (/ (modn secs 3600) 60)) ":" (pad2 (modn secs 60)) "Z"))))))
+(def from-now (fn (ms now)
+  (let ((s (/ (- ms now) 1000)))
+    (if (< s 1) "now"
+        (if (< s 60) (say (list "in " s "s"))
+            (if (< s 3600) (say (list "in " (/ s 60) "m"))
+                (if (< s 172800) (say (list "in " (/ s 3600) "h" (let ((m (/ (modn s 3600) 60))) (if (= m 0) "" (say (list " " m "m"))))))
+                    (say (list "in " (/ s 86400) "d")))))))))
+
+;; "30m", "2h", "1d", "45s" as milliseconds, else nil
+(def span-ms (fn (t)
+  (let ((t2 (text/trim t)))
+    (if (< (size t2) 2) nil
+        (let ((n (text->int (text-slice t2 0 (- (size t2) 1)))) (unit (text-slice t2 (- (size t2) 1) (size t2))))
+          (if (nil? n) nil
+              (if (< n 1) nil
+                  (if (= unit "s") (* n 1000) (if (= unit "m") (* n 60000) (if (= unit "h") (* n 3600000) (if (= unit "d") (* n 86400000) nil)))))))))))
+
+;; "2026-12-01T09:00:00Z", "...+01:00", or without an offset (the machine's zone)
+(def parse-iso (fn (t)
+  (if (< (size t) 16) nil
+      (let ((y (text->int (text-slice t 0 4))) (mo (text->int (text-slice t 5 7))) (d (text->int (text-slice t 8 10)))
+            (h (text->int (text-slice t 11 13))) (mi (text->int (text-slice t 14 16))))
+        (if (if (nil? y) #t (if (nil? mo) #t (if (nil? d) #t (if (nil? h) #t (nil? mi))))) nil
+            (let ((sec (if (if (< 18 (size t)) (= (text-slice t 16 17) ":") #f) (or2 (text->int (text-slice t 17 19)) 0) 0))
+                  (tail (text-slice t (if (if (< 18 (size t)) (= (text-slice t 16 17) ":") #f) 19 16) (size t))))
+              (let ((offset (if (= tail "Z") 0
+                                (if (if (= (size tail) 6) (if (starts-with? tail "+") #t (starts-with? tail "-")) #f)
+                                    (* (if (starts-with? tail "-") -1 1) (+ (* 60 (or2 (text->int (text-slice tail 1 3)) 0)) (or2 (text->int (text-slice tail 4 6)) 0)))
+                                    (zone-offset nil)))))
+                (- (+ (* (days-from-civil y mo d) 86400000) (+ (* h 3600000) (+ (* mi 60000) (* sec 1000)))) (* offset 60000)))))))))
+
+; ---- cron: five fields, numbers, lists, ranges and steps; Sunday 0 or 7
+
+(def cron-field (fn (t lo hi)
+  (let ((parts (text/split t ",")))
+    (let ((sets (map-list (fn (p) (cron-part p lo hi)) parts)))
+      (if (any? nil? sets) nil (dedupe (fold append nil sets)))))))
+(def cron-part (fn (p lo hi)
+  (let ((slash (text/find p "/" 0)))
+    (let ((base (if slash (text-slice p 0 slash) p)) (step (if slash (text->int (text-slice p (+ slash 1) (size p))) 1)))
+      (if (if (nil? step) #t (< step 1)) nil
+          (let ((dash (text/find base "-" 0)))
+            (let ((a (if (= base "*") lo (text->int (if dash (text-slice base 0 dash) base))))
+                  (b (if (= base "*") hi (if dash (text->int (text-slice base (+ dash 1) (size base))) (if slash hi nil)))))
+              (let ((b2 (or2 b a)))
+                (if (if (nil? a) #t (if (nil? b2) #t (if (< a lo) #t (if (< hi b2) #t (< b2 a))))) nil
+                    (filter (fn (x) (= 0 (modn (- x a) step))) (range a (+ b2 1))))))))))))
+(def parse-cron (fn (t)
+  (let ((ws (filter (fn (w) (not (= w ""))) (text/split (text/trim t) " "))))
+    (if (if (< (count ws) 5) #t (< 6 (count ws))) nil
+        (let ((mi (cron-field (nth ws 0) 0 59)) (h (cron-field (nth ws 1) 0 23)) (dom (cron-field (nth ws 2) 1 31))
+              (mo (cron-field (nth ws 3) 1 12)) (dow (cron-field (nth ws 4) 0 7)))
+          (if (any? nil? (list mi h dom mo dow)) nil
+              (dict "minutes" (sort-by (fn (x) x) mi) "hours" (sort-by (fn (x) x) h) "dom" dom "months" mo
+                    "dow" (dedupe (map-list (fn (x) (if (= x 7) 0 x)) dow))
+                    "domStar" (= (nth ws 2) "*") "dowStar" (= (nth ws 4) "*")
+                    "zone" (if (= (count ws) 6) (nth ws 5) nil))))))))
+(def cron-day? (fn (c days)
+  (let ((ymd (civil-ymd days)))
+    (if (not (member? (second ymd) (get c "months"))) #f
+        (let ((dom-ok (member? (third ymd) (get c "dom"))) (dow-ok (member? (weekday days) (get c "dow"))))
+          (if (get c "domStar") (if (get c "dowStar") #t dow-ok)
+              (if (get c "dowStar") dom-ok (if dom-ok #t dow-ok))))))))
+;; the first fire strictly after `after` (UTC ms), or nil within 400 days
+(def cron-next (fn (c after)
+  (let ((off (* 60000 (zone-offset (get c "zone")))))
+    (let ((local (+ (+ after off) 60000)))
+      (let ((start-day (/ local 86400000)) (start-min (/ (modn local 86400000) 60000)))
+        (cron-scan c off start-day start-min 0))))))
+(def cron-scan (fn (c off day from i)
+  (if (< 400 i) nil
+      (let ((hit (if (cron-day? c day)
+                     (find-first (fn (m) (<= from m))
+                                 (fold append nil (map-list (fn (h) (map-list (fn (mi) (+ (* h 60) mi)) (get c "minutes"))) (get c "hours"))))
+                     nil)))
+        (if (some? hit) (- (+ (* day 86400000) (* hit 60000)) off)
+            (cron-scan c off (+ day 1) 0 (+ i 1)))))))
+
+;; schedule text -> (dict "kind" ...), or an error text
+(def parse-schedule (fn (t now)
+  (let ((s (text/trim (text-of t))))
+    (if (starts-with? s "cron ")
+        (let ((c (parse-cron (text-after s "cron "))))
+          (if (nil? c) "cron needs five fields (minute hour day month weekday) and an optional zone, e.g. cron 0 9 * * 1-5 Europe/Vienna"
+              (assoc c "kind" "cron")))
+        (if (starts-with? s "at ")
+            (let ((at (parse-iso (text/trim (text-after s "at ")))))
+              (if (nil? at) "at needs an ISO time, e.g. at 2026-12-01T09:00:00Z" (dict "kind" "at" "at" at)))
+            (if (starts-with? s "in ")
+                (let ((ms (span-ms (text-after s "in "))))
+                  (if (nil? ms) "in needs a span such as 30m, 2h or 1d" (dict "kind" "at" "at" (+ now ms))))
+                (if (starts-with? s "every ")
+                    (let ((ms (span-ms (text-after s "every "))))
+                      (if (nil? ms) "every needs a span such as 15m, of at least 1s" (dict "kind" "every" "ms" ms)))
+                    "schedule is cron …, at <ISO time>, in <span> or every <span>")))))))
+
+(def schedule-next (fn (sch after)
+  (let ((k (get sch "kind")))
+    (if (= k "cron") (cron-next sch after)
+        (if (= k "at") (get sch "at")
+            (if (= k "every") (+ after (get sch "ms")) nil))))))
+
+(def trigger-words (fn (a)
+  (let ((sch (get a "schedule")))
+    (if sch (get a "scheduleText")
+        (if (get a "event") (str (list "on " (get a "event") (if (get a "where") (cat " where " (get a "where")) "")))
+            (if (get a "condition") (get a "condition")
+                (if (get a "ask") (cat "script: " (cut (get a "ask") 80)) "manual")))))))
+
+; ---- events other automations can follow
+
+(def auto-events '(("conversations.finished" "a conversation's run ended with its answer: conversation, agent, kind")
+                   ("conversations.created" "a conversation started: conversation, agent, kind")
+                   ("landing.landed" "the lander landed a branch: conversation")
+                   ("landing.failed" "the lander refused a branch: conversation")
+                   ("automations.fired" "an automation fired: id, name")
+                   ("automations.escalated" "an automation escalated: id, name")))
+
+(def where-match? (fn (where data)
+  (if (nil? where) #t
+      (let ((eq (text/find where "=" 0)))
+        (if (nil? eq) #f
+            (let ((k (text/trim (text-slice where 0 eq))) (v (text/trim (text-slice where (+ eq 1) (size where)))))
+              (let ((want (if (= v "@ultimate") (int->text *standing*) (if (starts-with? v "#") (text-slice v 1 (size v)) v))))
+                (= (text-of (get-or data k "")) want))))))))
+
+;; events from an automation's own prompt runs are ignored (a run being
+;; created is not in its runs yet, so its kind and title tell)
+(def own-run? (fn (a c)
+  (if (= (type-of c) 'int)
+      (if (conv-exists? c)
+          (if (= (conv-field c 'kind) 'automation) (starts-with? (or2 (conv-field c 'title) "") (cat (get a "name") " · ")) #f)
+          #f)
+      #f)))
+(def domain-event! (fn (name data)
+  (each (fn (a)
+          (if (if (= (get a "event") name) (if (get a "enabled") (where-match? (get a "where") data) #f) #f)
+              (if (own-run? a (get-or data "conversation" 0)) nil
+                  (fire-auto! a (say (list name " " (json-emit data)))))
+              nil))
+        (autos))))
+
+;; A watcher that ends its turn while its script is still being written or
+;; investigated escalates it with its last answer; the script stops failed.
+(def watcher-turn-ended (fn (c)
+  (let ((a (find-first (fn (a) (= (get a "watcher") c)) (autos))))
+    (if (if a (member? (get a "state") '("writing" "investigating")) #f)
+        (begin (put-auto! (assoc (assoc a "state" "failed") "enabled" #f))
+               (escalate! (auto-of (get a "id")) (cat "the watcher ended its turn without resuming: " (first-line (or2 (final-answer c) "(no answer)")))))
+        nil))))
+(on 'turn-end (fn (c)
+  (if (conv-exists? c)
+      (begin (auto-run-finished c)
+             (watcher-turn-ended c)
+             (domain-event! "conversations.finished" (dict "conversation" c "agent" (or2 (conv-field c 'agent) "") "kind" (symbol->text (conv-field c 'kind)))))
+      nil)))
+(on 'conv (fn (c) (domain-event! "conversations.created" (dict "conversation" c "agent" (or2 (conv-field c 'agent) "") "kind" (symbol->text (conv-field c 'kind))))))
+(on 'commit (fn (record)
+  (if (= (car record) 'landing)
+      (let ((sub (get (st 'subs) (second record))))
+        (domain-event! (if (= (third record) 'landed) "landing.landed" "landing.failed")
+                       (dict "conversation" (if sub (get sub 'conv) 0))))
+      nil)))
+
+; ---- firing
+
+(def subscriber-conv (fn (s) (if (= (text-of s) "@ultimate") *standing* (child-id s))))
+(def wake-subscribers! (fn (a text)
+  (each (fn (s) (let ((c (subscriber-conv s)))
+                  (if (if c (conv-exists? c) #f)
+                      (with-sender (say (list "[automation " (get a "id") " · " (get a "name") "]")) (fn () (submit! c text "followUp")))
+                      nil)))
+        (get-or a "subscribers" nil))))
+
+(def recent-fires (fn (a now) (filter (fn (t) (< (- now t) 3600000)) (get-or a "fires" nil))))
+
+(def fire-auto! (fn (a text)
+  (let ((now (clock/epoch-ms)) (id (get a "id")))
+    (if (automation-held? a) nil
+        (let ((fires (recent-fires a now)))
+          (if (< 5 (count fires))
+              (begin (put-auto! (assoc (assoc a "enabled" #f) "state" "paused"))
+                     (stop-script! id)
+                     (escalate! (auto-of id) "Fired more than 6 times in an hour; paused"))
+              (let ((a2 (assoc a "fires" (cons now fires))))
+                (put-auto! (assoc a2 "lastFire" now))
+                (fire 'automation-fired (list id text))
+                (if (get a "prompt") (start-auto-run! (auto-of id) text)
+                    (wake-subscribers! a (say (list "[automations.fired] " (json-emit (dict "id" id "name" (get a "name") "text" (or2 text "")))))))
+                (domain-event! "automations.fired" (dict "id" id "name" (get a "name"))))))))))
+
+;; a prompt run: a fresh conversation per fire, labelled automation
+(def run-time-label (fn (now)
+  (let ((local (+ now (* 60000 (zone-offset nil)))))
+    (let ((secs (/ (modn local 86400000) 1000))) (say (list (pad2 (/ secs 3600)) ":" (pad2 (/ (modn secs 3600) 60))))))))
+(def start-auto-run! (fn (a text)
+  (let ((now (clock/epoch-ms)) (agent (or2 (get a "agent") "ultimate")))
+    (if (nil? (get *agents* agent)) (escalate! a (cat "no agent definition named " agent))
+        (let ((running (find-first (fn (r) (= (get r "status") "running")) (get-or a "runs" nil))))
+          (if running
+              (put-auto! (assoc a "runs" (take (cons (dict "at" now "status" "skipped" "answer" "a run was still going") (get-or a "runs" nil)) 50)))
+              (let ((c (new-conv 'automation agent (say (list (get a "name") " · " (run-time-label now))) nil nil nil *project*)))
+                (put-auto! (assoc a "runs" (take (cons (dict "conv" c "at" now "status" "running") (get-or a "runs" nil)) 50)))
+                (input c (cat (get a "prompt") (if (if text (not (= text "")) #f) (cat "\n\nFired: " text) ""))))))))))
+
+(def auto-run-finished (fn (c)
+  (if (= (conv-field c 'kind) 'automation)
+      (let ((a (find-first (fn (a) (any? (fn (r) (= (get r "conv") c)) (get-or a "runs" nil))) (autos))))
+        (if (nil? a) nil
+            (let ((answer (or2 (final-answer c) "")))
+              (put-auto! (assoc a "runs" (map-list (fn (r) (if (= (get r "conv") c) (assoc (assoc r "status" (if (= answer "") "failed" "done")) "answer" (first-line answer)) r))
+                                                   (get a "runs"))))
+              (wake-subscribers! a (if (= answer "") (say (list "[automations.finished] " (get a "name") ": Run failed: it ended without an answer"))
+                                       (say (list "[automations.finished] " (get a "name") ": " (clip answer 1500))))))))
+      nil)))
+
+(def escalate! (fn (a reason)
+  (if (nil? a) nil
+      (let ((text (say (list "[automations.escalated] " (get a "id") " · " (get a "name") ": " reason))))
+        (put-auto! (assoc a "escalated" reason))
+        (wake-subscribers! a text)
+        (if (member? "@ultimate" (get-or a "subscribers" nil)) nil (submit! *standing* text "followUp"))
+        (domain-event! "automations.escalated" (dict "id" (get a "id") "name" (get a "name")))))))
+
+; ---- the clock: schedules and context conditions
+
+(def context-percent (fn (c) (/ (* 100 (live-bytes c)) (max2 1 (get-or *settings* "transcriptBytes" 400000)))))
+(def condition-parts (fn (t)
+  (let ((ws (filter (fn (w) (not (= w ""))) (text/split (text/trim t) " "))))
+    (if (if (= (count ws) 4) (if (= (nth ws 0) "context") (= (nth ws 2) "above") #f) #f)
+        (let ((of (subscriber-conv (nth ws 1))) (above (text->int (nth ws 3))))
+          (if (if of (if above (if (< 0 above) (< above 100) #f) #f) #f) (list of above) nil))
+        nil))))
+
+(def tick-auto (fn (a now)
+  (if (not (get a "enabled")) nil
+      (let ((sch (get a "schedule")))
+        (if sch
+            (if (if (get a "next") (<= (get a "next") now) #f)
+                (begin (put-auto! (assoc a "next" (if (= (get sch "kind") "at") nil (schedule-next sch now))))
+                       (if (= (get sch "kind") "at") (set-auto! (get a "id") "enabled" #f) nil)
+                       (if (= (get sch "kind") "at") (set-auto! (get a "id") "state" "done") nil)
+                       (fire-auto! (auto-of (get a "id")) ""))
+                nil)
+            (if (get a "condition")
+                (let ((parts (condition-parts (get a "condition"))))
+                  (if (nil? parts) nil
+                      (let ((pct (context-percent (car parts))))
+                        (if (get a "armed")
+                            (if (if (< (second parts) pct) (< (get-or a "cooldownMs" 3600000) (- now (get-or a "crossed" 0))) #f)
+                                (begin (put-auto! (assoc (assoc a "armed" #f) "crossed" now))
+                                       (fire-auto! (auto-of (get a "id")) (say (list "context " pct "%"))))
+                                nil)
+                            (if (< pct (- (second parts) 10)) (set-auto! (get a "id") "armed" #t) nil)))))
+                nil))))))
+
+(def *scripts-revived* #f)
+(on 'tick (fn (now)
+  (if *scripts-revived* nil
+      (begin (def *scripts-revived* #t)
+             (each (fn (a) (if (if (get a "ask") (if (get a "enabled") (= (get a "state") "watching") #f) #f) (launch-script! a) nil)) (autos))))
+  (each (fn (a) (tick-auto a now)) (autos))
+  (poll-scripts now)))
+
+; ---- scripts: a watcher writes `run`; the supervisor runs it
+
+(def script-dir (fn (id) (str (list *home* "/automations/" id))))
+(def script-run (fn (id) (cat (script-dir id) "/run")))
+(def *script-procs* (dict))   ; id -> (dict 'h handle 'buf partial-line 'started ms 'done text-or-nil)
+
+(def append-log! (fn (id text)
+  (if (= text "") nil
+      (let ((path (cat (script-dir id) "/output.log")))
+        (let ((old (if (fs/exists? path) (fs/read path) "")))
+          (let ((all (cat old text)))
+            (fs/write path (if (< 262144 (size all)) (text-slice all (- (size all) 262144) (size all)) all))))))))
+
+(def launch-script! (fn (a)
+  (let ((id (get a "id")))
+    (stop-script! id)
+    (proc/run (list "mkdir" "-p" (cat (script-dir id) "/state")) nil nil 5000)
+    (let ((h (proc/spawn (list "/bin/sh" "-c" (str (list "export AUTOMATION_ID=" (sh-quote id) " AUTOMATION_STATE=" (sh-quote (cat (script-dir id) "/state")) "; exec ./run")))
+                         (script-dir id) nil)))
+      (def *script-procs* (assoc *script-procs* id (dict 'h h 'buf "" 'started (clock/epoch-ms) 'done nil)))
+      (append-log! id (say (list "--- started " (iso-utc (clock/epoch-ms)) "\n")))
+      (put-auto! (assoc (auto-of id) "state" "watching"))))))
+
+(def stop-script! (fn (id)
+  (let ((p (get *script-procs* id)))
+    (if p (begin (with-handler (* e) nil (proc/close (get p 'h))) (def *script-procs* (dissoc *script-procs* id))) nil))))
+
+(def script-line! (fn (id line)
+  (if (starts-with? line "FIRE")
+      (let ((a (auto-of id)))
+        (if a (begin (put-auto! (assoc a "failures" 0)) (fire-auto! (auto-of id) (text/trim (text-after line "FIRE")))) nil)
+        (let ((a2 (auto-of id)))
+          (if (if a2 (get-or a2 "once" #t) #f)
+              (begin (stop-script! id) (put-auto! (assoc (assoc a2 "state" "done") "enabled" #f)) (finish-watcher! a2))
+              nil)))
+      (if (starts-with? line "DONE")
+          (let ((p (get *script-procs* id))) (if p (def *script-procs* (assoc *script-procs* id (assoc p 'done (text/trim (text-after line "DONE"))))) nil))
+          nil))))
+
+(def poll-scripts (fn (now)
+  (each (fn (id)
+          (let ((p (get *script-procs* id)))
+            (let ((chunk (with-handler (* e) (dict 'out "" 'err "") (proc/read (get p 'h)))))
+              (append-log! id (cat (get chunk 'out) (get chunk 'err)))
+              (let ((all (cat (get p 'buf) (get chunk 'out))))
+                (let ((parts (text/split all "\n")))
+                  (def *script-procs* (assoc *script-procs* id (assoc p 'buf (nth parts (- (count parts) 1)))))
+                  (each (fn (l) (script-line! id l)) (take parts (- (count parts) 1)))))
+              (let ((p2 (get *script-procs* id)))
+                (if (nil? p2) nil
+                    (let ((code (proc/status (get p2 'h))))
+                      (if (nil? code) nil (script-exited! id code p2 now))))))))
+        (map-keys *script-procs*))))
+
+(def script-exited! (fn (id code p now)
+  (with-handler (* e) nil (proc/close (get p 'h)))
+  (def *script-procs* (dissoc *script-procs* id))
+  (append-log! id (say (list "--- exited " code " at " (iso-utc now) "\n")))
+  (let ((a (auto-of id)))
+    (if (nil? a) nil
+        (if (if (some? (get p 'done)) (= code 0) #f)
+            (begin (put-auto! (assoc (assoc a "state" "done") "enabled" #f)) (finish-watcher! a))
+            (let ((failures (+ 1 (if (< 3600000 (- now (get p 'started))) 0 (get-or a "failures" 0)))))
+              (if (< 2 failures)
+                  (begin (put-auto! (assoc (assoc (assoc a "failures" failures) "state" "failed") "enabled" #f))
+                         (escalate! (auto-of id) (say (list "the script failed " failures " times in a row (exit " code ")"))))
+                  (begin (put-auto! (assoc (assoc a "failures" failures) "state" "investigating"))
+                         (brief-watcher! (auto-of id) (say (list "[automations.failed] The script exited with code " code " (failure " failures " of 3). Last output:\n"
+                                                                 (log-tail id 30) "\nRepair " (script-run id) ", run it by hand until one check succeeds, then (automation resume " id ").")))))))))))
+
+(def log-tail (fn (id n)
+  (let ((path (cat (script-dir id) "/output.log")))
+    (if (fs/exists? path) (let ((ls (lines (fs/read path)))) (unlines (drop-n ls (max2 0 (- (count ls) n))))) ""))))
+(def drop-n (fn (xs n) (if (if (< 0 n) (some? xs) #f) (drop-n (cdr xs) (- n 1)) xs)))
+
+(def watcher-brief (fn (a)
+  (say (list "Automation " (get a "id") " · " (get a "name") "\nAsk: " (get a "ask")
+             "\n\nWrite the executable script " (script-run (get a "id")) " (it starts in " (script-dir (get a "id")) ", not in a repository: pass "
+             *project* " or paths explicitly). Keep state in $AUTOMATION_STATE. Print FIRE <one line> when the condition is met"
+             (if (get-or a "once" #t) "; it then exits." "; keep watching, and print DONE <why> and exit 0 when nothing is left to watch.")
+             " Test it by hand until one check succeeds, then call (automation resume " (get a "id") ")."))))
+(def brief-watcher! (fn (a text)
+  (let ((w (get a "watcher")))
+    (if (if w (conv-exists? w) #f) (submit! w text "followUp") nil))))
+(def finish-watcher! (fn (a)
+  (let ((w (get a "watcher")))
+    (if (if w (conv-exists? w) #f) (if (busy? w) nil (commit (list 'status w 'concluded))) nil))))
+
+; ---- the tool
+
+(def kv-args (fn (xs acc)
+  (if (empty? xs) acc
+      (if (empty? (cdr xs)) (signal 'tool/arguments (cat "automation: no value for " (text-of (car xs))))
+          (kv-args (cdr (cdr xs)) (assoc acc (text-of (car xs)) (second xs)))))))
+
+(def as-list (fn (v) (if (nil? v) nil (if (= (type-of v) 'list) (map-list text-of v) (list (text-of v))))))
+(def receipt (fn (a now)
+  (say (list (get a "id") " · " (get a "name") " · " (trigger-words a) " · " (auto-state a)
+             (if (get a "next") (say (list " · next: " (iso-utc (get a "next")) ", " (from-now (get a "next") now))) "")
+             (if (get a "prompt") " · starts a prompt run" "")
+             (if (empty? (get-or a "subscribers" nil)) "" (cat " · wakes " (text/join (get a "subscribers") ", ")))))))
+(def auto-state (fn (a)
+  (if (= (get a "state") "failed") "failed"
+      (if (= (get a "state") "done") "done"
+          (if (not (get a "enabled")) "paused"
+              (or2 (get a "state") (if (get a "schedule") "scheduled" "watching")))))))
+
+(def auto-create (fn (caller kv now)
+  (let ((key (get kv "key")))
+    (let ((existing (if key (find-first (fn (a) (= (get a "key") (text-of key))) (autos)) nil)))
+      (if existing (ok (cat "Already exists: " (receipt existing now)))
+          (let ((triggers (filter (fn (k) (has-key? kv k)) '("schedule" "ask" "event" "condition"))))
+            (if (not (= (count triggers) 1)) (fail "automation create needs exactly one of schedule, ask, event or condition")
+                (let ((sch (if (has-key? kv "schedule") (parse-schedule (get kv "schedule") now) nil)))
+                  (if (= (type-of sch) 'string) (fail sch)
+                      (if (if (has-key? kv "condition") (nil? (condition-parts (text-of (get kv "condition")))) #f)
+                          (fail "condition is context <@name or #id> above <1-99>, e.g. context @ultimate above 80")
+                          (if (if (has-key? kv "event") (not (member? (text-of (get kv "event")) (map-list car auto-events))) #f)
+                              (fail (cat "unknown event; (automation events) lists them: " (text/join (map-list car auto-events) ", ")))
+                              (if (if (has-key? kv "agent") (nil? (get *agents* (text-of (get kv "agent")))) #f)
+                                  (fail (cat "no agent definition named " (text-of (get kv "agent"))))
+                                  (let ((subs (as-list (get kv "subscribers"))) (prompt (if (has-key? kv "prompt") (text-of (get kv "prompt")) nil)))
+                                    (let ((a (dict "id" (next-auto-id) "name" (text-of (get-or kv "name" (cut (or2 prompt (text-of (get-or kv "ask" "automation"))) 80)))
+                                                   "schedule" sch "scheduleText" (if sch (text/trim (text-of (get kv "schedule"))) nil)
+                                                   "next" (if sch (schedule-next sch now) nil)
+                                                   "event" (if (has-key? kv "event") (text-of (get kv "event")) nil)
+                                                   "where" (if (has-key? kv "where") (text-of (get kv "where")) nil)
+                                                   "condition" (if (has-key? kv "condition") (text-of (get kv "condition")) nil) "armed" #t
+                                                   "ask" (if (has-key? kv "ask") (text-of (get kv "ask")) nil)
+                                                   "once" (if (has-key? kv "once") (get kv "once") #t)
+                                                   "prompt" prompt "agent" (if (has-key? kv "agent") (text-of (get kv "agent")) nil)
+                                                   "subscribers" (if (if (nil? prompt) (empty? subs) #f) (list (if (= caller *standing*) "@ultimate" (say (list "#" caller)))) subs)
+                                                   "key" (if key (text-of key) nil) "owner" caller "enabled" #t "created" now)))
+                                      (if (get a "ask") (begin (put-auto! (assoc (assoc a "state" "writing") "enabled" #t)) (start-watcher! (auto-of (get a "id"))))
+                                          (put-auto! a))
+                                      (ok (cat "Created " (receipt (auto-of (get a "id")) now)))))))))))))))))
+
+(def start-watcher! (fn (a)
+  (let ((id (get a "id")))
+    (proc/run (list "mkdir" "-p" (cat (script-dir id) "/state")) nil nil 5000)
+    (let ((w (new-conv 'subagent "watcher" (cat "Watch: " (get a "name")) nil (get a "owner") nil (script-dir id))))
+      (put-auto! (assoc (auto-of id) "watcher" w))
+      (input w (watcher-brief (auto-of id)))
+      w))))
+
+(def require-auto (fn (kv) (let ((a (auto-of (text-of (get-or kv "id" ""))))) (if (nil? a) (signal 'tool/arguments (cat "no automation " (text-of (get-or kv "id" "")) "; (automation list) shows them")) a))))
+
+(def automation-op (fn (caller op kv now)
+  (if (= op "events") (ok (unlines (map-list (fn (e) (cat (car e) ": " (second e))) auto-events)))
+  (if (= op "list") (ok (let ((as (autos))) (if (empty? as) "No automations." (unlines (map-list (fn (a) (receipt a now)) as)))))
+  (if (= op "create") (auto-create caller kv now)
+  (let ((a (require-auto kv)) (id (text-of (get kv "id"))))
+    (if (if (= caller (get a "watcher")) (if (= op "resume") (not (get a "enabled")) #f) #f)
+        (fail "your owner stopped this automation; a watcher cannot resume it")
+    (if (= op "pause") (begin (stop-script! id) (put-auto! (assoc (auto-of id) "enabled" #f)) (ok (cat "Paused " (receipt (auto-of id) now))))
+    (if (= op "resume")
+        (if (get a "ask")
+            (if (not (fs/exists? (script-run id))) (fail (cat "no script yet at " (script-run id)))
+                (begin (put-auto! (assoc (assoc a "enabled" #t) "failures" (get-or a "failures" 0))) (launch-script! (auto-of id)) (ok (cat "Resumed " (receipt (auto-of id) now)))))
+            (if (if (get a "schedule") (if (= (get (get a "schedule") "kind") "at") (< (get (get a "schedule") "at") now) #f) #f)
+                (fail "this one-shot already fired; update its schedule first")
+                (begin (put-auto! (assoc (assoc (assoc a "enabled" #t) "state" nil) "next" (if (get a "schedule") (schedule-next (get a "schedule") now) nil)))
+                       (ok (cat "Resumed " (receipt (auto-of id) now))))))
+    (if (= op "run") (if (get a "ask") (begin (launch-script! a) (ok (cat "Relaunched " (receipt (auto-of id) now))))
+                         (begin (fire-auto! a "manual run") (ok (cat "Fired " (receipt (auto-of id) now)))))
+    (if (= op "runs") (ok (let ((rs (get-or a "runs" nil)))
+                            (if (empty? rs) "No runs yet."
+                                (unlines (map-list (fn (r) (say (list (if (get r "conv") (say (list "#" (get r "conv") " · ")) "") (iso-utc (get r "at")) " · " (get r "status")
+                                                                      (if (get r "answer") (cat " · " (get r "answer")) ""))))
+                                                   rs)))))
+    (if (= op "log") (ok (let ((t (log-tail id (min2 2000 (or2 (if (has-key? kv "lines") (get kv "lines") nil) 50))))) (if (= t "") "(no output yet)" t)))
+    (if (= op "abort") (let ((c (child-id (get kv "runId"))))
+                         (if (if c (any? (fn (r) (= (get r "conv") c)) (get-or a "runs" nil)) #f)
+                             (begin (stop! c) (commit (list 'ready c #f))
+                                    (put-auto! (assoc a "runs" (map-list (fn (r) (if (= (get r "conv") c) (assoc r "status" "aborted") r)) (get a "runs"))))
+                                    (ok (say (list "Aborted run #" c))))
+                             (fail "runId names none of this automation's runs")))
+    (if (= op "escalate") (begin (escalate! a (text-of (get-or kv "reason" "escalated"))) (ok (cat "Escalated " id)))
+    (if (= op "subscribe") (let ((who (text-of (get-or kv "to" (if (= caller *standing*) "@ultimate" (say (list "#" caller)))))))
+                             (put-auto! (assoc a "subscribers" (dedupe (append (get-or a "subscribers" nil) (list who)))))
+                             (ok (cat "Subscribed " (cat who (cat " to " id)))))
+    (if (= op "unsubscribe") (let ((who (text-of (get-or kv "to" (if (= caller *standing*) "@ultimate" (say (list "#" caller)))))))
+                               (if (if (nil? (get a "prompt")) (= (count (filter (fn (s) (not (= s who))) (get-or a "subscribers" nil))) 0) #f)
+                                   (fail "an automation without a prompt needs a subscriber; delete it instead")
+                                   (begin (put-auto! (assoc a "subscribers" (filter (fn (s) (not (= s who))) (get-or a "subscribers" nil))))
+                                          (ok (cat "Unsubscribed " (cat who (cat " from " id)))))))
+    (if (= op "delete") (begin (stop-script! id) (if (get a "watcher") (finish-watcher! a) nil) (commit (list 'auto-drop id))
+                               (ok (cat "Deleted " (cat id "; its files and conversations stay"))))
+    (if (= op "update") (auto-update a kv now)
+        (fail (cat "automation takes events, list, create, update, pause, resume, run, runs, log, abort, escalate, subscribe, unsubscribe or delete, not " op))))))))))))))))))))
+
+(def auto-update (fn (a kv now)
+  (let ((id (get a "id")))
+    (if (if (get a "ask") (any? (fn (k) (has-key? kv k)) '("schedule" "event" "condition")) #f) (fail "a script stays a script")
+        (let ((sch (if (has-key? kv "schedule") (parse-schedule (get kv "schedule") now) nil)))
+          (if (= (type-of sch) 'string) (fail sch)
+              (let ((a2 (fold (fn (acc k) (if (has-key? kv k) (assoc acc k (text-of (get kv k))) acc)) a '("name" "prompt" "agent" "where" "condition" "event"))))
+                (let ((a3 (if sch (assoc (assoc (assoc (assoc (assoc (assoc a2 "schedule" sch) "scheduleText" (text/trim (text-of (get kv "schedule")))) "next" (schedule-next sch now)) "event" nil) "condition" nil) "enabled" #t)
+                              (if (has-key? kv "event") (assoc (assoc a2 "schedule" nil) "next" nil)
+                                  (if (has-key? kv "condition") (assoc (assoc (assoc a2 "schedule" nil) "next" nil) "armed" #t) a2)))))
+                  (let ((a4 (if (has-key? kv "subscribers") (assoc a3 "subscribers" (as-list (get kv "subscribers"))) a3)))
+                    (if (if (get a "ask") (if (has-key? kv "ask") #t (has-key? kv "once")) #f)
+                        (begin (stop-script! id)
+                               (proc/run (list "rm" "-rf" (cat (script-dir id) "/state")) nil nil 5000)
+                               (put-auto! (assoc (assoc (assoc (assoc (assoc a4 "ask" (text-of (get-or kv "ask" (get a "ask")))) "once" (get-or kv "once" (get a "once"))) "failures" 0) "state" "writing") "enabled" #t))
+                               (brief-watcher! (auto-of id) (cat "[automations.writing] The ask changed; write the script again.\n\n" (watcher-brief (auto-of id))))
+                               (ok (cat "Updated " (receipt (auto-of id) now))))
+                        (begin (put-auto! a4) (ok (cat "Updated " (receipt (auto-of id) now))))))))))))))
+
+(deftool "automation" #f "- (automation op key value ...): durable automations. Ops: events, list, create, update, pause, resume, run, runs, log, abort, escalate, subscribe, unsubscribe, delete; keys after the op, e.g. (automation create name \"Standup\" schedule \"cron 0 9 * * 1-5 Europe/Vienna\" prompt \"Summarize yesterday.\"). Triggers, exactly one: schedule (cron M H DoM Mon DoW [Zone] · at <ISO> · in 30m · every 15m), event (see events) with where \"conversation=@ultimate\", condition \"context @ultimate above 80\", or ask \"…\" for a script a watcher writes. prompt starts a fresh run per fire; subscribers (\"@ultimate\" \"#12\") are woken; without either you subscribe. Others take id: (automation pause id \"A1\"), (automation log id \"A2\" lines 100), (automation abort id \"A1\" runId 14)."
+  (fn (ctx args)
+    (automation-op (get ctx 'conv) (text-of (car args)) (kv-args (cdr args) (dict)) (clock/epoch-ms))))
+
+;; The prompt names the enabled automations, so agents know what fires.
+(defprompt (fn (c)
+  (if (= (conv-field c 'kind) 'automation) ""
+      (let ((on (filter (fn (a) (get a "enabled")) (autos))))
+        (if (empty? on) ""
+            (str (list "<automations>\n" (unlines (map-list (fn (a) (cat "- " (receipt a (clock/epoch-ms)))) on)) "\n</automations>")))))))

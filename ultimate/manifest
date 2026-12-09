@@ -40,6 +40,7 @@ extensions/compaction.agel
 extensions/tester.agel
 extensions/recall.agel
 extensions/watchdog.agel
+extensions/automations.agel
 extensions/debug.agel
 extensions/mcp.agel
 extensions/secrets.agel

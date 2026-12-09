@@ -1,0 +1,14 @@
+; Replies for tests/automations.sh (the scripted provider).
+(ultimate
+  "```call\n(automation create name \"Daily\" schedule \"cron 0 9 * * 1-5 UTC\" subscribers (\"@ultimate\"))\n(automation create name \"Bad\" schedule \"cron 61 * * * *\")\n(automation create name \"Two\" schedule \"in 5m\" event \"conversations.finished\")\n(automation create name \"OnScout\" event \"conversations.finished\" where \"agent=scout\")\n(automation create name \"Ping\" schedule \"in 1s\" prompt \"Say pong.\" agent \"scout\" subscribers (\"@ultimate\"))\n(automation create name \"Flag\" ask \"Fire when flag.txt appears.\" subscribers (\"@ultimate\"))\n```"
+  "Created them."
+  "Noted."
+  "Noted."
+  "Noted."
+  "```call\n(automation list)\n(automation runs id \"A3\")\n(automation log id \"A4\")\n(automation pause id \"A1\")\n(automation delete id \"A2\")\n```"
+  "Listed."
+  "Noted.")
+(scout "pong")
+(watcher
+  "```call\n(bash \"printf '#!/bin/sh\\\\nwhile [ ! -f flag.txt ]; do sleep 0.2; done\\\\necho checked\\\\necho FIRE flag seen\\\\n' > run && chmod +x run && cat run\")\n(automation resume id \"A4\")\n```"
+  "The script waits for flag.txt and fires once.")
