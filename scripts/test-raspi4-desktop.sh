@@ -17,4 +17,16 @@ for asset in boot/desktop/assets/*; do
   python3 ./scripts/install-asset.py "$card" "${name%.*}" "$asset" >/dev/null
 done
 python3 ./scripts/install-program.py "$card" c-hello "$hello" >/dev/null
-python3 ./scripts/test-raspi4-desktop.py "$image" "$card"
+test -s "$image" || { printf '%s\n' "Agel desktop on the Raspberry Pi 4: no kernel image built" >&2; exit 1; }
+if ! python3 ./scripts/test-raspi4-desktop.py "$image" "$card"; then
+  # Say where it stopped: the image, then 20 s of the board's own serial
+  # output and QEMU's guest errors, then the CPU's registers.
+  printf '%s\n' "--- diagnostics: $(qemu-system-aarch64 --version | head -n 1)" >&2
+  ls -l "$image" >&2; (sha256sum "$image" 2>/dev/null || shasum -a 256 "$image") >&2
+  log=$(mktemp "${TMPDIR:-/tmp}/agel-pi-log.XXXXXX")
+  (sleep 20; printf 'info registers\nquit\n') | qemu-system-aarch64 -machine raspi4b -display none \
+    -serial file:"$log" -monitor stdio -d guest_errors,unimp \
+    -drive "file=$card,if=sd,format=raw" -kernel "$image" 2>&1 | grep -v "^Q[0-9]\|^FPCR\|^ *$" | tail -n 120 >&2
+  printf '%s\n' "--- serial (first 2000 bytes)" >&2; head -c 2000 "$log" >&2; rm -f "$log"
+  exit 1
+fi
