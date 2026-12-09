@@ -1,20 +1,166 @@
-; dictation: a mic button in the composer records speech and puts its
-; transcript at the cursor (the browser's speech recognition).
-(defextension "dictation" "A mic button in the composer: speak, and the transcript lands at the cursor." #t)
-(defcomposer (fn (c page) (str (list "<button type=\"button\" class=\"mic flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground\" title=\"Dictate (⌘ D)\" aria-label=\"Dictate\" data-action=\"dictate\">" (icon "mic" "size-3.5") "</button>"))))
-(defkey "mod+d" "action:dictate")
-(defclient "Ultimate.actions.dictate = (el) => {
-  const R = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const box = document.getElementById('composer-text'); if (!box) return;
-  const btn = el && el.classList ? el : document.querySelector('.mic');
-  if (!R) { alert('This browser has no speech recognition.'); return; }
-  if (Ultimate.rec) { Ultimate.rec.stop(); return; }
-  const r = new R(); r.interimResults = false; r.continuous = true; r.lang = navigator.language;
-  r.onresult = (e) => {
-    const text = [...e.results].slice(e.resultIndex).map((x) => x[0].transcript).join(' ');
-    const a = box.selectionStart, b = box.selectionEnd;
-    box.value = box.value.slice(0, a) + text + box.value.slice(b); box.focus();
-  };
-  r.onend = () => { Ultimate.rec = null; btn?.classList.remove('on'); };
-  Ultimate.rec = r; btn?.classList.add('on'); r.start();
-};")
+; dictation: a mic in the composer records speech and puts its transcript
+; at the cursor, unsent (the original's).
+;
+; The page records with MediaRecorder (webm/Opus, mp4 on Safari); while it
+; records the mic becomes Cancel, an elapsed clock and Stop, and a hairline
+; under the box shows the voice level. Stop sends the take here; Escape
+; cancels; a take stops itself after 5 minutes. The Talk shortcut is
+; Ctrl/⌘+Shift+Space; the cog sets Tap or Hold and the sound cues (a rising
+; tone at the start, a falling one at the end).
+;
+; Transcription runs as a background job, so the server never waits on it:
+; with "dictation": {"command": "..."} in the user's settings.json the take
+; is written to a temp file and `sh -c '<command> "$1"'` gets its path (the
+; trimmed stdout is the text; no key needed, no fallback); otherwise the
+; OPENAI_API_KEY secret posts it to OpenAI's audio/transcriptions with
+; gpt-4o-mini-transcribe (the key goes on curl's stdin, never in argv). Takes
+; up to 8 MB; 120 s without an answer fails the take.
+(defextension "dictation" "A mic in the composer: record, and the transcript lands at the cursor, unsent." #t)
+
+(def dictation-setting (fn (key) (let ((d (get *settings* "dictation"))) (if (= (type-of d) 'map) (get-or d key nil) nil))))
+(def dictation-command (fn () (let ((c (dictation-setting "command"))) (if (if c (not (= (text/trim (text-of c)) "")) #f) (text-of c) nil))))
+(def openai-key (fn () (with-handler (* p) nil (let ((k (secret "OPENAI_API_KEY"))) (if (if k (not (= k "")) #f) k nil)))))
+(def dictation-status (fn ()
+  (if (dictation-command) (dict "available" #t "local" #t)
+      (if (openai-key) (dict "available" #t "local" #f)
+          (dict "available" #f "reason" "Add OPENAI_API_KEY in Secrets, or set a local transcriber (\"dictation\": {\"command\": ...} in ~/.ultimate/settings.json).")))))
+
+; ---- takes: take -> (state text-or-reason started handle)
+
+(def *takes* (dict))
+(def *take-next* 0)
+(def take-dir (fn (id) (path-join *home* (say (list "dictation/take-" id)))))
+(def take-ext (fn (mime) (if (contains? (text-of mime) "mp4") "mp4" (if (contains? (text-of mime) "ogg") "ogg" (if (contains? (text-of mime) "wav") "wav" "webm")))))
+(def take-done! (fn (id state text)
+  (let ((t (get *takes* id)))
+    (if (if t (= (car t) 'running) #f)
+        (begin (def *takes* (assoc *takes* id (list state text (third t) nil)))
+               (proc/run (list "rm" "-rf" (take-dir id)) nil nil 5000))
+        nil))))
+
+(def start-take! (fn (audio mime)
+  (def *take-next* (+ *take-next* 1))
+  (let ((id *take-next*) (dir (take-dir *take-next*)) (file (cat "recording." (take-ext mime))))
+    (proc/run (list "mkdir" "-p" dir) nil nil 5000)
+    (fs/write (path-join dir "audio.b64") audio)
+    (let ((decode (str (list "base64 -d < audio.b64 > " file " 2>/dev/null || base64 -D < audio.b64 > " file "; rm -f audio.b64; "))))
+      (let ((h (if (dictation-command)
+                   (start-job (list "sh" "-c" (str (list decode "sh -c " (sh-quote (cat (dictation-command) " \"$1\"")) " sh " file))) dir nil
+                              (fn (out err code)
+                                (if (= code 0)
+                                    (let ((t (text/trim out))) (if (= t "") (take-done! id 'failed "The local transcriber printed nothing.") (take-done! id 'done t)))
+                                    (take-done! id 'failed (cat "The local transcriber failed: " (cut (text/trim err) 300))))))
+                   (start-job (list "sh" "-c" (str (list decode "curl -sS --max-time 120 -H @- -F model=gpt-4o-mini-transcribe -F file=@" file " https://api.openai.com/v1/audio/transcriptions")))
+                              dir (cat "Authorization: Bearer " (cat (openai-key) "\n"))
+                              (fn (out err code)
+                                (let ((j (with-handler (* p) nil (json-parse out))))
+                                  (if (if (= (type-of j) 'map) (has-key? j "text") #f) (take-done! id 'done (text/trim (text-of (get j "text"))))
+                                      (take-done! id 'failed (cat "OpenAI did not transcribe it: "
+                                                                  (cut (text/trim (if (= (type-of j) 'map) (agel/print (get-or j "error" j)) (cat out err))) 300))))))))))
+        (def *takes* (assoc *takes* id (list 'running nil (clock/epoch-ms) h)))
+        id)))))
+
+(on 'tick (fn (now)
+  (each (fn (id) (let ((t (get *takes* id)))
+                   (if (if (= (car t) 'running) (< 120000 (- now (third t))) #f)
+                       (begin (if (fourth t) (proc/kill (fourth t)) nil) (take-done! id 'failed "No answer in 120 s."))
+                       (if (if (not (= (car t) 'running)) (< 600000 (- now (third t))) #f) (def *takes* (dissoc *takes* id)) nil))))
+        (map-keys *takes*))))
+
+(defroute "/api/dictation/status" (fn (request) (json-response 200 (dictation-status))))
+(def take-response (fn (request)
+  (let ((t (get *takes* (text->int (text-of (get-or (get request 'query) "take" "0"))))))
+    (if (nil? t) (json-response 404 (dict "error" "No such take."))
+        (if (= (car t) 'running) (json-response 200 (dict "pending" #t))
+            (if (= (car t) 'done) (json-response 200 (dict "text" (second t))) (json-response 200 (dict "error" (second t)))))))))
+(defroute "/api/transcribe" take-response)
+(defpostroute "/api/transcribe" (fn (request)
+  (let ((b (with-handler (* p) nil (json-parse (get request 'body)))))
+    (if (not (= (type-of b) 'map)) (json-response 400 (dict "error" "Send {audio, mimeType}."))
+        (let ((audio (text-of (get-or b "audio" ""))))
+          (if (= audio "") (json-response 400 (dict "error" "The take is empty."))
+          (if (< 11200000 (size audio)) (json-response 413 (dict "error" "Takes up to 8 MB."))
+          (if (not (get (dictation-status) "available")) (json-response 400 (dict "error" (get (dictation-status) "reason")))
+              (json-response 200 (dict "take" (start-take! audio (get-or b "mimeType" "audio/webm"))))))))))))
+
+; ---- the composer
+
+(def mic-class "mic flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground")
+(defcomposer (fn (c page)
+  (let ((st (dictation-status)))
+    (str (list "<span class=\"dictation inline-flex items-center\" data-dictation>"
+               "<button type=\"button\" class=\"" mic-class (if (get st "available") "" " opacity-50") "\" title=\""
+               (if (get st "available") "Dictate (Ctrl/⌘ ⇧ Space)" (e (get st "reason"))) "\" aria-label=\"Dictate\" data-action=\"dictate\""
+               (if (get st "available") "" " data-unavailable") ">" (icon "mic" "size-3.5") "</button>"
+               "<span class=\"dict-rec\" hidden><button type=\"button\" class=\"dict-cancel\" data-action=\"dictate-cancel\" aria-label=\"Cancel dictation\">✕</button>"
+               "<span class=\"dict-clock mono\">0:00</span><button type=\"button\" class=\"dict-stop\" data-action=\"dictate\" aria-label=\"Stop and transcribe\">■</button></span>"
+               "<span class=\"dict-busy mono\" hidden>transcribing…</span>"
+               "<button type=\"button\" class=\"dict-cog\" data-action=\"dictate-settings\" aria-label=\"Dictation settings\" title=\"Dictation settings\">" (icon "settings" "size-3") "</button>"
+               "<span class=\"dict-menu\" hidden><label><input type=\"radio\" name=\"dict-mode\" value=\"tap\"" (if (= (choice "dictation-talk" "tap") "tap") " checked" "") "> Tap to start and stop</label>"
+               "<label><input type=\"radio\" name=\"dict-mode\" value=\"hold\"" (if (= (choice "dictation-talk" "tap") "hold") " checked" "") "> Hold to talk</label>"
+               "<label><input type=\"checkbox\" name=\"dict-cues\"" (if (= (choice "dictation-cues" "yes") "") "" " checked") "> Sound cues</label>"
+               "<span class=\"muted\">" (if (get st "local") "Transcribed locally." (if (get st "available") "Transcribed by OpenAI." "Not set up: ask @ultimate to set up a local transcriber, or add OPENAI_API_KEY.")) "</span></span>"
+               "</span>")))))
+
+(defkey "mod+shift+ " "action:dictate")   ; space: the key name is " "
+
+(defclient "(() => {
+  const D = Ultimate.dictation = { rec: null, stream: null, chunks: [], started: 0, timer: null, cancel: false, meter: null };
+  const box = () => document.getElementById('composer-text');
+  const root = () => document.querySelector('[data-dictation]');
+  const cuesOn = () => root()?.querySelector('[name=dict-cues]')?.checked !== false;
+  const tone = (up) => { if (!cuesOn()) return; try { const a = new AudioContext(), o = a.createOscillator(), g = a.createGain();
+    o.frequency.setValueAtTime(up ? 520 : 780, a.currentTime); o.frequency.exponentialRampToValueAtTime(up ? 780 : 520, a.currentTime + 0.12);
+    g.gain.setValueAtTime(0.06, a.currentTime); g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + 0.18);
+    o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + 0.2); } catch (e) {} };
+  const show = (state) => { const r = root(); if (!r) return;
+    r.querySelector('.mic').hidden = state !== 'idle'; r.querySelector('.dict-rec').hidden = state !== 'rec'; r.querySelector('.dict-busy').hidden = state !== 'busy'; };
+  const insert = (text) => { const b = box(); if (!b || !text) return; const a = b.selectionStart ?? b.value.length, z = b.selectionEnd ?? a;
+    const before = b.value.slice(0, a), after = b.value.slice(z);
+    const t = (before && !/\\s$/.test(before) ? ' ' : '') + text + (after && !/^\\s/.test(after) ? ' ' : '');
+    b.value = before + t + after; b.selectionStart = b.selectionEnd = (before + t).length; b.dispatchEvent(new Event('input', { bubbles: true })); b.focus(); };
+  const hairline = (v) => { const f = box()?.closest('form'); if (!f) return; let h = f.querySelector('.dict-level');
+    if (!h) { h = document.createElement('span'); h.className = 'dict-level'; f.appendChild(h); } h.style.transform = 'scaleX(' + v + ')'; h.hidden = v === 0; };
+  const stopAll = () => { clearInterval(D.timer); D.timer = null; if (D.meter) { D.meter.close?.(); D.meter = null; } hairline(0);
+    D.stream?.getTracks().forEach((t) => t.stop()); D.stream = null; };
+  const transcribe = async (blob) => { show('busy');
+    try { const audio = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.readAsDataURL(blob); });
+      const res = await fetch('/api/transcribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ audio, mimeType: blob.type }) }).then((r) => r.json());
+      if (res.error) throw new Error(res.error);
+      for (;;) { await new Promise((ok) => setTimeout(ok, 400));
+        const s = await fetch('/api/transcribe?take=' + res.take).then((r) => r.json());
+        if (s.pending) continue; if (s.error) throw new Error(s.error); insert(s.text); break; }
+    } catch (e) { Ultimate.toast?.(e.message) ?? alert(e.message); } finally { show('idle'); } };
+  const start = async () => {
+    const r = root(); if (r?.querySelector('.mic[data-unavailable]')) { Ultimate.toast?.(r.querySelector('.mic').title); return; }
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { alert('Recording needs a secure page (localhost or the tailnet URL).'); return; }
+    try { D.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { alert('No microphone: ' + e.message); return; }
+    const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
+    D.rec = new MediaRecorder(D.stream, type ? { mimeType: type } : {}); D.chunks = []; D.cancel = false;
+    D.rec.ondataavailable = (e) => e.data.size && D.chunks.push(e.data);
+    D.rec.onstop = () => { const blob = new Blob(D.chunks, { type: D.rec.mimeType || type || 'audio/webm' }); const cancelled = D.cancel; D.rec = null; stopAll(); tone(false);
+      if (cancelled || !blob.size) show('idle'); else transcribe(blob); };
+    try { const a = new AudioContext(), src = a.createMediaStreamSource(D.stream), an = a.createAnalyser(); an.fftSize = 512; src.connect(an); D.meter = a;
+      const buf = new Uint8Array(an.fftSize); const loop = () => { if (!D.meter) return; an.getByteTimeDomainData(buf);
+        let m = 0; for (const v of buf) m = Math.max(m, Math.abs(v - 128)); hairline(Math.min(1, m / 64)); requestAnimationFrame(loop); }; loop(); } catch (e) {}
+    D.started = Date.now(); D.rec.start(250); tone(true); show('rec');
+    D.timer = setInterval(() => { const s = Math.floor((Date.now() - D.started) / 1000); const c = root()?.querySelector('.dict-clock'); if (c) c.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+      if (s >= 300) D.rec?.stop(); }, 250); };
+  Ultimate.actions.dictate = () => { if (D.rec) D.rec.stop(); else start(); };
+  Ultimate.actions['dictate-cancel'] = () => { if (D.rec) { D.cancel = true; D.rec.stop(); } };
+  Ultimate.actions['dictate-settings'] = (el) => { const m = root()?.querySelector('.dict-menu'); if (!m) return; m.hidden = !m.hidden;
+    if (!m.hidden) { const r = (el?.getBoundingClientRect ? el : root().querySelector('.dict-cog')).getBoundingClientRect(); m.style.bottom = (innerHeight - r.top + 6) + 'px'; m.style.right = Math.max(8, innerWidth - r.right) + 'px'; } };
+  document.addEventListener('change', (e) => { const t = e.target; if (!t.closest?.('[data-dictation]')) return;
+    if (t.name === 'dict-mode') fetch('/api/choose', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'dictation-talk', value: t.value }) });
+    if (t.name === 'dict-cues') fetch('/api/choose', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'dictation-cues', value: t.checked ? 'yes' : '' }) }); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && D.rec) { e.preventDefault(); e.stopImmediatePropagation(); D.cancel = true; D.rec.stop(); } }, true);
+  document.addEventListener('keyup', (e) => { const hold = root()?.querySelector('[name=dict-mode][value=hold]')?.checked;
+    if (hold && D.rec && (e.code === 'Space' || e.key === 'Shift' || e.key === 'Meta' || e.key === 'Control')) D.rec.stop(); });
+})();")
+
+(defcss ".dict-rec{display:inline-flex;align-items:center;gap:6px;font-size:11px}.dict-rec[hidden],.dict-busy[hidden],.dict-menu[hidden]{display:none}
+.dict-cancel,.dict-stop{border:0;background:transparent;color:var(--muted-foreground);cursor:pointer;font-size:12px;padding:2px 4px;border-radius:4px}.dict-stop{color:var(--destructive)}
+.dict-clock{color:var(--destructive);font-variant-numeric:tabular-nums}.dict-busy{font-size:11px;color:var(--muted-foreground)}
+.dict-cog{border:0;background:transparent;color:var(--muted-foreground);opacity:.5;cursor:pointer;padding:2px}.dict-cog:hover{opacity:1}
+.dict-menu{position:fixed;z-index:30;display:flex;flex-direction:column;gap:6px;min-width:15rem;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--popover,var(--card));font-size:12px;box-shadow:0 4px 16px rgba(0,0,0,.2)}
+.dict-level{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--brand);transform-origin:left;transition:transform 80ms linear}")
