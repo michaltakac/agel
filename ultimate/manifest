@@ -74,6 +74,7 @@ extensions/push.agel
 extensions/durable.agel
 extensions/cloud.agel
 extensions/showme.agel
+extensions/talk.agel
 extensions/dream.agel
 extensions/summaries.agel
 extensions/reflect.agel

@@ -255,7 +255,29 @@
     else if (e.shiftKey && e.key === "Enter") { const f = document.querySelector("[data-inbox-item] form.question"); if (f) { e.preventDefault(); f.requestSubmit(); } }
     else if (e.shiftKey && (e.key === "O" || e.key === "o")) { const a = document.querySelector("[data-inbox-item] [data-open-branch]"); if (a) { e.preventDefault(); a.click(); } }
   });
+  // Popovers sit above (or below) the control that opened them, as the
+  // original's do; a click outside the card or Esc closes them.
+  function placePopovers() {
+    document.querySelectorAll(".popover-layer").forEach((layer) => {
+      const card = layer.querySelector(".popover-card"); if (!card) return;
+      const trigger = document.querySelector('[data-popover-trigger="' + layer.dataset.popover + '"]');
+      if (!trigger) return;
+      const r = trigger.getBoundingClientRect(), w = card.offsetWidth, h = card.offsetHeight;
+      const left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w));
+      const below = r.top < h + 16;
+      card.style.left = (r.left < innerWidth / 2 ? Math.max(8, r.left) : left) + "px";
+      card.style.top = (below ? r.bottom + 6 : r.top - h - 6) + "px";
+    });
+  }
+  document.addEventListener("click", (e) => {
+    if (e.target.classList?.contains("popover-layer")) { e.preventDefault(); post("/api/dialog", { name: "" }); }
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && document.querySelector(".popover-layer")) { e.preventDefault(); e.stopImmediatePropagation(); post("/api/dialog", { name: "" }); }
+  }, true);
+  addEventListener("resize", placePopovers);
   function wire() {
+    placePopovers();
     tabsInit();
     const c = $("#composer-text");
     if (c && !c.dataset.wired) { c.dataset.wired = "1"; const d = localStorage.getItem("draft." + location.search); if (d && !c.value) c.value = d; grow(c); }

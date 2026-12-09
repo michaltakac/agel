@@ -119,6 +119,10 @@
              body
              (if (= button "") "" (str (list "<div style=\"display:flex;justify-content:flex-end;margin-top:14px\"><button class=\"btn primary\">" (e button) "</button></div>")))
              "</form></div>"))))
+;; A popover anchored to the control that opened it ([data-popover-trigger=name]),
+;; as the original's status-line and model popovers; outside clicks and Esc close it.
+(def popover-frame (fn (name body)
+  (str (list "<div class=\"overlay popover-layer\" data-popover=\"" name "\"><div class=\"popover-card w-80 rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg\">" body "</div></div>"))))
 (def select-html (fn (name options current)
   (str (list "<select" (attr "name" name) ">"
              (str (map-list (fn (o) (str (list "<option" (attr "value" (car o)) (if (= current (car o)) " selected" "") ">" (e (second o)) "</option>"))) options))
@@ -221,6 +225,12 @@
 (def grant (fn (tool agents) (def *grants* (append *grants* (list (list tool agents *current-ext*))))))
 (def granted? (fn (tool agent)
   (any? (fn (g) (if (= (car g) tool) (if (ext-on? (third g)) (if (= (second g) 'all) #t (member? agent (second g))) #f) #f)) *grants*)))
+
+;; Inbox items other extensions provide, as the original's InboxItems point:
+;; each render returns a list of dicts with 'key 'at 'conv 'tag 'title 'gist 'pane.
+(def *inbox-providers* nil)
+(def definbox (fn (items) (def *inbox-providers* (append *inbox-providers* (list (owned items))))))
+(def provided-inbox-items (fn () (fold (fn (acc f) (append acc (or2 (with-handler (* p) nil (f)) nil))) nil (live-fns *inbox-providers*))))
 
 (def *conv-headers* nil)
 (def defheader (fn (render) (def *conv-headers* (append *conv-headers* (list (owned render))))))

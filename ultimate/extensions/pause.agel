@@ -4,9 +4,35 @@
 
 (def paused? (fn () (if (ext-on? "pause") (choice "paused" #f) #f)))
 (defaction "pause" (fn (body page) (choose! "paused" (not (paused?))) (toast! (if (paused?) "Paused: nothing new starts until Play." "Playing."))))
-; Always on the status line, as the original's Pause button is.
-(defstatus (fn () (if (paused?) (str (list "<a href=\"#\" data-post=\"/api/pause\" data-pause=\"paused\" title=\"Paused: continue all work (⌘⇧P)\" class=\"-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70 text-amber-700 dark:text-amber-300\">" (icon "play" "size-3") "<span class=\"max-md:hidden\">Paused · continue</span></a>"))
-                      (if (ext-on? "pause") (str (list "<a href=\"#\" data-post=\"/api/pause\" data-pause=\"running\" title=\"Pause or continue all work (⌘⇧P)\" class=\"-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70\">" (icon "pause" "size-3") "<span class=\"max-md:hidden\">Pause</span></a>")) ""))))
+;; What still runs: each conversation's model response or tool, and since when.
+(def running-tasks (fn ()
+  (map-list (fn (c) (let ((op (get *inflight* c))) (list c (if (= (get op 'kind) 'model) "model response" (or2 (get op 'name) (symbol->text (get op 'kind)))) (get op 'started))))
+            (map-keys *inflight*))))
+(def pause-chip-class "-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70")
+; Always on the status line, as the original's: a quiet Pause; while work
+; still runs after Pause, "Pausing… N tasks running"; then "Paused · safe"
+; with Play next to it. The chip opens a popover with the running tasks.
+(defstatus (fn ()
+  (if (not (ext-on? "pause")) ""
+      (let ((n (count (map-keys *inflight*))))
+        (if (paused?)
+            (str (list "<button type=\"button\" data-popover-trigger=\"pause\" data-post=\"/api/dialog\" data-arg-name=\"pause\" data-pause=\"" (if (< 0 n) "pausing" "paused") "\" title=\"Pause or continue all work\" class=\"" pause-chip-class " text-amber-700 dark:text-amber-300\">"
+                       (if (< 0 n) (str (list (icon "hourglass" "size-3") "<span>Pausing… " n " task" (if (= n 1) "" "s") " running</span>")) (str (list (icon "pause" "size-3") "<span>Paused · safe</span>")))
+                       "</button><a href=\"#\" data-post=\"/api/pause\" title=\"Continue all work (⌘⇧P)\" class=\"" pause-chip-class " text-foreground\">" (icon "play" "size-3") "Play</a>"))
+            (str (list "<button type=\"button\" data-popover-trigger=\"pause\" data-post=\"/api/dialog\" data-arg-name=\"pause\" data-pause=\"running\" title=\"Pause or continue all work\" class=\"" pause-chip-class "\">" (icon "pause" "size-3") "<span class=\"max-md:hidden\">Pause</span></button>")))))))
+(defdialog "pause" (fn (page)
+  (let ((tasks (running-tasks)) (now (clock/ms)))
+    (popover-frame "pause"
+      (str (list "<div class=\"flex items-center gap-2 text-[13px] font-medium\">" (icon (if (paused?) "pause" "play") "size-3.5 text-muted-foreground")
+                 (if (paused?) (if (empty? tasks) "Paused · safe" "Pausing…") "Running") "</div>"
+                 "<p class=\"mt-1 text-[12px] text-muted-foreground\">" (if (paused?) "Running work finishes on its own; nothing new starts until Play. Messages you send queue."
+                                                                         "Pause lets running work finish and starts nothing new until Play. Nothing is killed.") "</p>"
+                 (if (empty? tasks) "<p class=\"mt-2 font-mono text-[11px] text-muted-foreground/70\">Nothing running.</p>"
+                     (str (list "<ul class=\"mt-2 flex flex-col gap-1 font-mono text-[11px]\">"
+                                (str (map-list (fn (t) (str (list "<li class=\"flex items-center gap-2\"><span class=\"text-muted-foreground/70\">#" (car t) "</span><span class=\"truncate text-foreground/85\">" (e (second t)) "</span><span class=\"ml-auto tabular-nums text-muted-foreground\">" (/ (- now (third t)) 1000) "s</span></li>"))) tasks))
+                                "</ul>")))
+                 "<div class=\"mt-3 flex justify-end\"><button type=\"button\" data-post=\"/api/pause\" class=\"inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[12px] font-medium text-primary-foreground hover:bg-primary/90\">"
+                 (if (paused?) (str (list (icon "play" "size-3") "Play")) (str (list (icon "pause" "size-3") "Pause"))) "</button></div>"))))))
 (defcommand "Ultimate" "Pause or play everything" "post:/api/pause" "⌘ ⇧ P")
 (defkey "mod+shift+p" "post:/api/pause")
 (defhold paused?)

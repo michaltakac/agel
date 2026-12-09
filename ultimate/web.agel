@@ -81,7 +81,7 @@
                         "system" "What every agent is doing, and everything recorded, live" "review" "Local diffs: uncommitted changes, commits, branches and landings"
                         "memory" "What every new branch starts from: decisions, facts, lessons and archived features"))
 (def render-topbar (fn (page)
-  (let ((surface (get page 'surface)) (inbox (count (open-questions))))
+  (let ((surface (get page 'surface)) (inbox (count (inbox-entries))))
     (str (list "<header class=\"topbar flex h-9 shrink-0 items-center gap-3 overflow-hidden border-b border-border/70 bg-sidebar pr-3 font-mono text-[11.5px] text-muted-foreground\" id=\"topbar\" data-ui=\"titlebar\">"
                "<div class=\"flex min-w-0 flex-1 items-center overflow-hidden whitespace-nowrap\"><div class=\"flex min-w-0 items-center gap-2 overflow-hidden pr-3 pl-3 md:shrink-0 md:pr-2 md:w-(--sidebar-width,18rem)\">"
                "<a" (nav-attrs *standing*) " title=\"Talk to @ultimate\" data-ui=\"wordmark\" class=\"flex h-6 shrink-0 items-center gap-2 rounded-sm px-1.5 font-sans text-[11px] font-semibold tracking-[0.28em] text-brand transition-colors outline-none hover:bg-accent\">ULTIMATE</a>"
@@ -158,7 +158,7 @@
                  "<div class=\"flex flex-col gap-px\">" (str items) "</div></details>")))))
 
 (def render-sidebar (fn (page)
-  (let ((inbox (open-questions)) (view (get page 'view)) (queue (count (st 'queue))) (oldest (oldest-question-ms)))
+  (let ((inbox (inbox-entries)) (view (get page 'view)) (queue (count (st 'queue))) (oldest (oldest-question-ms)))
     (str (list
       "<aside id=\"sidebar\"" (if (member? (get page 'surface) (list "system" "review")) " hidden" "") " class=\"relative flex shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground\"><div class=\"flex min-h-0 flex-1 flex-col overflow-y-auto\"><div class=\"flex flex-1 flex-col pb-2\">"
       ; the project block
@@ -199,7 +199,7 @@
       (side-section "Concluded" (map-list (fn (c) (side-item c page)) (filter (fn (c) (= (conv-field c 'status) 'concluded)) (branches))) #f)
       "</nav></div></div></aside>")))))
 (def oldest-question-ms (fn ()
-  (let ((ts (filter some? (map-list (fn (q) (asked-at (car q) (second q))) (open-questions)))))
+  (let ((ts (filter (fn (t) (if (some? t) (< 0 t) #f)) (map-list (fn (x) (get x 'at)) (inbox-entries)))))
     (if (empty? ts) nil (fold (fn (m t) (if (< t m) t m)) (car ts) ts)))))
 
 (def title-case (fn (s) (if (= s "") s (cat (upper-first s) (text-slice s 1 (size s))))))
@@ -259,20 +259,21 @@
           "<form class=\"question mt-3 overflow-hidden rounded-lg border border-border/70 bg-card/60\" data-ui=\"message-card-body\" data-undo data-form=\"/api/answer\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) ">"
           "<div data-questions-card><div class=\"flex items-center gap-2 px-3 pt-2.5 pb-1 font-mono text-[11px] text-muted-foreground\">" (icon "message-circle-question-mark" "size-3.5 text-brand")
           "<span class=\"text-foreground\">" (count qs) " question" (if (= (count qs) 1) "" "s") "</span></div>"
-          "<div class=\"space-y-0.5 px-1.5\">" (str (map-list (fn (i) (question-body id i (nth qs i))) (range 0 (count qs)))) "</div>"
+          "<div class=\"space-y-0.5 px-1.5\">" (str (map-list (fn (i) (question-body id i (nth qs i) (let ((d (draft-of id))) (if d (get (car d) i) nil)))) (range 0 (count qs)))) "</div>"
           "<div data-note-box class=\"px-3 pt-2\"><div class=\"group/keel relative flex w-full flex-col overflow-hidden border border-border transition-colors focus-within:border-foreground/25 rounded-md bg-background/40\">"
-          "<textarea name=\"note\" rows=\"1\" style=\"field-sizing: content;\" class=\"border-input placeholder:text-muted-foreground/60 focus-visible:border-ring focus-visible:ring-ring/40 aria-invalid:border-error data-disabled:opacity-60 h-auto block min-h-0 w-full resize-none rounded-none border-0 bg-transparent font-sans outline-none [grid-area:1/1] focus-visible:border-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-60 max-h-60 min-w-48 flex-1 px-3 py-1.5 text-[13px]\" placeholder=\"Anything else? Sent with your answers, or on its own…\"></textarea>"
+          "<textarea name=\"note\" rows=\"1\" style=\"field-sizing: content;\" class=\"border-input placeholder:text-muted-foreground/60 focus-visible:border-ring focus-visible:ring-ring/40 aria-invalid:border-error data-disabled:opacity-60 h-auto block min-h-0 w-full resize-none rounded-none border-0 bg-transparent font-sans outline-none [grid-area:1/1] focus-visible:border-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-60 max-h-60 min-w-48 flex-1 px-3 py-1.5 text-[13px]\" placeholder=\"Anything else? Sent with your answers, or on its own…\">" (let ((d (draft-of id))) (if d (e (second d)) "")) "</textarea>"
           "<span class=\"pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden transition-colors bg-brand/0 group-focus-within/keel:bg-brand/70\"></span></div></div>"
           "<div class=\"flex flex-wrap items-center gap-2 px-3 pt-2 pb-2.5\"><span class=\"qhint flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[10px] text-muted-foreground/80 max-md:hidden\">"
           "<span class=\"flex items-center gap-1\">" (kbd "a") (kbd "b") "choose</span><span class=\"flex items-center gap-1\">" (kbd "↵") "send</span><span class=\"flex items-center gap-1\">" (kbd "/") "note</span><span class=\"flex items-center gap-1\">" (kbd "esc") "clear</span></span>"
           "<span class=\"undo-hint font-mono text-[10px] text-muted-foreground/80\">esc undo · ↵ send now</span>"
           "<span class=\"ml-auto flex flex-wrap items-center justify-end gap-1.5\">"
-          "<a" (nav-attrs c) " data-talk-it-through title=\"Talk this question through in the branch that asked it\" class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 text-muted-foreground\">" (icon "git-fork" "text-brand") "Talk it through</a>"
+          "<button type=\"button\" data-talk-it-through data-post=\"/api/talk-question\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) " title=\"Talk this question through in a side chat forked from the agent that asked it\" class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 text-muted-foreground\">" (icon "git-fork" "text-brand") "Talk it through</button>"
           "<button type=\"button\" title=\"Close it without an answer; the agent gets a note\" data-post=\"/api/dismiss\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) " class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\">Dismiss</button>"
           "<button type=\"button\" data-undo-cancel class=\"undo-btn inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\">Undo</button>"
           "<button class=\"send-btn inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 bg-primary text-primary-foreground hover:bg-primary/90 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 relative isolate touch-manipulation overflow-hidden select-none [-webkit-touch-callout:none] max-md:h-11 max-md:px-4\" title=\"Send with a moment to undo\">Send</button></span></div></div>"
           "<footer class=\"flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 px-3 py-1.5 font-mono text-[11px] text-muted-foreground\"><span class=\"rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300\">awaiting your reply</span></footer></form>"))))))
 
+(def draft-of (fn (call) (get (map-of 'drafts) call)))
 (def letters (list "a" "b" "c" "d" "e" "f" "g" "h" "i"))
 
 (def option-row (fn (key-html body pick)
@@ -281,18 +282,18 @@
              (if pick "<span class=\"pick mt-0.5 shrink-0 rounded-full border border-brand/30 bg-brand/10 px-1.5 py-px font-mono text-[10px] text-brand\">my pick</span>" "") "</label>"))))
 (def option-key (fn (letter)
   (str (list "<span class=\"q-key mt-px flex size-5 shrink-0 items-center justify-center border font-mono text-[10px] transition-colors duration-150 rounded-full border-border bg-background/60 text-muted-foreground\"><span class=\"q-letter\">" letter "</span>" (icon "check" "q-check size-3") "</span>"))))
-(def question-body (fn (id i q)
-  (str (list "<div data-question=\"" i "\"><fieldset class=\"min-w-0 rounded-md border duration-200 border-border/80 bg-background/50\"><legend class=\"sr-only\">" (e (get q 'q)) "</legend>"
+(def question-body (fn (id i q drafted)
+  (str (list "<div data-question=\"" i "\"><fieldset class=\"relative min-w-0 rounded-md border duration-200 border-border/80 bg-background/50\"><legend class=\"sr-only\">" (e (get q 'q)) "</legend>"
              "<div class=\"flex w-full items-center gap-2.5 px-2.5 py-2 text-left\"><span class=\"flex size-5 shrink-0 items-center justify-center rounded-full font-mono text-[10px] bg-brand/15 text-brand\">" (+ i 1) "</span>"
              "<span class=\"min-w-0 flex-1 text-[13px] leading-snug text-foreground\">" (e (get q 'q)) "</span></div>"
              "<div class=\"grid content-start gap-1.5 px-2.5 pt-0.5 pb-2.5\">"
              (if (empty? (get q 'options))
-                 (str (list "<input type=\"text\"" (attr "name" (say (list "a" i))) " placeholder=\"Your answer…\" class=\"rounded-md border border-border/70 bg-background/40 px-2.5 py-2 text-[13px] outline-none focus:border-foreground/25\">"))
+                 (str (list "<input type=\"text\"" (attr "name" (say (list "a" i))) (if (some? drafted) (attr "value" drafted) "") " placeholder=\"Your answer…\" class=\"rounded-md border border-border/70 bg-background/40 px-2.5 py-2 text-[13px] outline-none focus:border-foreground/25\">"))
                  (str (list (str (map-list (fn (j) (let ((opt (nth (get q 'options) j)))
-                                                     (option-row (str (list "<input type=\"radio\" hidden" (attr "name" (say (list "a" i))) (attr "value" opt) (if (= j (get q 'pick)) " checked" "") ">" (option-key (nth letters j))))
+                                                     (option-row (str (list "<input type=\"radio\" hidden" (attr "name" (say (list "a" i))) (attr "value" opt) (if (if (some? drafted) (= opt drafted) (= j (get q 'pick))) " checked" "") ">" (option-key (nth letters j))))
                                                                  (str (list "<span class=\"text-foreground\">" (e opt) "</span>")) (= j (get q 'pick)))))
                                            (range 0 (count (get q 'options)))))
-                            (option-row (option-key "o") (str (list "<input type=\"text\"" (attr "name" (say (list "o" i))) " placeholder=\"Something else…\" class=\"w-full border-0 bg-transparent p-0 text-[13px] text-foreground outline-0 placeholder:text-muted-foreground\">")) #f))))
+                            (option-row (option-key "o") (str (list "<input type=\"text\"" (attr "name" (say (list "o" i))) (if (if (some? drafted) (not (member? drafted (get q 'options))) #f) (attr "value" drafted) "") " placeholder=\"Something else…\" class=\"w-full border-0 bg-transparent p-0 text-[13px] text-foreground outline-0 placeholder:text-muted-foreground\">")) #f))))
              "</div></fieldset></div>"))))
 
 (def results-by-call (fn (tool-entries)
@@ -430,7 +431,7 @@
 (def usage-of (fn (c) (or2 (conv-field c 'usage) (list 0 0 0 0 0 0))))
 
 (def render-status-line (fn (c)
-  (let ((u (usage-of c)) (waiting (count (open-questions))))
+  (let ((u (usage-of c)) (waiting (count (inbox-entries))))
     (let ((prompt (+ (car u) (third u) (fourth u))) (w (context-window (conv-model c))))
       (str (list "<div class=\"status-line flex items-center gap-3 overflow-hidden pt-1.5 font-mono text-[11px] whitespace-nowrap text-muted-foreground empty:hidden\" id=\"status-line\">"
                  (if (< 0 waiting) (str (list "<a href=\"?surface=inbox\" data-nav class=\"flex items-center gap-1.5 transition-colors hover:text-foreground max-md:hidden\">" (icon "hourglass" "size-3 text-amber-700/80 dark:text-amber-300/70") waiting " waiting</a>")) "")
@@ -445,10 +446,9 @@
 ; included), else 200k.
 (def *windows* (dict))
 (def context-window (fn (model)
-  (or2 (get *windows* model)
-       (let ((w (catalog-window (window-id model))))
-         (def *windows* (assoc *windows* model w))
-         w))))
+  (let ((hit (get *windows* model))) (if hit hit (remember-window model (catalog-window (window-id model)))))))
+;; or2 evaluates both arguments, so the catalogue scan runs only on a miss here.
+(def remember-window (fn (model w) (def *windows* (assoc *windows* model w)) w))
 (def window-id (fn (model)
   (let ((m (let ((at (text/find model "/" 0))) (if at (text-slice model (+ at 1) (size model)) model))))
     (if (= m "haiku") "claude-haiku-5-5" (if (= m "sonnet") "claude-sonnet-5-5" (if (= m "opus") "claude-opus-5-5" (if (= m "fable") "claude-fable-5-2" m)))))))
@@ -560,38 +560,57 @@
     (if entry (text/trim (strip-calls (car (entry-payload entry)))) ""))))
 (def split-title (fn (text)
   (let ((at (text/find text "\n\n" 0))) (if at (list (text-slice text 0 at) (text/trim (text-slice text at (size text)))) (list text "")))))
+; Everything that waits on the user, oldest first: open questions and the
+; items extensions provide (definbox), as the original's Inbox.
+(def inbox-entries (fn ()
+  (sort-by (fn (x) (or2 (get x 'at) 0))
+           (append (map-list (fn (q) (dict 'key (cat "q:" (second q)) 'at (asked-at (car q) (second q)) 'conv (car q) 'tag "question" 'question q)) (open-questions))
+                   (provided-inbox-items)))))
+(def inbox-row-text (fn (x)
+  (if (get x 'question)
+      (let ((q (get x 'question)))
+        (let ((parts (split-title (asking-text (car q) (second q)))) (call (find-call (car q) (second q))))
+          (list (car parts) (let ((qq (with-handler (* p) nil (ask-questions (cdr (second call)))))) (if (empty? qq) "" (get (car qq) 'q))))))
+      (list (or2 (get x 'title) "") (or2 (get x 'gist) "")))))
+(def kind-tag (fn (tag) (str (list "<span class=\"shrink-0 rounded border border-border/70 px-1 font-mono text-[10px] leading-4 text-muted-foreground\">" (e tag) "</span>"))))
 (def render-inbox (fn (page)
-  (let ((qs (sort-by (fn (q) (or2 (asked-at (car q) (second q)) 0)) (open-questions))))
-    (let ((sel (or2 (find-first (fn (q) (= (car q) (get page 'item))) qs) (car qs))))
+  (let ((xs (inbox-entries)))
+    (let ((sel (or2 (find-first (fn (x) (= (get x 'key) (get page 'item))) xs) (car xs))))
       (str (list "<main id=\"main\" class=\"flex min-w-0 flex-1 flex-col\"><header class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-2\" id=\"conv-head\" data-ui=\"conversation-header\">"
                  "<button type=\"button\" data-action=\"sidebar\" aria-label=\"Toggle sidebar\" title=\"Toggle the sidebar (⌘B)\" class=\"" icon-button-class "\">" (icon "panel-left" "size-4") "</button>"
                  "<div class=\"flex min-w-0 items-center gap-2\"><span class=\"flex shrink-0 items-center gap-2 text-[13px] font-medium\">" (icon "inbox" "size-4 text-muted-foreground") "Inbox"
-                 (if (empty? qs) "" (str (list "<span class=\"font-mono text-[11px] text-amber-700 dark:text-amber-300\">" (count qs) "</span>"))) "</span></div><div class=\"ml-auto flex items-center gap-1\"></div></header>"
-                 (if (empty? qs) "<div id=\"scroll\" class=\"inbox flex min-h-0 flex-1 items-center justify-center\"><p class=\"text-[13px] text-muted-foreground\">Nothing waits on you.</p></div>"
+                 (if (empty? xs) "" (str (list "<span class=\"font-mono text-[11px] text-amber-700 dark:text-amber-300\">" (count xs) "</span>"))) "</span></div><div class=\"ml-auto flex items-center gap-1\"></div></header>"
+                 (if (empty? xs) (str (list "<div id=\"scroll\" class=\"inbox flex min-h-0 flex-1 flex-col items-center justify-center gap-3\"><p class=\"text-[13px] text-muted-foreground\">Nothing waits on you.</p>"
+                                            "<a" (nav-attrs *standing*) " class=\"" (text/replace-all icon-button-class "size-9 h-7 w-auto min-w-7" "h-7 px-2.5") "\">Back to @ultimate</a></div>"))
                      (str (list "<div class=\"inbox flex min-h-0 flex-1\"><div class=\"flex w-[24rem] shrink-0 flex-col border-r border-border/70\"><div class=\"flex min-h-0 flex-1 flex-col\">"
-                                "<div class=\"flex items-center justify-between px-5 pt-4 pb-2\"><span class=\"section-label\">Waiting on you · <span class=\"text-amber-700 dark:text-amber-300\">" (count qs) "</span></span><span class=\"section-label\">oldest first</span></div>"
+                                "<div class=\"flex items-center justify-between px-5 pt-4 pb-2\"><span class=\"section-label\">Waiting on you · <span class=\"text-amber-700 dark:text-amber-300\">" (count xs) "</span></span><span class=\"section-label\">oldest first</span></div>"
                                 "<div data-inbox-list class=\"min-h-0 flex-1 overflow-y-auto px-2 pb-4\">"
-                                (str (map-list (fn (q)
-                                                 (let ((c (car q)) (t (asked-at (car q) (second q))) (parts (split-title (asking-text (car q) (second q)))) (call (find-call (car q) (second q))))
-                                                   (let ((first-q (let ((qq (with-handler (* p) nil (ask-questions (cdr (second call)))))) (if (empty? qq) "" (get (car qq) 'q)))))
-                                                     (str (list "<a href=\"?surface=inbox&item=" c "\" data-nav class=\"inbox-item shrink-0 justify-center rounded-md text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 flex w-full flex-col items-stretch gap-1 px-3 py-2.5 text-left focus-visible:ring-1 bg-accent/60 hover:bg-accent/60" (if (= q sel) " bg-accent current" "") "\"" (attr "data-conversation" c) ">"
-                                                                "<span class=\"flex min-w-0 items-center gap-2\"><span class=\"font-mono text-[10.5px] text-muted-foreground/70\">" (ref-chip c) "</span>"
-                                                                "<span class=\"ml-auto flex shrink-0 items-center gap-2\">" kind-chip (if t (str (list "<time class=\"shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground\">" (ago t) "</time>")) "") "</span></span>"
-                                                                "<span class=\"truncate text-[13px] font-medium text-foreground\">" (e (cut (first-line (car parts)) 80)) "</span>"
-                                                                "<span class=\"truncate text-[12px] font-normal text-muted-foreground\">" (e first-q) "</span></a>")))))
-                                               qs))
+                                (str (map-list (fn (x)
+                                                 (let ((c (get x 'conv)) (t (get x 'at)) (txt (inbox-row-text x)))
+                                                   (str (list "<a href=\"?surface=inbox&item=" (e (get x 'key)) "\" data-nav class=\"inbox-item shrink-0 justify-center rounded-md text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 flex w-full flex-col items-stretch gap-1 px-3 py-2.5 text-left focus-visible:ring-1 bg-accent/60 hover:bg-accent/60" (if (= (get x 'key) (get sel 'key)) " bg-accent current" "") "\"" (attr "data-inbox-row" (get x 'key)) ">"
+                                                              "<span class=\"flex min-w-0 items-center gap-2\"><span class=\"font-mono text-[10.5px] text-muted-foreground/70\">" (if c (ref-chip c) "") "</span>"
+                                                              "<span class=\"ml-auto flex shrink-0 items-center gap-2\">" (kind-tag (get x 'tag))
+                                                              (if (if t (< 0 t) #f) (str (list "<time class=\"shrink-0 font-mono text-[11px] tabular-nums " (if (< 3600000 (- (clock/epoch-ms) t)) "text-amber-700 dark:text-amber-300" "text-muted-foreground") "\">" (ago t) "</time>")) "") "</span></span>"
+                                                              "<span class=\"truncate text-[13px] font-medium text-foreground\">" (e (cut (first-line (car txt)) 80)) "</span>"
+                                                              "<span class=\"truncate text-[12px] font-normal text-muted-foreground\">" (e (second txt)) "</span></a>"))))
+                                               xs))
                                 "</div><div class=\"flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/70 px-5 py-2 font-mono text-[11px] text-muted-foreground\">"
                                 "<span class=\"flex items-center gap-1\">" (kbd "j") (kbd "k") "next</span><span class=\"flex items-center gap-1\">" (kbd "⇧↵") "accept picks</span><span class=\"flex items-center gap-1\">" (kbd "⇧O") "open branch</span></div></div></div>"
-                                (let ((c (car sel)) (t (asked-at (car sel) (second sel))) (parts (split-title (asking-text (car sel) (second sel)))))
-                                  (str (list "<div class=\"flex min-h-0 min-w-0 flex-1 flex-col\" data-inbox-item><div id=\"inbox-detail\" class=\"relative min-h-0 flex-1 overflow-y-auto\"><div class=\"mx-auto w-full max-w-(--reading-width,46rem) px-3 sm:px-6 pt-8 pb-12\">"
-                                             "<header class=\"flex min-w-0 flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground\">" (ref-chip c) "<span>·</span>" kind-chip
-                                             (if t (str (list "<span class=\"ml-auto flex items-center gap-1\">waited <time class=\"shrink-0 font-mono text-[11px] tabular-nums\">" (ago t) "</time></span>")) "") "</header>"
-                                             (if (= (car parts) "") "" (str (list "<h2 class=\"mt-3 text-[17px] leading-7 font-semibold tracking-[-0.01em]\"><div class=\"markdown min-w-0\">" (md (car parts)) "</div></h2>")))
-                                             (if (= (second parts) "") "" (str (list "<div data-message-body class=\"min-w-0 mt-1 px-0 py-0 text-[15px] leading-6\"><div class=\"markdown min-w-0\">" (md (second parts)) "</div></div>")))
-                                             "<div class=\"mt-4 flex flex-wrap items-center gap-2\"><a" (nav-attrs c) " data-open-branch class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\">" (icon "git-branch" "size-3.5") "Open in branch #" c "</a></div>"
-                                             "<div class=\"mt-6\">" (question-card c (find-call c (second sel)) nil) "</div></div></div></div>")))
+                                (render-inbox-item sel)
                                 "</div>")))
                  "</main>"))))))
+(def render-inbox-item (fn (x)
+  (let ((c (get x 'conv)) (t (get x 'at)) (q (get x 'question)))
+    (let ((parts (if q (split-title (asking-text c (second q))) (list (or2 (get x 'title) "") ""))))
+      (str (list "<div class=\"flex min-h-0 min-w-0 flex-1 flex-col\" data-inbox-item" (attr "data-key" (get x 'key)) "><div id=\"inbox-detail\" class=\"relative min-h-0 flex-1 overflow-y-auto\"><div class=\"mx-auto w-full max-w-(--reading-width,46rem) px-3 sm:px-6 pt-8 pb-12\">"
+                 "<header class=\"flex min-w-0 flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground\">" (if c (ref-chip c) "") (if c "<span>·</span>" "") (kind-tag (get x 'tag))
+                 (if (if t (< 0 t) #f) (str (list "<span class=\"ml-auto flex items-center gap-1\">waited <time class=\"shrink-0 font-mono text-[11px] tabular-nums\">" (ago t) "</time></span>")) "") "</header>"
+                 (if (= (car parts) "") "" (str (list "<h2 class=\"mt-3 text-[17px] leading-7 font-semibold tracking-[-0.01em]\"><div class=\"markdown min-w-0\">" (md (car parts)) "</div></h2>")))
+                 (if (= (second parts) "") "" (str (list "<div data-message-body class=\"min-w-0 mt-1 px-0 py-0 text-[15px] leading-6\"><div class=\"markdown min-w-0\">" (md (second parts)) "</div></div>")))
+                 (if c (str (list "<div class=\"mt-4 flex flex-wrap items-center gap-2\"><a" (nav-attrs c) " data-open-branch class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\">" (icon "git-branch" "size-3.5") "Open in branch #" c "</a></div>")) "")
+                 (if q (str (list "<div class=\"mt-6\">" (question-card c (find-call c (second q)) nil) "</div>" (talk-thread (second q))))
+                     (str (list "<div class=\"mt-6\">" (or2 (get x 'pane) "") "</div>")))
+                 "</div></div></div>"))))))
 
 ; When a question was asked: the time of the assistant entry that holds the call.
 (def asked-at (fn (c id)
@@ -678,7 +697,15 @@
     (if (= kind 'ran) (list t (car args) "model" "model" (say (list (third args) (if (= (fourth args) "") "" (cat " · " (fourth args))))) #f)
     (if (= kind 'ready) (list t (car args) "events" (if (second args) "run started" "run finished") "" #f)
     (if (nil? kind) nil
-        (list t (if (= (type-of (car args)) 'int) (car args) nil) "events" (symbol->text kind) (clip (agel/print args) 160) #f))))))))))
+        (list t (if (= (type-of (car args)) 'int) (car args) nil) (event-source kind) (symbol->text kind) (clip (agel/print args) 160) #f))))))))))
+;; The original's System sources: what the user did in the UI (actions),
+;; what outside services reported (services), and what fired by itself
+;; from other events (reactors); the rest are events.
+(def event-source (fn (kind)
+  (if (member? kind '(answer choose ui-changed queue-input dequeue todo todo-done side side-q)) "actions"
+  (if (member? kind '(limits cloud-backup acp-session classify-pause showme-verified showme-verify-failed)) "services"
+  (if (member? kind '(fired dream compaction summary model-fallback goal-decision draft)) "reactors"
+      "events")))))
 (def activity-entry (fn (t c role payload)
   (let ((role-text (if (= (type-of role) 'symbol) (symbol->text role) (text-of role))))
     (if (= role-text "tool")
@@ -698,7 +725,7 @@
 (def event-sources (list "all" "events" "tools" "model" "actions" "services" "reactors"))
 (def render-agent-activity (fn ()
   (let ((events (activity-events (activity-records))) (now (clock/epoch-ms)))
-    (let ((runs (activity-runs events now)) (running (count (filter busy? (conv-ids)))) (waiting (count (open-questions))))
+    (let ((runs (activity-runs events now)) (running (count (filter busy? (conv-ids)))) (waiting (count (inbox-entries))))
       (str (list "<section class=\"activity mx-auto max-w-6xl px-3 py-3 md:px-5\"><div class=\"rounded-lg border border-border/70 bg-card/40\" data-tabs=\"timeline\">"
                  "<div class=\"flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70 px-3 py-2 font-mono text-[11px] text-muted-foreground\"><span class=\"section-label\">Agents</span>"
                  "<span data-running=\"" running "\" class=\"flex items-center gap-1.5\"><span class=\"inline-block size-1.5 rounded-full bg-brand" (if (< 0 running) " animate-pulse-dot" "") "\"></span>" running " running</span>"
@@ -749,7 +776,8 @@
   (if (= src "tools") (icon "wrench" "mt-[3px] size-3 shrink-0 text-muted-foreground")
   (if (= src "model") (icon "sparkles" "mt-[3px] size-3 shrink-0 text-muted-foreground")
   (if (= src "services") (icon "plug" "mt-[3px] size-3 shrink-0 text-muted-foreground")
-      (icon "mouse-pointer-click" "mt-[3px] size-3 shrink-0 text-muted-foreground"))))))))
+  (if (= src "reactors") (icon "rotate-ccw-clock" "mt-[3px] size-3 shrink-0 text-muted-foreground")
+      (icon "mouse-pointer-click" "mt-[3px] size-3 shrink-0 text-muted-foreground")))))))))
 (def render-event (fn (ev)
   (str (list "<li class=\"ev" (if (sixth ev) " err" "") "\" data-src=\"" (third ev) "\"><div class=\"flex min-w-0 items-start gap-1.5 px-3 py-[3px] font-mono text-[10.5px] leading-[18px] text-muted-foreground hover:bg-muted/40\">"
              "<span class=\"inline-flex min-w-0 flex-1 items-start gap-1.5\"" (attr "title" (fifth ev)) "><time class=\"w-14 shrink-0 tabular-nums text-muted-foreground/60\">" (e (clock-time (car ev))) "</time>"
@@ -948,7 +976,23 @@
                                         "<button data-post=\"/api/todo-done\"" (attr "data-arg-id" (get t 'id)) (attr "data-arg-done" (if (get t 'done) "no" "yes")) ">" (if (get t 'done) "↺" "✓") "</button></div>")))
                      ts)))))
 
+(def talk-thread (fn (call-id)
+  (let ((have (if (ext-on? "talk") (talk-of call-id) nil)))
+    (if (nil? have) ""
+        (let ((s (car have)))
+          (str (list "<section data-talk-thread class=\"mt-4 overflow-hidden rounded-lg border border-border/70 bg-card/60\"><div class=\"flex items-center gap-2 border-b border-border/60 px-3 py-2 font-mono text-[11px] text-muted-foreground\">" (icon "git-fork" "size-3.5 text-brand") "<span class=\"text-foreground\">Talking it through</span><span>#" s " · read-only</span></div>"
+                     "<div class=\"flex flex-col gap-2 px-3 py-2.5 text-[13px] leading-relaxed\">"
+                     (str (map-list (fn (b) (let ((en (third b)))
+                                              (if (= (entry-role en) 'user) (str (list "<div class=\"ml-auto max-w-[85%] rounded-lg bg-secondary px-3 py-1.5\">" (e (talk-user-text (car (entry-payload en)))) "</div>"))
+                                              (if (= (entry-role en) 'assistant) (str (list "<div class=\"markdown\">" (md (strip-calls (car (entry-payload en)))) "</div>")) ""))))
+                                    (conv-blocks s)))
+                     (if (busy? s) "<div class=\"font-mono text-[11px] text-muted-foreground\"><span class=\"animate-pulse-dot mr-1.5 inline-block size-1.5 rounded-full bg-brand\"></span>thinking…</div>" "")
+                     "</div><form data-form=\"/api/talk-say\"" (attr "data-arg-call" call-id) " class=\"border-t border-border/60 px-3 py-2\"><input name=\"text\" autocomplete=\"off\" placeholder=\"Ask about the options…\" class=\"w-full border-0 bg-transparent p-0 text-[13px] outline-none placeholder:text-muted-foreground/60\"></form></section>")))))))
+(def talk-user-text (fn (t) (let ((at (text/find t "\nThe user says:\n" 0))) (if at (text/trim (text-slice t (+ at 16) (size t))) t))))
 (def render-side (fn (c)
+  (let ((q (if (if c (ext-on? "talk") #f) (find-first (fn (call) (if (= (second (talk-of call)) c) (nil? (answer-of call)) #f)) (map-keys (map-of 'side-questions))) nil)))
+    (if q (talk-thread q) (render-plain-side c)))))
+(def render-plain-side (fn (c)
   (let ((s (if c (side-of c) nil)))
     (if (nil? s) "<p class=\"muted\">Press <kbd>Tab</kbd> in the composer to start a side chat about this conversation. It sees the recent transcript and does not take over the work.</p>"
         (str (list "<div class=\"md\" style=\"font-size:13px\">"
@@ -1057,9 +1101,16 @@
                    "mod+4" "nav:?surface=review" "mod+5" "nav:?surface=memory" "tab" "post:/api/target?target=toggle")
              (map-keys *ext-keys*))))
 
+;; These open as popovers by their control, as the original's do.
+(def *popover-dialogs* (list "model" "keep-warm" "limits"))
+(def as-popover (fn (name html)
+  (if (if (member? name *popover-dialogs*) (starts-with? html "<div class=\"overlay\"><form class=\"dialog\"") #f)
+      (cat (str (list "<div class=\"overlay popover-layer\" data-popover=\"" name "\"><form class=\"dialog popover-card\""))
+           (text-slice html (size "<div class=\"overlay\"><form class=\"dialog\"") (size html)))
+      html)))
 (def render-dialog (fn (page)
   (str (list "<div id=\"dialog\">"
-             (if (= (get page 'dialog) "getready") (render-getready) (ext-dialog (or2 (get page 'dialog) "") page))
+             (if (= (get page 'dialog) "getready") (render-getready) (as-popover (or2 (get page 'dialog) "") (ext-dialog (or2 (get page 'dialog) "") page)))
              "</div>"))))
 
 ; Asked once per process: the dialog is part of every page until set up.

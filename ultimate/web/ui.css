@@ -228,3 +228,11 @@ details.internal[open] > summary { margin-bottom: 8px; }
 .review-pick > summary::-webkit-details-marker { display: none; }
 .review-pick:not([open]) > div { display: none; }
 details[open] > summary > .lucide-chevron-right { rotate: 90deg; }
+.overlay.popover-layer { background: transparent; display: block; padding: 0; z-index: 40; }
+.popover-layer > .popover-card { position: fixed; }
+.dialog.popover-card { width: 340px; padding: 12px 14px; border-radius: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / .3); }
+.dialog.popover-card h2 { font-size: 13px; margin: 0 0 2px; }
+.dialog.popover-card > .muted { font-size: 12px; }
+.dialog.popover-card .close { top: 8px; right: 10px; }
+.dialog.popover-card select { max-width: 11rem; }
+.dialog.popover-card .steps-box { margin-top: 8px; }

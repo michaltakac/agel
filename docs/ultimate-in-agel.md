@@ -211,11 +211,11 @@ is left; missing: not ported):
 | Extension | State | Here | Notes |
 |---|---|---|---|
 | agent, sidebar, theme, notices, status-line | done | `web.agel`, `icons.agel`, `web/ref.css` | The original's compiled stylesheet (`web/ref.css`, MIT, with its Inter font inlined) and its markup and utility classes, so each region looks as it does there, dark and light; its lucide icons in `icons.agel` |
-| inbox | partial | `web.agel` | Two panes as the original's: the list ("Waiting on you · N", oldest first; each row's agent, branch, kind, wait and question) and the selected item (the asking message, Open in branch, the card); j/k move the selection, ⇧↵ sends the picks, ⇧O opens the branch. Only questions are listed (the original also lists proposals and failures); "Talk it through" opens the branch that asked instead of forking a side chat |
-| system, activity | done | `web.agel` | Full width without the sidebar, as the original's. Tabs Agents, Shortcuts, UI changes and Instance. Agents: an agent timeline over 30 min, 2 h or 24 h with the original's axis and lanes (runs are the spans between a conversation's `ready` records) and the event log with the original's source chips (all, events, tools, model, actions, services, reactors; the journal has records for the first four), errors only and a text filter, read from the last 256 KiB of the journal |
+| inbox | done | `web.agel`, `extend.agel` (`definbox`) | Two panes as the original's: the list ("Waiting on you · N", oldest first; each row's agent, branch, kind tag, wait, amber past an hour, title and gist) and the selected item (the asking message with its lead as the title, Open in branch, the card or the item's own pane); j/k move the selection, ⇧↵ sends the picks, ⇧O opens the branch; "Nothing waits on you" with Back to @ultimate at zero. Items are the open questions merged with what extensions provide through `definbox` (the original's `InboxItems` point): the dream extension's "Start dreaming now?" ask with its buttons, as in the original. The sidebar, the surface tab and the status line count them all |
+| system, activity | done | `web.agel` | Full width without the sidebar, as the original's. Tabs Agents, Shortcuts, UI changes and Instance. Agents: an agent timeline over 30 min, 2 h or 24 h with the original's axis and lanes (runs are the spans between a conversation's `ready` records) and the event log with the original's source chips: all, events, tools, model, actions (what the user did: answers, choices, UI changes, queued input, to-dos, side chats), services (limits readings, cloud backups, ACP sessions, classifier pauses, showme verification) and reactors (automations firing, dreams, compaction, summaries, model fallbacks, goal decisions, drafted answers), errors only and a text filter, read from the last 256 KiB of the journal |
 | conversations, lineage, messages, entries | done | `forest.agel`, `store.agel`, `extensions/summaries.agel` | A summary model writes each branch's title, summary and feature when it starts, when it is steered and when it hands work to a subagent, and an activity line after each final reply, with the original's prompts and limits (80, 420, 32 characters and three words, 160); the sidebar shows the feature, the title, the activity and the summary on hover. The model is `summaryModel` in settings (`off` turns it off), else Claude Haiku through Claude Code, else the conversation's model. The calls run one at a time through a hidden conversation, so each is in the journal. A reply also refreshes the branch's tree-tally abstract (Ask, Diverged, State, Areas, Open) from its original intent and the previous abstract; the Memory surface and `/tally` show it |
 | subagents, workspaces, codemode, coding-tools, prompt, self | done | core | Commits made through `bash` carry `Ultimate-Conversation:` (`extensions/commit-trailer.agel`) |
-| questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel` | |
+| questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel`, `extensions/talk.agel`, `agents/side-question.md` | **Talk it through** on a card, as the original's side-chat question flow: a side chat forked from the agent that asked (its recent transcript, the asking message and the card with keys and "(your pick)" in the first message), on a read-only agent (`read`, `memory`, `search`, `fetch`, `draft_answers`); `draft_answers` fills the card's picks and note as a draft the user still sends, and refuses once the question is answered. The Inbox shows the chat under the card with its own input; on the agent surface it opens in the Side chat panel |
 | review | done | `web.agel` | Full width with its own file list, as the original's. A picker between uncommitted changes and each branch with a workspace, total and per-file +/− counts, split or unified layout (kept as a choice), hatched cells where one side has no line. Line comments are typed in a prompt box, not an inline editor; the diff is Agel's own, not the original's diffs component |
 | dream | done | `extensions/dream.agel`, `chapters.agel`, `skills/dream` | The original's flow: the two dream automations open "Start dreaming now?" on @ultimate (Start, In 2 hours, Tomorrow 9:00, Skip) and ask it to park a handoff (`dream "park"`), and hold themselves while an ask, a dream or a prepared chapter is pending; Start (or ⌘K Dream…) wakes @ultimate with `[dream.requested]` and the next branch it starts is the dream; once that is concluded, "The dream is done" offers Fall asleep…, @ultimate prepares the next chapter (`dream "prepare"`: name, three learned lines, a handover of at most 12 000 characters, with the open conversations it does not name), and Fall asleep (refused while anything works) builds the seed (memory, open to-dos, open questions, choices, the ids to continue from), takes a final cloud backup when cloud is on (skipped with its reason otherwise), and switches. **Chapters**: one journal per chapter (`<home>/journal.agel` is the first, later ones in `<home>/chapters/<name>/`, listed in `chapters.json`), a switch is `pending-chapter.json` and a restart through the supervisor, the new chapter applies its seed once (conversation and entry ids continue), wakes @ultimate with `[dream.chapter]`, starts its first backup, and shows a morning card with Back to the previous chapter; ⌘K Chapters… lists them with Switch, the status line names a later chapter, and `dream "read"` / `dream "continue"` reach a conversation of another chapter (continued as a branch with a recap). `dream "stats"` and ⌘K Tool stats… report each tool's calls, failures and mean time over the last 7 days, the 20 most frequent errors with their newest conversations, and the tools never called, as the original's `stats` action does. Difference: the original re-creates automations and scripts from the seed; this port's automations are settings, so they carry over by themselves |
 | models | done | `extensions/models.agel`, `extensions/families.agel` | Model and effort per conversation (`⌘M`); subconversations inherit. Model families as the original's: default ("Ultimate"), review, fast, tiny, design and chat built in, more added in the Families dialog (model, thinking, color, remove; the agents and features on each, and pinned definitions); agent definitions name one (`family:`), a `model` pin wins; summaries run on tiny and previews on fast unless assigned elsewhere or pinned (`summaryModel`, `instance.model`); layers from the user's settings, `model-families.json` (this project's entry, the first save also `recent`) and the project's settings; a family whose provider has no login runs the same model id on one that has, else the default family; the model dialog picks a family and the chip names it. A conversation whose model's provider has no login switches when its next input is placed: the same id on a provider with a login (a subscription only to a subscription), else its definition's pin, else the instance's model; with none it keeps the model and says so once (a `model-fallback` record and a system entry). A reply on another model or thinking level than the one before gets a divider (`ran` records only the changes). The catalogue refresh from pi.dev is under Pi's API-key providers |
@@ -289,6 +289,12 @@ the composer (Normal / Side chat, the model chip with its family dot, the
 attach, record and dictate buttons, the send arrow), the status line
 (token rate, agents, spend, Pause, automations, update, warm, the limit
 bar, live and generation), the two-pane Inbox, System, Review and Memory.
+A third round closed the remaining behaviour gaps on those surfaces:
+Inbox items from extensions (the dream ask), Talk it through as a forked
+read-only side chat that drafts the card, the System sources actions,
+services and reactors, and popovers for the status-line and model chips
+(the pause popover shows "Pausing… N tasks running" and "Paused · safe"
+with Play, as the original's status line does).
 
 Still different:
 
@@ -303,10 +309,12 @@ Still different:
   and the network stay open, and caches outside the project (npm, pip)
   cannot be written. `tests/confine.sh` checks it on both seeds on macOS;
   the `bwrap` path has not been run.
-- Inbox lists questions only; the original also lists proposals and
-  failed runs, and its "Talk it through" forks a side chat where the
-  port's opens the asking branch.
-- The original's popovers (model, pause, limits, warm) open dialogs here.
+- The diff in Review is Agel's own renderer, styled to the original's
+  card; the original draws it with its diffs web component.
+- The model, pause, limits and warm controls open popovers by the control,
+  as the original's; their contents are the port's (the pause popover
+  lists what still runs, but there is no rate-limit auto-pause or "Play
+  by itself").
 - The footer shows no token rate (↓ tok/s) and no notice of updates to
   the Ultimate clone.
 - Skills the original ships that the port lacks: archive,
@@ -381,21 +389,21 @@ themselves. The client (`bench/web-client.agel`, also Agel) sends a
 message and waits for the answer: on Ultimate in Agel by polling
 `/api/state` every 2 ms, on the TypeScript Ultimate by reading its event
 stream (`answerAt`, `busy`). The reference is commit `c6c568f` on Node
-24.22.3, with Pi's scripted-provider setup from its own e2e tests and
+26.14.0, with Pi's scripted-provider setup from its own e2e tests and
 onboarding off. Four runs; 20 turns per kind in each.
 
 | Median of 4 runs (range) | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Boot: spawn until `GET /` answers | 221 ms (202–224) | 200 ms (194–258) | 6 991 ms (6 949–7 474) |
-| Memory footprint of the process tree, idle | 20.3 MiB (20.2–20.5) | 17.0 MiB (17.0–17.3) | 554 MiB (551–562) |
-| … after the 40 turns | 14.5 MiB (14.3–34.2) | 11.9 MiB (11.9–11.9) | 588 MiB (587–597) |
-| Resident memory (RSS), idle / after | 31.3 / 41.9 MiB | 27.8 / 39.8 MiB | 741 / 777 MiB |
-| CPU time of the process tree, whole run | 2.56 s (2.55–2.58) | 2.42 s (2.39–2.43) | 8.27 s (8.20–8.37) |
-| Turn with one reply: median / p90 | 73 / 82 ms | 75 / 90 ms | 106 / 116 ms |
-| Turn with one shell call (two model calls): median / p90 | 129 / 143 ms | 124 / 137 ms | 188 / 203 ms |
-| Request to the model, mean bytes per call (text turns) | 7.8 KB | 7.8 KB | 55.8 KB |
-| Page: HTML / with its scripts, styles and icon | 12.7 / 64.3 KB | 12.7 / 64.3 KB | 3.9 / 1 486 KB |
-| `GET /` latency, median of 30 | 16.2 ms (16.1–16.6) | 14.7 ms (14.6–15.1) | 3.2 ms (3.1–3.3) |
+| Boot: spawn until `GET /` answers | 356 ms (289–397) | 318 ms (281–349) | 8 091 ms (7 597–8 439) |
+| Memory footprint of the process tree, idle | 22.4 MiB (22.2–23.0) | 20.2 MiB (20.0–20.4) | 488 MiB (486–490) |
+| … after the 40 turns | 17.4 MiB (17.2–17.8) | 14.6 MiB (14.6–15.6) | 487 MiB (486–489) |
+| Resident memory (RSS), idle / after | 33.6 / 43.5 MiB | 30.8 / 40.2 MiB | 692 / 693 MiB |
+| CPU time of the process tree, whole run | 3.2 s (3.1–3.2) | 3.0 s (3.0–3.0) | 8.2 s (7.9–8.2) |
+| Turn with one reply: median / p90 | 85 / 103 ms | 82 / 95 ms | 96 / 119 ms |
+| Turn with one shell call (two model calls): median / p90 | 141 / 157 ms | 146 / 262 ms | 193 / 216 ms |
+| Request to the model, mean bytes per call (text turns) | 9.0 KB | 9.0 KB | 55.8 KB |
+| Page: HTML / with its scripts, styles and icon | 40.0 / 331 KB | 40.0 / 331 KB | 3.9 / 1 486 KB |
+| `GET /` latency, median of 30 | 21.8 ms (21.6–21.9) | 19.6 ms (19.6–19.8) | 3.2 ms (3.1–3.2) |
 | State directory after the run | 24 KB | 24 KB | 58 MB |
 
 Both sides run with every extension they ship loaded: 57 on Ultimate in
@@ -409,6 +417,16 @@ an earlier set). An Agel server's footprint falls after the turns because
 the collector has by then reclaimed what boot left behind. The catalogue
 refresh from pi.dev is off in the bench (`piCatalogUrl: "off"`), so it
 measures the harnesses, not the network.
+
+Against the previous table (221 ms boot, 12.7 KB page, 16.2 ms `GET /`,
+73 ms text turn on the Rust host), the costs are the UI that now uses the
+original's markup and stylesheet: the page is 40 KB of HTML and ships the
+reference's compiled Tailwind (`web/ref.css`), the first render after boot
+is about 100 ms, and every state poll renders more. Requests to the model grew from 7.8 to
+9.0 KB over the same commits (more tools and agents listed). One slowdown
+found here was a bug: the context window lookup scanned the 1347-model
+catalogue on every call (57 ms, twice a page) because `or2` evaluates its
+fallback; caching it brought `GET /` from 137 ms back to 22 ms.
 
 Since the 53-extension run (149 ms boot, 26.4 MiB idle, 17.1 ms `GET /` on
 the Rust host): Pi's 36 key providers, their 1347-model catalogue and model

@@ -75,6 +75,18 @@ expect "$inbox" 'data-inbox-item' "inbox (detail pane)"
 expect "$inbox" 'data-open-branch' "inbox (open in branch)"
 expect "$inbox" 'data-undo' "inbox (undo window on the card)"
 
+# Talk it through: a read-only side chat forked from the asker drafts the picks; nothing is sent
+[ "$(post /api/talk-question "$(printf '{"conversation": 2, "call": "%s"}' "$call")")" = 204 ] || fail "talk-question"
+expect "$(get '/?surface=inbox')" 'data-talk-thread' "inbox (side chat under the card)"
+[ "$(post /api/talk-say "$(printf '{"call": "%s", "text": "take friend"}' "$call")")" = 204 ] || fail "talk-say"
+n=0; until grep -q ' draft "' "$work/home/journal.agel"; do n=$((n+1)); [ $n -lt 200 ] || fail "no draft"; sleep 0.05; done
+n=0; until get '/?surface=inbox' | grep -q 'send it when you are ready'; do n=$((n+1)); [ $n -lt 200 ] || fail "side chat reply"; sleep 0.05; done
+inbox=$(get '/?surface=inbox')
+expect "$inbox" 'value="friend" checked' "draft picks the option"
+expect "$inbox" 'picked in the side chat</textarea>' "draft fills the note"
+expect "$(get /api/state)" '"questions": *1' "draft does not send"
+grep -q 'agent "side-question"\|"side-question"' "$work/home/journal.agel" || fail "side chat is not the read-only agent"
+
 answer=$(printf '{"conversation": 2, "call": "%s", "a0": "friend"}' "$call")
 [ "$(post /api/answer "$answer")" = 204 ] || fail "answer ($call): $(cat "$work/last-post")"
 wait_for 'You answered' "$work/events"
@@ -94,6 +106,7 @@ expect "$system" 'data-tab="shortcuts"' "system (tabs)"
 expect "$system" 'data-timeline' "system (agent timeline)"
 expect "$system" 'run started' "system (event log)"
 expect "$system" 'data-src="tools"' "system (tool events)"
+expect "$system" 'data-src="actions"' "system (UI actions)"
 review=$(get '/?surface=review')
 expect "$review" 'class="review-bar ' "review (bar)"
 expect "$review" 'review-layout' "review (split or unified)"

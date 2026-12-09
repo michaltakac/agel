@@ -236,6 +236,20 @@
                          "<div style=\"display:flex;gap:6px;margin-top:8px\"><button class=\"btn small\" data-post=\"/api/dream-morning-done\">Keep this chapter</button>"
                          "<button class=\"btn ghost small\" data-post=\"/api/chapter-switch\"" (attr "data-arg-chapter" (or2 (dream-get "from") "")) ">Back to " (e (or2 (dream-get "from") "")) "</button></div></div>"))
               "")))))))
+;; The Inbox lists the open ask, as the original's dream InboxItems.
+(definbox (fn ()
+  (let ((ask (dream-get "ask")))
+    (if (if ask (not (dream-later?)) #f)
+        (let ((running (count (filter (fn (c) (if (busy? c) (not (= c *standing*)) #f)) (conv-ids)))))
+          (list (dict 'key "dream:ask" 'at (or2 (get-or ask "at" nil) 0) 'conv *standing* 'tag "dream" 'title "Start dreaming now?"
+                      'gist (if (= running 0) "nothing running" (say (list running " branch" (if (= running 1) "" "es") " running")))
+                      'pane (str (list "<p class=\"text-[13px] text-muted-foreground\">A dream reviews what happened since the last one and keeps the memory current."
+                                       (if (get-or ask "handoff" nil) " @ultimate parked its handoff." "") "</p>"
+                                       "<div class=\"mt-3 flex flex-wrap items-center gap-2\"><button type=\"button\" data-post=\"/api/dream-start\" class=\"inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90\">" (icon "moon" "size-3.5") "Start dreaming now</button>"
+                                       "<button type=\"button\" data-post=\"/api/dream-later\" data-arg-when=\"2h\" class=\"inline-flex h-8 items-center rounded-md px-3 text-sm font-medium hover:bg-accent\">In 2 hours</button>"
+                                       "<button type=\"button\" data-post=\"/api/dream-later\" data-arg-when=\"tomorrow\" class=\"inline-flex h-8 items-center rounded-md px-3 text-sm font-medium hover:bg-accent\">Tomorrow 9:00</button>"
+                                       "<button type=\"button\" data-post=\"/api/dream-skip\" class=\"inline-flex h-8 items-center rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-accent\">Skip this time</button></div>")))))
+        nil))))
 (defaction "dream-morning-done" (fn (body page) (dream! (list "morning" #f))))
 (defstatus (fn ()
   (let ((n (chapter-number (active-chapter))))

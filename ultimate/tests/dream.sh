@@ -55,6 +55,9 @@ wait_servers 1
 wait_for 'Parked\.' "$j1"
 wait_page 'Start dreaming now?'
 expect "$(page)" 'parked its handoff' "ask card"
+inbox=$(curl -s "$url/?surface=inbox&item=dream:ask")
+expect "$inbox" 'data-inbox-row="dream:ask"' "the ask in the Inbox"
+expect "$inbox" 'data-post="/api/dream-start"' "the ask's buttons in the Inbox"
 grep -q '"handoff" "Review the parser work."' "$j1" || grep -q 'Review the parser work' "$j1" || fail "handoff not kept"
 fires=$(grep -c "(fired \"Dream after a pause\"" "$j1" || true)
 sleep 2
