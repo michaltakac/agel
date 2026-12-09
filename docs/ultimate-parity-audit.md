@@ -133,7 +133,7 @@ Large gaps first:
 
 ## diagrams
 
-- **medium**: Only flowcharts are drawn, and only as a list of boxes with their outgoing edges. Sequence, state, class and ER diagrams fall back to source.
+- **closed** (medium): Only flowcharts are drawn, and only as a list of boxes with their outgoing edges. Sequence, state, class and ER diagrams fall back to source. Now `extensions/diagrams.agel` draws flowcharts and state diagrams (boxes with their labelled edges, `[*]` as a dot), sequence diagrams (participant boxes, lifelines, solid and dashed arrows with their text, notes, loop/alt/opt dividers, self-messages), class diagrams (a box per class with members under a divider, relations in words) and ER diagrams (entity boxes with attributes, relationships with cardinality in words); other kinds and anything it cannot parse keep the source. Checked in `core-test.agel` on both seeds. The layout is the port's own (flowcharts are listed, not laid out on a grid as lovely-mermaid does), and pie, gantt and other kinds are not drawn.
   - README: "flowcharts, sequence, state, class and ER diagrams, and a few more"
   - Port: extensions/diagrams.agel parses only graph/flowchart edge arrows (-->, ---, ==>, -.->). The port doc says 'Flowcharts only'.
 

@@ -166,6 +166,20 @@
       (let ((switched (step 50 0 22000)))
         (check "a model switch is named" "after a model switch" (fifth (get-or (cache-busts c) switched (list 0 0 0 0 "")))))))))
 
+;; Mermaid diagrams of each kind draw as box-drawing text; others keep the source.
+(def check-diagrams (fn ()
+  (let ((draw (get *fence-renderers* "mermaid")))
+    (check "sequence: boxes, arrow, dashed return, note, block, self" (list #t #t #t #t #t #t)
+           (let ((h (draw "sequenceDiagram\nparticipant U as User\nU->>S: GET /api/status\nS-->>U: 200\nNote over S: reads it\nloop every hour\nS->>S: fetch\nend")))
+             (map-list (fn (w) (contains? h w)) (list "│ User │" "─▶│" "│◀┄" "[reads it]" "┄┄ loop every hour ┄┄" "↺ fetch"))))
+    (check "state: start dot and labelled edges" (list #t #t)
+           (let ((h (draw "stateDiagram-v2\n[*] --> Idle\nIdle --> Working : input"))) (list (contains? h "│ ● │") (contains? h "└─ input ─▶ Working"))))
+    (check "class: members under a divider, relation in words" (list #t #t #t)
+           (let ((h (draw "classDiagram\nclass Conversation {\n+id int\n}\nConversation <|-- Branch"))) (list (contains? h "├") (contains? h "│ +id int") (contains? h "is extended by ─▶ Branch"))))
+    (check "ER: attributes and cardinality" (list #t #t)
+           (let ((h (draw "erDiagram\nCUSTOMER ||--o{ ORDER : places\nORDER {\nint id PK\n}"))) (list (contains? h "│ int id PK │") (contains? h "places ─▶ ORDER (exactly one to zero or more)"))))
+    (check "an unknown kind keeps its source" #t (contains? (draw "pie title x\n\"a\" : 1") "data-lang=\"mermaid\"")))))
+
 (def main (fn (args)
   (let ((dir (scratch)))
     (check-question-kinds)
@@ -176,5 +190,6 @@
     (check-messaging dir)
     (check-transcript-cache)
     (check-cache-busts)
+    (check-diagrams)
     (fs/remove dir)
     (check-report "core"))))
