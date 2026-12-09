@@ -90,9 +90,14 @@
 
 (def side-item (fn (c page)
   (let ((s (conv-state c)))
-    (str (list "<a class=\"side-item" (if (= (get page 'view) c) " on" "") "\"" (nav-attrs c) ">"
-               "<span class=\"bullet " (symbol->text s) "\"></span><span class=\"t\">" (e (conv-title c)) "</span>"
-               "<span class=\"s\">" (e (state-text c)) " · " (ago (last-time c)) "</span></a>")))))
+    (let ((feature (conv-field c 'sum-feature)) (summary (conv-field c 'sum-summary)) (activity (conv-field c 'sum-activity)))
+      (str (list "<a class=\"side-item" (if (= (get page 'view) c) " on" "") "\"" (nav-attrs c)
+                 (if summary (str (list " title=\"" (e summary) "\"")) "") ">"
+                 "<span class=\"bullet " (symbol->text s) "\"></span>"
+                 (if feature (str (list "<span class=\"tag\">" (e feature) "</span>")) "")
+                 "<span class=\"t\">" (e (conv-title c)) "</span>"
+                 "<span class=\"s\">" (e (state-text c)) " · " (ago (last-time c)) "</span>"
+                 (if activity (str (list "<span class=\"a\">" (e activity) "</span>")) "") "</a>"))))))
 
 (def side-section (fn (title items open)
   (if (empty? items) ""

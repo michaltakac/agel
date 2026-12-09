@@ -150,7 +150,7 @@ is left; missing: not ported):
 | Extension | State | Here | Notes |
 |---|---|---|---|
 | agent, sidebar, inbox, system, activity, theme, notices, status-line | done | `web.agel` | Same regions and CSS tokens, dark and light |
-| conversations, lineage, messages, entries | done | `forest.agel`, `store.agel` | Titles come from the starter; the original also writes model summaries for the sidebar (not ported) |
+| conversations, lineage, messages, entries | done | `forest.agel`, `store.agel`, `extensions/summaries.agel` | A summary model writes each branch's title, summary and feature when it starts, when it is steered and when it hands work to a subagent, and an activity line after each final reply, with the original's prompts and limits (80, 420, 32 characters and three words, 160); the sidebar shows the feature, the title, the activity and the summary on hover. The model is `summaryModel` in settings (`off` turns it off), else Claude Haiku through Claude Code, else the conversation's model. The calls run one at a time through a hidden conversation, so each is in the journal. Difference: the original's tree-tally abstract is not written |
 | subagents, workspaces, codemode, coding-tools, prompt, self | done | core | Commits made through `bash` carry `Ultimate-Conversation:` (`extensions/commit-trailer.agel`) |
 | questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel` | |
 | review | done | `web.agel` | Line comments are typed in a prompt box, not an inline editor |
@@ -201,6 +201,7 @@ of them:
 | `scenario.sh` | The end-to-end run described below, with a golden transcript |
 | `recovery.sh` | `kill -9` in the middle of a tool call (the unsafe call answered "interrupted", the safe one rerun), then a torn journal tail |
 | `swap.sh` | Under the supervisor: one swap that passes, then a broken prelude that is rolled back, with the conversation finishing on the restored core |
+| `summaries.sh` | The scenario's branch on the scripted provider with a `summary` script: the model title, summary and feature at the start, the activity line after the final reply, the feature cut to three words, all through the hidden summary conversation; without a `summary` script nothing changes (`scenario.sh`) |
 | `host-swap.sh` | Under the supervisor, on a copy of the seed's source: @ultimate edits the host and calls `(rebuild-host)`; the rebuilt host passes the corpus and the self-test and the core's own process is then the new binary. A host whose `*` starts from 2 builds but is refused by the corpus, one that does not compile is refused at build, and the conversation finishes on generation 1. About 7 s on Rust, 5 s on Nim |
 | `events-test.agel` (34 checks) | The event words on each host: processes, sockets, `io/wait`, UTF-8 cuts and invalid bytes, 1 MB in and out, closing twice |
 | `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal |

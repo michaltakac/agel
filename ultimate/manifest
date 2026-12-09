@@ -68,4 +68,5 @@ extensions/push.agel
 extensions/cloud.agel
 extensions/showme.agel
 extensions/dream.agel
+extensions/summaries.agel
 main.agel

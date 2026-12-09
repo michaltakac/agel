@@ -85,6 +85,8 @@ kbd { font: 10.5px var(--font-mono); border: 1px solid var(--border); border-rad
 .side-item:hover { background: var(--accent); }
 .side-item .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-item .s { font: 10.5px var(--font-mono); color: var(--muted-foreground); }
+.side-item { flex-wrap: wrap; }
+.side-item .a { flex-basis: 100%; padding-left: 15px; font-size: 11.5px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-item .bullet { width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none; align-self: center; }
 .side-item .bullet.working { background: var(--brand); animation: pulse-dot 1.2s infinite; }
 .side-item .bullet.waits { background: var(--warning); }
