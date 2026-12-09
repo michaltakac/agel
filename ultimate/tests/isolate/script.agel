@@ -1,7 +1,7 @@
 ; Replies for tests/isolate.sh, per agent, in order (the scripted provider).
 (ultimate
   "```call\n(subagent background \"iso\" \"Add a.txt saying a, and commit it.\")\n```"
-  "```call\n(subagent wait 3)\n(subagent land 3)\n(subagent discard 3)\n(subagent \"worker\" \"Leave b.txt uncommitted.\")\n```"
+  "```call\n(subagent wait 3)\n(subagent land 3)\n(subagent discard 3)\n(subagent \"plain\" \"Leave b.txt uncommitted.\")\n```"
   "```call\n(subagent background \"iso\" \"Leave c.txt uncommitted.\")\n```"
   "```call\n(subagent wait 5)\n(subagent land 5)\n(subagent discard 5)\n(subagent stop 5)\n```"
   "Landed a.txt."
@@ -12,6 +12,6 @@
   "Committed a.txt."
   "```call\n(bash \"echo c > c.txt\")\n```"
   "Left c.txt.")
-(worker
+(plain
   "```call\n(bash \"pwd -P; echo b > b.txt\")\n```"
   "Left b.txt.")

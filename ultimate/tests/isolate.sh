@@ -22,6 +22,7 @@ mkdir -p "$HOME" "$work/project" "$work/user/agents" "$work/plain"
 trap '[ -n "${KEEP:-}" ] || rm -rf "$work"' EXIT
 fail() { echo "isolate: FAIL: $*"; echo "--- output"; cat "$work/out.txt"; exit 1; }
 printf -- '---\nname: iso\ndescription: Works in its own checkout.\nisolate: worktree\ntools: [read, bash]\n---\nDo the task.\n' > "$work/user/agents/iso.md"
+printf -- '---\nname: plain\ndescription: Works in the parent checkout.\ntools: [read, bash]\n---\nDo the task.\n' > "$work/user/agents/plain.md"
 ( cd "$work/project" && git init -q -b main && echo hi > hello.txt && git add -A && git commit -qm init )
 AGEL_HOST="$host" "$root/ultimate/ultimate" run --project "$work/project" --home "$work/home" --user-dir "$work/user" \
   --script "$here/isolate/script.agel" --input "Add a.txt in an isolate." > "$work/out.txt" 2>&1 || fail "run failed"
