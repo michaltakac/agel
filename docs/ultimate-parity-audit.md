@@ -1,0 +1,534 @@
+# Ultimate in Agel: parity audit against the original
+
+Each of the original's 76 extension READMEs was read and every behaviour it describes searched for in the port. This page lists what the port lacks or has only in a much reduced form; it is the open half of the parity ledger, and `docs/ultimate-in-agel.md` should be read with it. Differences of UI framework, styling, internal architecture or wording are not listed.
+
+**106 gaps: 19 large, 48 medium, 39 small**, in 63 of the 76 extensions. Each line gives the README's words and where the port was searched.
+
+Large gaps first:
+
+- **plan**: The plan tool has no epic/task ledger. The original has epics (E1) and tasks (E1.1), create/update/show, timestamped task notes, verdicts, dependencies, acceptance criteria validation, `met`, child-conversation linking and coordinator-only edits.
+- **watchdog**: No automatic continuation of runs that failed on temporary provider errors or stalled streams (retries after 1, 5, 15 and 30 minutes, sleep/wake awareness, repeated-stall detection). The original reports only after the retries run out.
+- **sounds**: The opt-in 'sound of agents' (project activity played as music in chiptune, orchestra or crazy variants, with a demo) is missing.
+- **context**: The context header does not open to a breakdown of the system prompt by section and tool, with token counts, shares and the context injected before the first input (memory brief, tally, compaction summary, fork history). Later context starts get no breakdown of their own.
+- **context**: The pinned prompt has no change detection. There is no per-conversation baseline, no '1 section changed · +4' highlight, no diff since the baseline and no Dismiss. Mid-conversation system-prompt changes get no 'Reloaded / Restarted / system prompt' marker with a section and line diff.
+- **side-chat**: The general side chat is reduced. It runs on the full 'ultimate' agent (so it can edit files) rather than a read-only side-chat definition with its own prompt and family. It never catches up on the source's later activity, and it has no 'caught up' lines.
+- **side-chat**: There is no side_chat_handoff tool for sending a brief to the source, a branch on screen or another standing agent by @name. The fork has no end: no X to end it, no ending after 20 quiet minutes, no summary card back to the source, and no new fork carrying the summary forward.
+- **tester**: The test tool does not refuse non-test commands. It has no wait option, its runs do not survive a restart, and it writes no log file under <home>/tester/. Results do not pick out failing test lines (up to 20), and there is no 10-minute idle timeout (tester.idleTimeout).
+- **automations**: There is no agent-facing `automation` tool (events/list/create/update/pause/resume/run/runs/log/abort/escalate/subscribe/unsubscribe/delete). Agents cannot create or manage automations at all; they exist only as settings entries plus two built-ins.
+- **automations**: Triggers are limited to every/afterIdle/beforeBudget. Missing: cron schedules with a timezone, one-shot `at`/`in`, domain-event triggers with `where` filters, and context conditions on any conversation with re-arm, cooldown and idleFor.
+- **automations**: Script automations are absent: no watcher agent that writes and repairs a `run` script, no FIRE/DONE stdout protocol, no escalation after three failures, no AUTOMATION_STATE folder, no per-script secrets, and no project automations under .ultimate/automations/<slug>/.
+- **automations**: No fresh prompt-run conversation per fire, no subscribers or automations.fired/finished inputs, no run ledger (last 50 runs), no seventh-fire-in-an-hour auto-pause, and no per-automation agent/model/thinking. A fire just sends a text input to the target conversation.
+- **codemode**: Scripts cannot call the conversation's tools (`tools.<name>(args)`), so code mode cannot chain or parallelise tool calls or filter their outputs. `tools.action`, `tools.tell` and `tools.mcp` are absent too. The sandbox only reads the journal.
+- **read-aloud**: Read-aloud is only the browser voice reading the message's raw innerText. Missing:
+- **dictation**: Dictation has no recording-and-transcription pipeline: no MediaRecorder, no OpenAI gpt-4o-mini-transcribe, no local transcriber command, no streaming words, no 5-minute cap, no Cancel button, elapsed clock or level hairline, no settings cog (shortcut, Hold/Tap, sound cues), and no mic in Side chat. The default shortcut also differs: the composer placeholder names ⌘⇧Space, but the key bound is ⌘D.
+- **goal**: Most of the goal model is missing: criteria with met/failed (blocked after 3 failed tries), structured decide (question, picked, reason, conversation, images), propose with a 'Start this goal' card, pause/resume ('Waiting on you'), the 30-minute Goal reminder automation, and the goal.report card listing every decision.
+- **messages**: There is no `message` tool, so an agent cannot wake, steer or queue another conversation: a running or idle branch, a parent, a peer, or a concluded branch (which a message would resume). Branches report to their starter only once, not after each run. Cross-project `tell` between Ultimates and image forwarding are also missing.
+- **subagents**: The subagent tool only does a foreground start (agent, task). It has no background start, message/steer, wait, list, stop, land or discard operations.
+- **lineage**: "Go back to here" (rewind) is missing: no rewindPreview dialog, no rewind action, and no folded "N steps set aside".
+
+## acp
+
+- **small**: The composer has no controls for the ACP agent's own model, mode or thinking options.
+  - README: "Use the composer controls to select the model, mode or thinking options Antigravity provides."
+  - Port: extensions/acp.agel has no session/set_mode or set_model handling. The port doc itself says 'No composer controls for the agent's own modes and models'.
+
+## activity
+
+- **medium**: The Activity tab should be a project event feed: landings, branches, roots, notices, failed checks, backups and escalations, with error and warning tints, a problem count, kind chips, a 24h/7d/all range and Load older paging.
+  - README: "what happened in the project, newest first, from the durable event log"
+  - Port: web.agel:967 render-activity only lists the last 30 raw entries across conversations as '#c role · first line'. A search for problems/Load older/landed/range chips found nothing. The 'Show recent activity' command exists (web.agel:1037) but opens this reduced list. The system-surface event log (web.agel:724+) is a different feature.
+
+## antigravity
+
+- **medium**: The antigravity tool always waits in the foreground. It cannot return at once and deliver an antigravity.result input later, cannot continue the same ACP conversation (`conversation` param), and does not report the stop reason or token usage.
+  - README: "`antigravity { task, conversation?, wait? }` ... Pass the Ultimate ACP conversation id as `conversation` to send another task"
+  - Port: extensions/acp.agel:237-246 deftool "antigravity" takes (antigravity task) only. It memoizes a new child per call and polls until it answers (subagent-answer). There is no conversation/wait argument and no result input.
+
+## attachments
+
+- **small**: Attachments are never cleaned up after 30 days, and the 8 MB limit isn't enforced. The reference is a raw '[attached: path]' line in the composer text, with no size, MIME type or file chip.
+  - README: "Each time the harness opens, folders older than 30 days are deleted."
+  - Port: extensions/attachments.agel writes .ultimate/attachments/<ms>-<name> and appends '[attached: <path>]' to the textarea. rg found no retention/cleanup, no size check (8 MB appears only in a button title) and no chip rendering for 'attached'.
+
+## automations
+
+- **large**: There is no agent-facing `automation` tool (events/list/create/update/pause/resume/run/runs/log/abort/escalate/subscribe/unsubscribe/delete). Agents cannot create or manage automations at all; they exist only as settings entries plus two built-ins.
+  - README: "One `automation` tool and session ledger"
+  - Port: rg 'deftool "automation' finds nothing. ext.agel:222-266 reads automations only from settings "automations" and the defaults. Only automation-run and automation-toggle actions exist (server.agel:407-408).
+- **large**: Triggers are limited to every/afterIdle/beforeBudget. Missing: cron schedules with a timezone, one-shot `at`/`in`, domain-event triggers with `where` filters, and context conditions on any conversation with re-arm, cooldown and idleFor.
+  - README: "`cron "0 9 * * 1-5" Europe/Vienna`: five fields"
+  - Port: rg 'cron' finds nothing. automation-due? in ext.agel:249-261 handles only "every", "afterIdle" and "beforeBudget" (fixed 1 h cooldown, @ultimate only).
+- **large**: Script automations are absent: no watcher agent that writes and repairs a `run` script, no FIRE/DONE stdout protocol, no escalation after three failures, no AUTOMATION_STATE folder, no per-script secrets, and no project automations under .ultimate/automations/<slug>/.
+  - README: "a `watcher` agent writes an executable `run`, tests it by hand until one check succeeds"
+  - Port: rg 'FIRE|AUTOMATION_STATE|automation.json' finds nothing. No watcher agent in agents/. The only 'watchers' are forest.agel's run-completion watchers.
+- **large**: No fresh prompt-run conversation per fire, no subscribers or automations.fired/finished inputs, no run ledger (last 50 runs), no seventh-fire-in-an-hour auto-pause, and no per-automation agent/model/thinking. A fire just sends a text input to the target conversation.
+  - README: "`prompt` starts a fresh run conversation per fire, labelled `automation`"
+  - Port: fire! (ext.agel:262-263) commits 'fired and calls (input target prompt). The panel (web.agel:974-980) shows only armed/off, Run now and Turn on/off: no Edit, no New form, no runs list.
+
+## browser
+
+- **medium**: Screenshots never reach the model as images. The agent only gets a file path, so it cannot look at the page as the README requires. The screenshot tool also lacks the selector, fullPage, theme, waitMs and save-path options.
+  - README: "After UI changes, inspect the returned image rather than assuming the page renders."
+  - Port: extensions/browser.agel:12-24: screenshot returns 'Saved <file> (NB)' text and takes only url, width and height. A search for image/base64/input_image in tools.agel, model.agel, loop.agel, claude-native.agel and openai.agel finds no image content blocks. claude-native passes --tools "", so Claude Code's own Read is off too. png-data-uri is used only for the reel UI. Chromium lookup skips ULTIMATE_CHROMIUM and Playwright caches.
+
+## classify
+
+- **small**: In codemode, classify bypasses the 15-minute 401/402/403 pause: it neither checks nor records the pause. There is no 1,000-calls-per-script cap and no usage line (calls, input tokens, estimated cost) at the end of the result.
+  - README: "A 401 (rejected key), 402 (out of credits) or 403 (forbidden) pauses both script and service calls for that key for 15 minutes."
+  - Port: extensions/classify.agel classify-sandbox calls curl directly and signals on non-200, with no classify-pause check or commit. Only classify-async (the service path) honours the pause. rg 'usage line|inputTokens|1000' in codemode-lib.agel and classify.agel: none.
+
+## claude-code
+
+- **small**: The CLI executable and config directory cannot be overridden (PI_CLAUDE_CODE_COMMAND / PI_CLAUDE_CODE_CONFIG_DIR), and there is no per-conversation environment hook.
+  - README: "`PI_CLAUDE_CODE_COMMAND` selects the CLI executable, `PI_CLAUDE_CODE_CONFIG_DIR` its config directory."
+  - Port: claude-native.agel:106 hard-codes 'claude' after env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1. rg PI_CLAUDE_CODE finds nothing.
+
+## codemode
+
+- **large**: Scripts cannot call the conversation's tools (`tools.<name>(args)`), so code mode cannot chain or parallelise tool calls or filter their outputs. `tools.action`, `tools.tell` and `tools.mcp` are absent too. The sandbox only reads the journal.
+  - README: "`await tools.<name>(args)` calls the conversation's tools whose `callers` include `tools`"
+  - Port: tools.agel:168-190: codemode evals Agel with prelude + codemode-lib.agel (entries, recent, search, conversations) plus defcodemode extras. The only extra is classify (extensions/classify.agel:71). No tool dispatch from the sandbox.
+- **medium**: The introspection API is missing: system, projects, uiState, extensions, catalogue, apis/api, trace/traceTree, taskGraph, models, agents and doc. So are cross-chapter and cross-project reads, and store/load persistence across scripts.
+  - README: "ultimate.trace(query) and traceTree(id): recorded service, action, reactor, tool and model calls"
+  - Port: codemode-lib.agel has only journal-records, all-entries, entries, recent, search and conversations. rg 'traceTree|taskGraph|(store |chapter' in codemode code finds nothing.
+- **small**: Codemode calls get no one-line past-tense summary (fixed line or summary-model line with an effect marker), and no codemode.summarized event.
+  - README: "Every finished or failed codemode call gets at most one past-tense line"
+  - Port: rg 'codemode.summar|summary line' finds nothing. The web.agel:237 card treats codemode like read/bash.
+
+## coding-tools
+
+- **medium**: Missing bash features: interruptible calls (a queued steer ends the wait), background: true process groups (pgid and log, stopped when the conversation is concluded, an exit report sent back as input), and a per-call Cancel button on a running bash card.
+  - README: "A bash call with `background: true` (dev servers, watchers) starts the command in its own process group"
+  - Port: tools.agel:133-170: bash takes only (command [timeout-seconds]), with no interruptible, background or cancel. A search for interruptible/background/'Cancelled by the user' finds nothing. extensions/tester.agel 'test' runs a command in the background, but it is fire-and-forget: no pgid or kill handle, no stop on conclude, and it is meant for commands that end.
+- **small**: No durable record of each commit made through bash (sha, parents, repo, worktree, branch, subject, rewrittenFrom), so the link from commit to conversation lives only in the trailer.
+  - README: "Each commit made through `bash` is also recorded as the durable event `coding-tools.committed`"
+  - Port: extensions/commit-trailer.agel installs only a prepare-commit-msg hook for the trailer. A search for post-commit/post-rewrite/committed/rewrittenFrom finds no event or record.
+
+## context
+
+- **large**: The context header does not open to a breakdown of the system prompt by section and tool, with token counts, shares and the context injected before the first input (memory brief, tally, compaction summary, fork history). Later context starts get no breakdown of their own.
+  - README: "opens to the agent's definition, the system prompt section by section, the tools with their schemas, and the context injected before the input"
+  - Port: extensions/context.agel (29 lines) shows one line (agent, model, tool count, prompt size in bytes) and a dialog that dumps the whole system-prompt text in a <pre>. No per-section or per-tool tokens or shares, and no injected-context rows. web.agel render-agent-bar shows tools, skills and a context bar and nothing else.
+- **large**: The pinned prompt has no change detection. There is no per-conversation baseline, no '1 section changed · +4' highlight, no diff since the baseline and no Dismiss. Mid-conversation system-prompt changes get no 'Reloaded / Restarted / system prompt' marker with a section and line diff.
+  - README: "a later change lights the pin up (`1 section changed · +4`) and opens to the changes since the baseline above the breakdown, and **Dismiss**"
+  - Port: web.agel:569 renders data-ui="pinned-prompt" as a static bar. rg for 'section changed', 'Dismiss', 'context.seen', diff of the prompt: nothing in context.agel or web.agel.
+- **medium**: Nothing marks a response that rebuilt the prompt cache. The README's amber line says what was written fresh, what was still read, and why (prompt change, model switch, expired cache).
+  - README: "A response that rebuilt the prompt cache gets a quiet amber line above it: what it wrote fresh, what it still read"
+  - Port: rg -i 'cache rebuil|rebuilt|wrote fresh|cache-rebuilt' over *.agel: no hits.
+
+## conversations
+
+- **medium**: Concluding only flips a status. It does not stop the tree's sessions and tasks, stop previews or release checkouts. Input to a concluded conversation does not auto-resume it, and users have no conclude/resume/rename actions.
+  - README: "It then stops the tree's previews ... and frees checkouts ... Returns `{ concluded, stopped, previews, kept }`."
+  - Port: forest.agel:220-229 conclude commits 'status concluded' and a tally line, and refuses non-branches. There is no abort, preview stop or workspace release, and no user-facing action route (see the /api list in server.agel and web.agel).
+- **small**: A definition's `summaries: false` (setAutomaticSummaries) does not turn automatic titles and summaries off, and there is no per-conversation summary history (`summaries` action).
+  - README: "so is every conversation a definition with `summaries: false` configures"
+  - Port: extensions/summaries.agel never reads a definition's "summaries" field. rg 'summaries"' only hits families.agel. There is no summaries history action.
+
+## debug
+
+- **medium**: The debug tool has no filtered event query (by name/since), no reactor cursors and lag, no catalogue of APIs, and no call trace with timings and failures, filtered by trace/conversation/time window and shown as a tree. It also has no apis/api listing.
+  - README: "`trace { trace?, conversation?, since?, until?, limit? }` — recorded service, action, reactor, tool and model calls"
+  - Port: extensions/debug.agel offers inflight, records [n] (the last n raw journal records, unfiltered), choices, automations, extensions, conv, models and agents. There are no events, reactors, catalogue, trace or api operations.
+
+## diagrams
+
+- **medium**: Only flowcharts are drawn, and only as a list of boxes with their outgoing edges. Sequence, state, class and ER diagrams fall back to source.
+  - README: "flowcharts, sequence, state, class and ER diagrams, and a few more"
+  - Port: extensions/diagrams.agel parses only graph/flowchart edge arrows (-->, ---, ==>, -.->). The port doc says 'Flowcharts only'.
+
+## dictation
+
+- **large**: Dictation has no recording-and-transcription pipeline: no MediaRecorder, no OpenAI gpt-4o-mini-transcribe, no local transcriber command, no streaming words, no 5-minute cap, no Cancel button, elapsed clock or level hairline, no settings cog (shortcut, Hold/Tap, sound cues), and no mic in Side chat. The default shortcut also differs: the composer placeholder names ⌘⇧Space, but the key bound is ⌘D.
+  - README: "Transcription is the `transcribe` action ... posts the audio to OpenAI's documented ... audio/transcriptions"
+  - Port: extensions/dictation.agel (20 lines) only toggles the browser's webkitSpeechRecognition from a mic button bound to mod+d, and alerts when the browser has none. A search for transcri/MediaRecorder/shift+space/cues outside screen-recorder finds nothing. web.agel:542 placeholder says 'tap ⌘+⇧+Space to dictate'.
+
+## dream
+
+- **medium**: The dream branch does not run the six passes as dream-pass subagents. The port's dream skill is one short memory/to-do pass and has no journal with per-pass proposals.
+  - README: "which runs the six passes as `dream-pass` subagents (`agents/dream-pass.md`) and answers with its journal and a `Decisions:` block"
+  - Port: agents/ has no dream-pass.md. skills/dream/SKILL.md (20 lines) has @ultimate read recent entries, update memory and add to-dos. rg for 'dream-pass' and 'passes' finds nothing.
+
+## fast
+
+- **small**: Fast mode does not apply to the ChatGPT/Codex login provider (the README's main case, `openai-codex/...`). Only the local openai provider body and the anthropic body are patched.
+  - README: "{ "fastModels": ["openai-codex/gpt-6.1-sol"] }"
+  - Port: extensions/fast.agel wraps only openai-body (openai.agel) and anthropic-body. codex-body in extensions/subscriptions.agel:79-85 never gets service_tier. rg 'priority' finds only fast.agel.
+- **small**: Three pieces are missing: the composer toolbar **fast** toggle, applying an agent definition's `fast: true` frontmatter per conversation, and rejecting non-OpenAI entries with a notice.
+  - README: "The composer toolbar shows a **fast** toggle while an `openai-codex/` ... model is selected"
+  - Port: layers.agel:66 accepts a "fast" frontmatter key but nothing reads it (rg '"fast"'). There is no toggle in web.agel. fast-model? is a plain member? check.
+
+## goal
+
+- **large**: Most of the goal model is missing: criteria with met/failed (blocked after 3 failed tries), structured decide (question, picked, reason, conversation, images), propose with a 'Start this goal' card, pause/resume ('Waiting on you'), the 30-minute Goal reminder automation, and the goal.report card listing every decision.
+  - README: "`criteria {criteria}` writes what done means ... `met {n}` and `failed {n}`: a criterion is blocked after 3 failed tries"
+  - Port: extensions/goal.agel: only (decide text) and (goal-done summary), plus a text dialog and status chip. Decisions are plain strings. A search for criteria/propose/reminder/report/pause in goal.agel finds nothing. Ended goals go into st 'goals, which nothing renders.
+
+## health
+
+- **medium**: Health is per session, in memory, and counts only the instance's provider. It does not classify failures: auth failures should mark failing at once, capacity and request errors should be ignored, transient failures need 3 in a row or a 5-minute streak, and billing should be its own cause. Nothing is kept in ~/.ultimate/health.json across homes, so it is lost on restart.
+  - README: "**auth** (401, 403, `invalid_grant`, `authentication_error`, `revoked`, …) turns the provider `failing` at once"
+  - Port: extensions/health.agel (17 lines): an in-memory *health* dict keyed by the global *provider* (not the failing conversation's provider). It counts system entries that start with 'The model failed' and warns at 2. It does no classification and writes no file.
+- **small**: There is no cause for the setup item to report (auth, billing or transient, with the renew origin). No health.changed event is emitted, and a login or logout does not reset the provider to unknown.
+  - README: "A write that flips a provider's state (`ok`, `failing`, `unknown`) emits `health.changed`"
+  - Port: rg 'health' outside health.agel: only catalogue model names. subscriptions.agel logout! and the login flows never touch health. The status item reads only '<provider> is failing'.
+
+## inbox
+
+- **small**: Missing: card links ("card 125" / "message 125" in transcripts linking to the card), the app icon badge (setAppBadge), the `preview` tag with Open preview, and the zero state's list of questions answered today.
+  - README: ""card 125", "card #125" or "message 125" in any transcript ... links to that message when it went to the user"
+  - Port: rg -i for setAppBadge, 'card #', 'answered today' and 'Open preview' across *.agel and web/*.js finds nothing. web.agel:634 zero state shows only 'Nothing waits on you.' and Back to @ultimate. inbox-entries tags every question 'question'.
+
+## info
+
+- **small**: The Info tab lacks the conversation's usage, code state (sha, dirty, build, 'core changed · restart pending'), process uptime and restart, machine, the lander queue and checkout counts, context files, click-to-copy paths and collapsible sections.
+  - README: "code (branch, sha, dirty, build, "core changed · restart pending"), execution environment, machine, process (uptime, generation, restart)"
+  - Port: extensions/info.agel shows conversation, checkout, branch, model, host, project, state, journal, clone and extension count. The System Instance tab (web.agel:692-706) adds generation, tools, agents and skills, but nothing reads sha/dirty, uptime, usage or context files.
+
+## instance
+
+- **medium**: The title-bar preview switcher (`2 previews ▾`) that shows a preview's UI in a frame is missing, as are the loopback-link chips (brand/grey dot, 'Not running'). Previews only open as plain links in a new tab.
+  - README: "Choosing a preview shows its whole UI in a frame below the title bar"
+  - Port: rg 'iframe' finds only the showme player. extensions/instance.agel's panel lists URLs with target=_blank. No link renderer for loopback ports.
+- **medium**: Previews are not git-sandboxed: there is no preview branch, no push-rewriting preview.gitconfig and no reference-transaction hook. Previews also start with no `subagent`/`home`/`model` arguments.
+  - README: "every push there is rewritten to a transport that does not exist, and a reference-transaction hook refuses changes"
+  - Port: instance.agel start-instance! spawns the host with --project and --home only. The tool takes only start/stop/list/logs with an optional url. rg 'preview.gitconfig|reference-transaction' finds nothing.
+- **small**: Temporary preview homes are never removed: no cleanup on stop, no startup sweep of dead homes, and no previews.json record of stopped previews that survives restarts.
+  - README: "stop and host shutdown remove tool-created temporary homes, their registered Git worktrees"
+  - Port: instance.agel creates <home>-instance-<ms> (optionally via cp -R). stop-instance! only proc/close and drops it from *instances*. No rm, sweep or previews.json.
+
+## keep-warm
+
+- **small**: Keep-warm pings are not held while Ultimate is paused, including a rate-limit pause.
+  - README: "Sends nothing while Ultimate is paused (`PauseApi`, which a rate limit also sets)"
+  - Port: extensions/keep-warm.agel:64-77 warm-hold checks session, error, timing, concluded, running and provider, but never paused?. The tick and waiting hooks at lines 119-120 and the anthropic tick have no pause check. A search for 'paused' outside pause.agel shows only status.agel and classify.agel.
+
+## lineage
+
+- **large**: "Go back to here" (rewind) is missing: no rewindPreview dialog, no rewind action, and no folded "N steps set aside".
+  - README: "The message action **Go back to here**, on any stored message of a non-root conversation, opens a confirm dialog"
+  - Port: rg -i for rewind, rewound, 'set aside' and 'Go back' across *.agel, extensions/*.agel and web/ui.js finds nothing.
+- **medium**: No catch-up note when an idle conversation resumes: it is not told about new target commits that overlap its checkout, or about its behind count.
+  - README: "When an idle top-level conversation gets input, a note about new target commits goes in before it."
+  - Port: rg -i for 'overlap', 'new commits on' and 'catch-up' finds nothing. There is no lineage.seen baseline in forest.agel or lander.agel.
+- **small**: The Memory surface has no filter, no expandable row with source, and no trash/forget. memory `query` is a substring match over index lines, not a topic search that returns full memories.
+  - README: "with a filter, the count and brief size ... A row expands to its body and source; its trash icon calls `forget`."
+  - Port: web.agel:841-870 render-memory shows grouped items with slug, line, date and body; there is no filter input, forget control or source. forest.agel:110-114 memory-read filters index lines with contains?. rg 'forget' finds nothing.
+- **small**: The root History page has no read-only banner ("You're reading the project's history", Open in Zed, GitHub link, Back to @ultimate).
+  - README: "Its composer is replaced by one banner, "You're reading the project's history", with **Open in Zed**"
+  - Port: rg -i for "reading the project's history", zeditor and 'Open in Zed' finds nothing. render-composer (web.agel:520) has no root case.
+
+## manager
+
+- **medium**: No project setup decision in the Extensions panel: no 'Use this project's setup' (decide), no adopt-project-setup, and no user vs project scope for switches. Trust comes only from the --trust CLI flag.
+  - README: "shows the project decision, a way to change it, Use this project's setup everywhere, and every extension with its source, deciding layer"
+  - Port: extensions/manager.agel only lists extensions with an On/Off toggle stored as a journal choice ('ext:' name). layers.agel/main.agel set *trusted* only from --trust. There are no decide or adoptProjectSetup actions.
+- **small**: Extension rows can't be opened to show their tools, provides/needs/wants, actions, documents, events, secrets, prompt sections, hooks and folder. The deciding layer and source are also not shown.
+  - README: "Clicking a row opens it in place ... its tools with their description's first line, contract summary, what it provides, needs and wants, actions"
+  - Port: The manager.agel panel row is name + description + toggle. There is no details action.
+
+## mcp
+
+- **medium**: Streamable HTTP servers are only half supported. There is no initialize or tools/list, so `mcp` lists no tools for them and counts them as connected. The configured `headers` (e.g. Authorization) are never sent.
+  - README: "**Streamable HTTP:** `url` and optional `headers`."
+  - Port: extensions/mcp.agel:23 sets state 'http with tools nil and no handshake. mcp-call passes only fixed Content-Type/Accept headers to curl-argv. cfg "headers" is never read.
+- **medium**: Several lifecycle and tool features are missing: - retry with 5 s→5 min backoff - reconnect when settings change - `status`/`reconnect` actions - status-chip popover with per-server details - `"disabled": true` - `cwd` - tools/list_changed refresh - `match` regex filtering - input schemas in listings - image results
+  - README: "A failure or a dropped connection retries after 5 s, doubling up to 5 minutes."
+  - Port: mcp.agel starts servers once on 'boot. An exited server stays 'exited. The status item is a plain span. The tool takes only (mcp) or (mcp server tool args). rg 'disabled|list_changed|match' in mcp.agel finds nothing.
+- **small**: `${NAME}` is not replaced from Secrets in args/env/url/headers, and referenced names are not declared in the Secrets panel. Missing-secret errors with an Add button are absent too.
+  - README: "`${NAME}` in `args`, `env`, `url` or `headers` is replaced by the secret `NAME`"
+  - Port: rg -e '${' over *.agel finds no substitution. mcp-start passes env and args verbatim.
+
+## messages
+
+- **large**: There is no `message` tool, so an agent cannot wake, steer or queue another conversation: a running or idle branch, a parent, a peer, or a concluded branch (which a message would resume). Branches report to their starter only once, not after each run. Cross-project `tell` between Ultimates and image forwarding are also missing.
+  - README: "`message { to, text, steer?, images? }` returns the message id at once."
+  - Port: The deftool list has no 'message' or 'tell' (forest.agel only has note, which does not wake; notify; conclude; resume, which reopens without sending). agents/ultimate.md tools list has no message. forest.agel:140 'watch caller b' is unwatched after the first report (forest.agel:213). A search for tell/remotes/'other project' finds nothing.
+
+## models
+
+- **small**: The model picker is a plain grouped <select> of model names. It has no search and no per-model context window, thinking support or price per million tokens.
+  - README: "a searchable model picker grouped by provider (availability, login status, context window, thinking, price per million tokens)"
+  - Port: extensions/models.agel model-select builds <select><optgroup> with (id label) rows. The labels come from defmodels lists (providers.agel prov-rows give the name only), even though catalog-data.agel holds prices and context sizes.
+- **small**: Thinking levels are not clamped to what the model supports. The chip and Shift+Tab always offer the fixed low..max list. A conversation whose model the provider no longer lists does not get the '<provider>/<id> no longer exists. Pick a model.' message or the one-click '→ <model>' switch.
+  - README: "The chip's thinking row offers the model's supported levels (Pi's `getSupportedThinkingLevels`), and Shift+Tab cycles them"
+  - Port: models.agel: effort-levels is a constant (list "low" "medium" "high" "xhigh" "max"), and cycle-effort walks it for any model. rg -i 'no longer exists|clamp|supported.*level' over *.agel: none.
+
+## notices
+
+- **small**: Toasts have no levels (info 5 s, warn 9 s, error 15 s), no hover-to-keep, no dismiss button and no four-at-once cap. Server-originated notices are broadcast as toasts to every page instead of going to Activity.
+  - README: "Info fades after 5 s, warnings after 9 s, errors after 15 s; hovering keeps them, and each can be dismissed."
+  - Port: web/ui.js:72-76 toast() appends text and removes it after a fixed 5000 ms. extend.agel:160 toast! sends to every page in *pages*.
+
+## onboarding
+
+- **medium**: The setup tool and its inline setup cards are missing: an Extensions card (recommended Jev/Web search checkboxes, default-off extras, missing-secret Add buttons), a Project 'Use this project's setup?' card, and a Git card with Set up Git. There is no onboarding.choice flow either.
+  - README: "The deferred model tool `setup { card: 'extensions' | 'project' | 'git' }` is offered only to agent definitions that name `setup`."
+  - Port: rg found no deftool "setup" and no setup-card or onboarding.choice. skills/how-ultimate-works/SKILL.md step 1 only has the agent offer git init in chat. The extensions/project cards and applyFirstRun don't exist.
+- **small**: There is no user setting to turn onboarding off, no 'project setup' / 'set up git' status-line reminders with help actions, and Walk me through Ultimate reruns full onboarding instead of only the walkthrough.
+  - README: "A machine whose user knows Ultimate sets `"onboarding": false` in `~/.ultimate/settings.json`"
+  - Port: server.agel:373-398 start-onboarding is used by both 'onboard' and the ⌘K 'Walk me through Ultimate' (web.agel:1034). rg found no "onboarding" setting lookup and no help { card } action.
+
+## parallel
+
+- **small**: web_fetch does not use Parallel's Extract API: no JavaScript-rendered pages, no PDFs, no array of up to 20 URLs, no objective. Search takes one query with no searchQueries or maxResults. The collapsed result cards (domains, n results or pages, Add key button) are missing.
+  - README: "fetches clean page content with parallel.ai through `web_search` and `web_fetch`"
+  - Port: extensions/web-tools.agel: fetch is plain curl plus tag stripping of one URL (40 KB). search posts a single objective with max_results 8 and returns plain text. No tool renderer for search/fetch in web.agel.
+
+## pause
+
+- **small**: When a subagent hits the rate limit, its mid-turn parent gets no 'pause.held' entry naming the child. There is also no note under the composer while paused ('Paused — your message runs on Play').
+  - README: "the parent gets one `pause.held` entry naming the child ("#468 hit anthropic’s rate limit · Ultimate paused until Play")"
+  - Port: extensions/pause.agel pause-for-limit! adds only the @ultimate 'pause' card. rg -i 'paused until Play|runs on Play' over *.agel: none (only the popover's explanatory line).
+
+## plan
+
+- **large**: The plan tool has no epic/task ledger. The original has epics (E1) and tasks (E1.1), create/update/show, timestamped task notes, verdicts, dependencies, acceptance criteria validation, `met`, child-conversation linking and coordinator-only edits.
+  - README: "The `plan` tool creates epics (`E1`) and tasks (`E1.1`), updates them, adds timestamped task notes, and reads full plans with `show`."
+  - Port: ext.agel:174 `(deftool "plan" ...)` only replaces the conversation's plan with a title and a flat list of (key task status) rows. rg found no hits for epic, acceptance, "met", verdict, notes or child linking in any *.agel file.
+- **medium**: No plan.note listing open epics/tasks before a run's input; branches don't start with an empty plan; children can't read their coordinator's ledger; no task index that retitles child conversations.
+  - README: "a `plan.note` entry (hidden in the transcript) lists non-done epics and their tasks, including dependencies and linked child conversation numbers"
+  - Port: rg for plan.note, coordinator ledger or task-to-child index found nothing. The plan is a per-conversation field set by the 'plan record (ext.agel:172) and only rendered by plan-pill in web.agel.
+- **medium**: The plan panel is reduced to a pill with a task list. Missing: the expanding card with epic bodies split into sections, an acceptance-criteria checklist with confirmed/estimated marks, task details (role, dependencies, linked child, notes, branch/landed state), copy-link, and per-epic criteria progress on landing cards and the sidebar.
+  - README: "the landing card shows it as `Criteria 6/8 confirmed · 2 estimated`"
+  - Port: web.agel:510-520 plan-pill renders a <details> with 'title · n/m done' and rows of key/task/status only. There is no criteria progress document or landed-note criteria count.
+
+## presence
+
+- **medium**: Presence shows only an anonymous count of other open pages, including your own other tabs. Missing: per-person faces with initials and colour, a tooltip naming their surface or conversation, faces on sidebar rows, idle fading, and grouping by Tailscale login.
+  - README: "Each other person shows as a small face (initials on a colour of their own) in the title bar"
+  - Port: extensions/presence.agel (6 lines) counts map-keys *pages* and draws identical dots. rg 'initials|visibilitychange|row-end' finds nothing.
+
+## projects
+
+- **medium**: There is no project rail: no swatch column with live waiting/working state, no hover stats (running, idle, questions, failures), no pin, no other machines from settings remotes, no tailnet links, no phone title-bar button. Only a plain ⌘K dialog lists the local instances.
+  - README: "A project switcher at the window's left edge and in ⌘K: every Ultimate running on this machine and on your other machines"
+  - Port: extensions/projects.agel (29 lines): a registry of instances/*.json and a 'Projects' dialog listing name, path and URL. A search for rail/remotes in web.agel and extensions finds nothing. swatch-style exists only for the sidebar header (web.agel:120).
+
+## prompt
+
+- **medium**: Conversations get no per-conversation build note when the build differs from their last run. Such a note would name the landed branches ('landed: <title> (#N)'), 'Instructions changed' or 'Docs changed' for @ultimate's AGENTS.md, docs/*.md and agents/*.md, and show as a '↻ Reloaded · <branch> #N' divider linking to branches. The self toast 'Landed <branch>' is also missing.
+  - README: "the input that starts a conversation's run gets a `prompt.build` note when the build differs from the one its last run started on"
+  - Port: Only main.agel swap-done adds a fixed 'Build changed: the core restarted on its current source.' system entry, and only to the conversation that asked for the restart. rg 'landed:|Instructions changed|Docs changed|prompt.build|Reloaded ·': none.
+
+## push
+
+- **medium**: Notifications have no inline Reply/Approve actions, are not closed on other devices when a question is answered (close(tag)), and tapping does not open the question or Inbox item.
+  - README: "It has an inline **Reply** (Chrome's text action) and, when every question has a recommended answer ..., **Approve**"
+  - Port: extensions/push.agel sw.js handles only push and notificationclick (navigates to path=/?conversation=c). There are no actions, no closed-tags document and no close. docs/ultimate-in-agel.md:268 says 'No inline Reply/Approve buttons.'
+- **small**: Landings do not push.
+  - README: "**A landing** (`workspaces.landed`)."
+  - Port: push.agel hooks only 'turn-end of @ultimate and 'commit for ask calls and @ultimate's model failures. It has no lander/landed hook.
+
+## questions
+
+- **small**: Card picks and notes aren't kept across reloads or devices. @ultimate can't settle a question for the user ('answered for you'). There is no partial 'Send N of M' or 'Send note', and no hold-to-send.
+  - README: "What the user picked and typed on a card lives in durable UI state, by message (`ext.questions.cards`)"
+  - Port: web/ui.js persists only the composer draft in localStorage. The card form state is DOM-only. rg found no 'answered for you', 'Send note' or settle action. The card's buttons are Dismiss, Undo and Send (web.agel:269-283) with a 3 s undo window.
+
+## read-aloud
+
+- **large**: Read-aloud is only the browser voice reading the message's raw innerText. Missing: - OpenAI and Gemini voices - Speech settings (voice, speed) - listening rewrite via the summary model (drops code/paths/URLs) - sentence streaming while replying - spoken-text highlight and click-to-seek - playback bar (skip, pause, progress) - Media Session controls
+  - README: "The playback bar ... Preparing, Reading, Speaking or Paused, then paragraph, sentence and time left"
+  - Port: extensions/read-aloud.agel (13 lines): one button that speaks md.innerText at rate 1.05. rg 'gpt-realtime|gemini.*tts|mediaSession|highlights' finds nothing.
+
+## recall
+
+- **medium**: Recall shows nothing to the user: no band animation on the checked bubble and no memory chips under it that open the Memory surface. It is not stored as an entry at the message's position (it is re-added to the system prompt every request). It ignores the 20%-context threshold and the skip for recently recalled memories, and does not cover branch messages. The memory tool's query is substring matching, not classify-based search.
+  - README: "Recalled memories fly in under the bubble as chips; a chip opens the Memory surface on that memory."
+  - Port: extensions/recall.agel (21 lines): a defprompt adds a <recall> block to @ultimate's system prompt from word overlap with the last user entry. No UI, no entry, no state. forest.agel:236 memory tool does index-line text matching. The classify extension exists but recall does not use it.
+
+## review
+
+- **medium**: Review offers only uncommitted changes or a workspace branch. It has no commit (`<sha>`) or `<a>...<b>` landing-range specs, no typed spec, no recent commits/landings in the picker, no `?review=<spec>&file&line` deep links, no DiffsHub link, and no recipient taken from the commit trailer.
+  - README: "`<sha>` (or any ref naming a commit): that commit against its first parent ... `<a>...<b>`: what `b` changed since it forked"
+  - Port: diffs.agel:758-766 builds the spec only as 'uncommitted' or '<workspace base>...HEAD' for the viewed workspace conversation. rg for 'review=', 'diffshub' and rev-parse --verify finds nothing. diffs.agel:841 recipient is the picked target, else the workspace conversation, else @ultimate.
+
+## screen-recorder
+
+- **small**: While recording there's no badge with elapsed time, Cancel and Stop, no 30-minute auto-stop, and no Escape to discard. Screen audio and mic aren't mixed through an AudioContext into one track, so with two audio tracks only one is typically recorded. The button also shows on touch devices.
+  - README: "every prompt box shows the badge (elapsed time, Cancel, Stop) and a red hairline ... Recordings stop themselves after 30 minutes."
+  - Port: extensions/screen-recorder.agel toggles a class on the button and puts the screen tracks plus mic audio tracks into one MediaStream for MediaRecorder. There is no AudioContext, no timer/limit, no cancel path and no badge.
+
+## secrets
+
+- **medium**: The Secrets panel lists only stored names with Delete and a free name/value form. Missing: - secrets that extensions declare (description, 'needed by', 'Get a key' link, missing state) - 'set · 5m ago' - name validation (^[A-Z][A-Z0-9_]*$) - Replace - delete confirmation - the setup status warning for missing declared secrets Separately, every secret is exported into every agent bash command, which the README's model does not do.
+  - README: "lists every secret an enabled extension declares and every stored one"
+  - Port: extensions/secrets.agel: the panel maps map-keys of read-secrets. rg 'defsecret|needed by|A-Z0-9_' finds nothing. The bash wrapper (secrets.agel:28-33) exports all secrets.
+
+## self
+
+- **small**: Missing: the 'core changed · restart' status item (and 'restart failed' with its reason), the toast naming changed sources after a new web bundle, and the automatic host restart after a landing that changed the core.
+  - README: "the status line shows `core changed · restart` just left of `live · gen N`; clicking it restarts the host"
+  - Port: main.agel:74 restart tool only commits 'swap. A search for 'core changed'/'restart failed'/api/restart finds nothing. No defstatus for core change. lander.agel never commits 'swap; only update.agel does.
+
+## setup
+
+- **medium**: The setup check covers only installed binaries (git, git repo, claude, curl, rg). It lacks the areas Login, Summary model, Agent models, Agent definitions, Providers, Secrets, Extensions, Project setup, Cloud backup, Worktree setup and Project memory, the fix buttons, and the hidden setup.note to @ultimate.
+  - README: "Its popover lists every area with what is set up, what is missing, what the user loses and a fix button"
+  - Port: extensions/setup.agel (whole file) has five binary/repo checks and a 'Check again' dialog. rg for setup.note finds only a durable.agel comment. *agent-errors* is never surfaced.
+
+## share
+
+- **small**: The share target accepts no files and doesn't open the composer with the shared content unsent. Shared text is sent straight to @ultimate as a message.
+  - README: "what you share opens @ultimate with it in the composer, unsent ... files attached as a drop would attach them"
+  - Port: extensions/share.agel: manifest share_target is method GET with title/text/url params only. The /share route calls (input *standing* "[shared]\n...") and redirects. There is no multipart/files and no service-worker stash.
+
+## shortcuts
+
+- **small**: The shortcuts editor is a plain text-input dialog with Reset all. Missing: - key recording - per-row Turn off/Reset - search and filters (bound/all/changed/problems) - grouping by extension - conflict and browser-reserved-key 'problems' - the read-only 'other keys' list - reading the `shortcuts` map from settings.json, with live apply (it needs a page reload)
+  - README: "**Problems:** keys two commands share when one of them was changed (only one of them runs), keys the browser keeps"
+  - Port: extensions/shortcuts.agel stores overrides as a choice, not settings.json "shortcuts". The dialog renders <input> per command. Save toasts 'reload the page'. No conflict detection.
+
+## side-chat
+
+- **large**: The general side chat is reduced. It runs on the full 'ultimate' agent (so it can edit files) rather than a read-only side-chat definition with its own prompt and family. It never catches up on the source's later activity, and it has no 'caught up' lines.
+  - README: "It can read and do quick checks, but cannot edit files."
+  - Port: ext.agel:279 creates the side chat with (new-conv 'side "ultimate" ...) and seeds it once with the last 20,000 characters of the transcript. agents/ has only side-question.md (Talk it through), no side-chat.md. rg 'caught up' found nothing.
+- **large**: There is no side_chat_handoff tool for sending a brief to the source, a branch on screen or another standing agent by @name. The fork has no end: no X to end it, no ending after 20 quiet minutes, no summary card back to the source, and no new fork carrying the summary forward.
+  - README: "`side_chat_handoff` sends a brief to the source, to a branch on screen, or to another standing agent by `@name`"
+  - Port: rg 'side_chat_handoff|handoff' in extensions/talk.agel and ext.agel: none. The only path back is the side-send-back! button, which posts the last answer as a note (ext.agel:291). No inactivity timer and no end or summary logic.
+- **medium**: The side chat has no voice. There is no mic or Talk shortcut sending speech to the fork, replies are not read aloud by default, and there is no transcription through OPENAI_API_KEY or audio for Gemini. The window cannot float, dock or pop out, and there is no Ctrl/Cmd+Shift+V toggle.
+  - README: "Side chat is a temporary fork you can type or talk to... Replies are read aloud by default."
+  - Port: Side chat is a plain text form in the right-panel 'side' tab (web.agel render-plain-side). dictation.agel and read-aloud.agel only cover the main composer and a per-message speaker button; neither mentions side chat. No mod+shift+v key.
+
+## sidebar
+
+- **medium**: Rows have no row menu: no Rename (inline or double-click), Conclude/Resume with the pending-work dialog, Review changes, Workspace details or per-row Compact context. The user cannot conclude, resume or rename from the UI.
+  - README: "A row's `…` menu offers Workspace details (opens Info), Review changes, Rename ..., Compact context ... and Conclude or Resume."
+  - Port: web.agel side-row/side-item (138-156) render only a link. rg for rename/Workspace details/Review changes finds nothing. There is no conclude/resume/rename defaction or /api route: conclude and resume exist only as agent tools in forest.agel:250-253.
+- **medium**: In-flight rows are much reduced. Subagents are not nested under their parent (ChildRow / Sub-agents group), worktree branches show no `N commits` / `+ N edits` counts linking to Review, and there is no unread mark (seen tracking).
+  - README: "A branch with a worktree also shows `N commits` not yet on its target and `+ N edits`, each opening Review"
+  - Port: web.agel:131 branches() returns kind 'branch only. In flight (188) maps side-item over the branches, so subagent conversations never appear in the sidebar. rg for 'seen', 'commits' or 'edits' in the sidebar code finds nothing.
+- **small**: The Landed section is not grouped by feature (tag, ×N, summed commits), does not open the range in Review, and has no `+N more`. There is no Earlier section, and the hover summary history is missing (only a title attribute with the current summary).
+  - README: "one row per feature: its tag, `×N`, the commits summed and the age. The count opens the range in Review"
+  - Port: web.agel:196-198 lists take-last 20 landed subs with a 7-character tip, linking to the conversation. Sections are only In flight, Active automations, Landed and Concluded. web.agel:148 sets attr title to the current summary; there is no summaries history action.
+
+## sounds
+
+- **large**: The opt-in 'sound of agents' (project activity played as music in chiptune, orchestra or crazy variants, with a demo) is missing.
+  - README: "an opt-in **sound of agents** that plays the whole project's activity as music"
+  - Port: There is no agents-music code in sounds.agel or web/*.js, and no 'Play the sound of agents demo' command.
+- **medium**: The opt-in narrator (spoken lines per notification through read-aloud's voice, the browser voice or a local TTS command) is missing.
+  - README: "an opt-in **narrator** that says what each one is about"
+  - Port: extensions/sounds.agel (26 lines) only plays oscillator tones for answer, question and landed. rg for narrator, speechSynthesis in sounds, or sounds.command found nothing.
+- **small**: No 'Failed' notification sound. No status-bar popover with a volume slider and per-notification checkboxes and play buttons. Only a global mute command exists.
+  - README: "a volume slider, the narrator, the sound of agents with its variants and demo, and a checkbox and a play button for each notification"
+  - Port: sounds.agel handles 'answer', 'question' and 'landed'; its only control is the 'Sounds: mute or unmute' command (choice sounds-muted). It has no failed cue and no volume.
+
+## splash
+
+- **small**: There is no boot screen: no wordmark with loading rows, no prompt that takes typing before the app is ready and moves it into the composer, and no 'still loading/failed' notice after 8 s.
+  - README: "a prompt line you can type into before the app is ready"
+  - Port: The port doc marks splash 'not needed' (server answers in 70 ms). No splash code exists. rg 'Loading Ultimate' finds nothing.
+
+## status
+
+- **medium**: The status summary is missing most of the original's fields: head (sha, branch, behind, ahead, fetchedAt), generation, watchdog failures since 'since', provider health states, questions.first, waiting (Inbox count including the dream ask), busy and idle counted by lineage, the extensions list with enabled/error, and the optional projectProgress hook.
+  - README: "the clone's commit, failed runs, provider health, open questions to the user, how many branches and standing agents are busy"
+  - Port: extensions/status.agel returns project, url, host, model, provider, working (count of busy conversations), inbox count, landing, paused, goal, records and cost. No since parameter, no head/failures/providers/extensions/progress. rg 'projectProgress': none.
+
+## status-line
+
+- **small**: The composer status line lacks the git branch, the 70%/90% warning and error colours on the context meter, and the hover breakdown per model and tool. Stored messages have no hover details (context share of the window, cost, turn duration and turn cost).
+  - README: "Hovering a stored message shows its context and cost on its action row (`messageDetails`)"
+  - Port: web.agel:484-494 render-status-line shows cwd, ↑↓RW, CH%, cost with an always-on '(sub)', and a plain context bar with no thresholds or tooltip. A search for git branch/abbrev-ref/messageDetails/text-warning in web.agel finds nothing.
+
+## subagents
+
+- **large**: The subagent tool only does a foreground start (agent, task). It has no background start, message/steer, wait, list, stop, land or discard operations.
+  - README: "`message {id, text, steer?, images?}` steers a busy child ... `wait {id}` returns the latest answer; `list` shows your children."
+  - Port: forest.agel:243-246 deftool "subagent" takes (agent task) or a list of agents. subagent/subagents (forest.agel:150-186) create the child and poll until it answers. No message/wait/list/stop/land/discard ops; rg for steer/background/land in the subagent tool found nothing. claude-native.agel:38 schema has only agent and task.
+- **medium**: No history forks (fork: true), no image forwarding, and no agents made on the fly (label, family/model, thinking, tools, instructions without a definition).
+  - README: "`start {label, task, family? | model?, thinking?, tools?, instructions?, isolate?}` without `agent` makes a child from the call"
+  - Port: The subagent tool in forest.agel refuses names not in *agents* ('no agent definition named'). It takes no fork, images, label, family, model or instructions argument, and there is no subagents.runs record.
+- **medium**: Subagent isolates are not implemented. A child always runs in the parent's directory, so `isolate: worktree` (the shipped worker's) does nothing.
+  - README: "`"worktree"` (the shipped worker's) gets a checkout made from the parent's committed HEAD"
+  - Port: forest.agel:155,174 new-conv for a subagent always passes (conv-cwd caller). The `isolate` field is parsed in layers.agel:66 but nothing reads it. Only branches get open-workspace (forest.agel:139). agents/worker.md has no isolate field.
+- **medium**: Several definition fields are parsed but ignored. `resident: true` does not create standing agents (only @ultimate exists), and `skills`, `summaries: false`, `chapters`, `title`, `icon` and `tint` have no effect.
+  - README: "`resident: true` makes it a standing agent. ... `skills`: a YAML list of the skill names its system prompt lists"
+  - Port: layers.agel:65-66 lists these fields in agent-fields, but rg for "resident", "skills", "summaries", "chapters", "tint" or "icon" lookups on a definition finds no reader. forest.agel:26 creates the one standing conversation, @ultimate, hard-coded. model.agel:72-74 lists every skill for every agent.
+- **medium**: The Agents tab is a read-only list. It has no config view to edit, create, duplicate or delete definitions (saveDefinition/deleteDefinition), no grouping by family, and no list of invalid files with their errors.
+  - README: "Clicking one, or New, opens its config view ... Save validates as discovery reads and writes nothing when that fails."
+  - Port: web.agel:985-989 render-agents prints each definition's name, tool count and description only. *agent-errors* (layers.agel:95-101) is collected but never rendered. There are no save/delete definition actions in the defaction list.
+- **small**: The shipped `designer` and `watcher` definitions are missing (the lander is code, not an agent definition).
+  - README: "`worker` (fast family, worktree), `designer` (design family, worktree), `reviewer`, `lander` and `watcher`"
+  - Port: ultimate/agents/ has coordinator, reviewer, scout, showme, showme-brief, side-question, ultimate and worker. No designer.md or watcher.md.
+
+## system
+
+- **medium**: The Agent Lanes timeline is flat. Missing: parent/child lane hierarchy, spawn lines, message links between lanes, call ticks (failed ones red), and blocks that open their calls and trace tree. The event stream has no per-row trace tree, no conversation filter and no paging past the newest 300.
+  - README: "Lanes form a tree: children indented under the lane that started them, with a dotted guide"
+  - Port: In web.agel:797-820, render-timeline always emits data-depth="0" and run spans only, with no calls or links. render-agent-activity takes the newest 300 events. There is no tree/trace view.
+- **small**: Agents can't read the stream through an action (stream/lanes/tree with filters and cursors), and the polls counter is missing.
+  - README: "agents can call it with `tools.action({extension: 'system', action: 'stream', args: …})`"
+  - Port: There is no stream/lanes/tree action in server.agel or the extensions. The System surface is server-rendered HTML only (web.agel render-agent-activity).
+
+## tailscale
+
+- **medium**: There is no Tailscale login allowlist (`tailscale.allow`, default the machine owner). Once served, the tailnet host name is simply admitted, so any tailnet user or shared device can use Ultimate. Fetch-metadata/Origin checks for tailnet requests are also missing.
+  - README: "admitting only explicitly allowed Tailscale logins"
+  - Port: tailscale.agel adds the DNS name to *extra-hosts*. http.agel admitted? checks only host/origin against loopback plus extra hosts. rg '"allow"|tailscale-user-login' shows the login header is used only for sender labels (extend.agel:466).
+- **medium**: The port does not manage its own Serve mappings: it serves on the default HTTPS port and stops with `tailscale serve reset`, which wipes foreign mappings. Missing: - stable per-project ports (tailscale.json registry, ownership tokens) - tailnet addresses for previews - the status popover (QR code, copy/open, the allowed logins, problem states and hints with Check again)
+  - README: "Foreign targets, extra path handlers, and Funnel mappings are never modified."
+  - Port: tailscale.agel: ts-start runs `tailscale serve --bg <port>` and ts-stop runs `tailscale serve reset`. The status item is a link only. No state machine, no tailscale.json, no QR.
+
+## tasks
+
+- **medium**: The Tasks tab lacks the meaning-based groups: Messages (Delivering to, Waiting on, Delivered), Landing, Scheduled (automations and retries with wake times), the Background fold, and Recent (the last 20 finished calls with durations and ×N folding). Rows have no raw-kind hover, and the composer has no open-messages count.
+  - README: "grouped by what the work means rather than who owns it"
+  - Port: extensions/tasks.agel (23 lines) lists only in-flight conversations with the current op and each conversation's plan. A search for Delivering/'Waiting on'/recent calls finds nothing. The landing queue shows only as a 'N landing' status chip (web.agel:1020).
+
+## tester
+
+- **large**: The test tool does not refuse non-test commands. It has no wait option, its runs do not survive a restart, and it writes no log file under <home>/tester/. Results do not pick out failing test lines (up to 20), and there is no 10-minute idle timeout (tester.idleTimeout).
+  - README: "A restart reruns the command; each waiting conversation still gets the result exactly once."
+  - Port: extensions/tester.agel (21 lines): one deftool "test" that start-jobs any /bin/sh -c command and keeps runs in an in-memory *test-runs* dict. The result is the tail of the output (6000 characters) and the exit code. No 'wait', no log path, no idle timeout. rg 'idleTimeout|tester\.': none.
+- **medium**: Identical requests are not joined. Passing results are not reused by working-tree snapshot, command and Node version (no tester.cache, no tester.select affected-tests reuse). bash does not refuse test commands without testReason, and there is no overrides log or action.
+  - README: "The tester wraps `bash`: a command that runs tests is refused unless the call passes `testReason`."
+  - Port: rg -i 'testReason|tester.select|tester.cache|overrides' over *.agel: no hits. tester.agel has no cache, no key and no bash wrapper.
+
+## todos
+
+- **small**: @ultimate isn't told when the open to-do list changes: no todos.note before its next run. The todo tool lacks 'update' and an 'owner' argument, isn't restricted to @ultimate, and has no 300-character limit or keep-50-done retention.
+  - README: "Whenever the open list changed since @ultimate last heard it, the input that starts its next run goes in after a `todos.note` entry"
+  - Port: ext.agel:159-168 todo supports add/done/list only, owner = calling conversation. It is deftool #f with no grant. rg for todos.note or similar injection found nothing; (todos) is only read by the tool, the panel and dream.
+- **small**: The To-dos panel has no 'Inbox · N' row for waiting questions, and done to-dos aren't folded away.
+  - README: "one amber `Inbox · N` row while questions wait on the user ... and the done ones folded away"
+  - Port: web.agel:928-938 render-todos shows an add field, 'Yours' and '@ultimate's' lists with done items inline. The Inbox · N row exists only in the sidebar (web.agel:180).
+
+## update
+
+- **medium**: Missing: the update popover (clone path, summary-model notes, newest commits, layers touched and what each needs), the quiet '✓ up to date' item with Check now, refusals for a dirty, off-branch, diverged or landing clone, 'Update with @ultimate' merge for a diverged clone, a lock shared across the clone with the FETCH_HEAD hourly fetch gate, 'install owed' and 'updated · restart' states, and update.applied/refused events.
+  - README: "It refuses, and changes nothing, when: the clone has uncommitted changes to tracked files; it is on another branch or detached"
+  - Port: extensions/update.agel (23 lines): an hourly 'git fetch; rev-list --count' and a '↓ N new · update' chip that runs 'git pull --ff-only' and swaps the core, toasting any git error. No popover, summary, refusal checks, merge flow, lock or events.
+
+## video
+
+- **medium**: Large videos have no Gemini Files API upload (resumable upload, ACTIVE polling, re-upload on expiry) and no ffprobe/ffmpeg preparation into 720p, 5 fps parts of at most 45 min or 100 MiB. Split videos are not asked part by part with time-labelled answers. Local files are sent inline as base64 in one request.
+  - README: "Each prepared part is uploaded to the Gemini Files API once, on its first question: a resumable upload, then polling until the file is `ACTIVE`."
+  - Port: extensions/video.agel (30 lines) base64-encodes the local file into inline_data in one generateContent body (the comment says 'under 20 MB'), or passes a URL as file_uri. rg 'ffmpeg|ffprobe|upload/v1beta/files': none.
+- **medium**: video_ask has no from/to time range, fps, detail or thinking options and no usage line. There are no follow-up threads that replay earlier Q&A for implicit caching, no thumbnail, no stored video registry (video.videos), and no 30-day cleanup.
+  - README: "`from` and `to` select a time range; `fps` changes sampling and `detail` is `low` or `high`."
+  - Port: deftool "video" takes only (url-or-path question). The model comes from the videoModel setting, default gemini-2.5-flash. No thread state, usage or option parsing in video.agel.
+
+## watchdog
+
+- **large**: No automatic continuation of runs that failed on temporary provider errors or stalled streams (retries after 1, 5, 15 and 30 minutes, sleep/wake awareness, repeated-stall detection). The original reports only after the retries run out.
+  - README: "get up to four continuations, after 1, 5, 15 and 30 minutes (`RETRY_DELAYS_MS`)"
+  - Port: extensions/watchdog.agel (22 lines) only posts a note to the owner when a system entry starts with 'The model failed'. loop.agel:97-103 model-failed ends the run with 'Send a message to try again.' rg for retry/continuation found only the pause extension (rate limits) and lander retries.
+- **medium**: Failure reports carry no login hint, no last tool step and no structured failure card. @ultimate's own failures are never reported (no standing-failure card). The last 20 reported failures are not kept for status.
+  - README: "Persistent and non-temporary errors become a `watchdog.failure` card with the conversation, title, error, last tool step and any login hint."
+  - Port: watchdog.agel:10 skips c = *standing* and writes a plain note '#c (title) stopped: <first line>'. There is no login-hint diagnosis, no reported-failures list, and extensions/status.agel has no failure listing.
+
+## workspaces
+
+- **medium**: Checkouts are never released or swept. No worktree is removed after a branch concludes, no startup sweep handles orphaned worktrees, and no `discard` exists. Worktrees accumulate in <home>/worktrees.
+  - README: "On open, a background pass releases concluded conversations' checkouts, then `sweep` removes clean checkouts"
+  - Port: lander.agel only runs `git worktree add` (lines 29, 128). rg 'worktree remove|prune|release|sweep' finds none for workspaces.
+- **medium**: Several lander and isolation details are missing: - custom worktree `path`/`add`/`remove` templates - fetching and merging the remote branch before landing, and re-integrating once after a push rejection - the 2-minute no-output check watchdog - the `isolation`/`setupGit` flow for non-git or empty projects - `progress`/`pending` uncommitted and unlanded counts for sidebar rows and the conclude warning
+  - README: "With `lander.push` it fetches the remote branch and merges it when ahead."
+  - Port: lander.agel reads only isolates.worktree.setup. push-target pushes without a prior fetch and just reports a rejection. check-ms gives a total timeout only. rg 'uncommitted|unlanded|setupGit' finds no sidebar counts.
+- **small**: The lander has no stale-reference warnings (links/paths in AGENTS.md, agents/, skills/, READMEs, with .ultimate/refs-ignore).
+  - README: "Every landing, in every project, warns about paths that no longer exist in the agents, skills and READMEs"
+  - Port: rg 'stale|refs-ignore' finds only limits.agel's unrelated staleness.
