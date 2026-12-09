@@ -308,7 +308,9 @@
 
 ;; what the Review surface shows besides the diff itself
 (def review-key (fn (page) (list (get page 'comments) (get page 'review-writing) (get page 'review-note) (get page 'review-noting) (get page 'review-to) (get page 'review-sent) (choice "review-layout" "split"))))
-(def mainkey (fn (page) (list (get page 'surface) (get page 'view) (get page 'target) (get page 'item))))
+;; a rewind re-folds the transcript, so it renders the main view again
+(def mainkey (fn (page) (list (get page 'surface) (get page 'view) (get page 'target) (get page 'item)
+                              (let ((v (get page 'view))) (if (if (= (type-of v) 'int) (conv-exists? v) #f) (conv-field v 'rewound) nil)))))
 
 (def main-patches (fn (acc)
   (let ((page (second acc)))

@@ -92,11 +92,26 @@
 ; Older entries are left out once the transcript passes the budget; the
 ; model is told how to read them (codemode `(entries id)`). Nothing is lost:
 ; the journal keeps every entry.
+;; Entries a rewind set aside ("Go back to here"): (at upto) ranges.
+(def rewound? (fn (c id) (any? (fn (r) (if (< (car r) id) (< id (+ (second r) 1)) #f)) (or2 (conv-field c 'rewound) nil))))
+(def rewound-texts (fn (es texts c acc)
+  (if (if (empty? es) #t (empty? texts)) acc
+      (rewound-texts (cdr es) (cdr texts) c (if (rewound? c (entry-id (car es))) acc (cons (car texts) acc))))))
 (def transcript (fn (c)
   (let ((budget (get-or *settings* "transcriptBytes" 400000)) (cache (rendered c)) (comp (conv-field c 'compacted)))
+    (if (some? (conv-field c 'rewound)) (rewound-transcript c comp budget cache)
     (if (= (type-of comp) 'list) (compacted-transcript c comp budget cache)
         (if (< (third cache) (+ budget 1)) (fourth cache)
-            (transcript-loop (second cache) budget nil 0 c))))))
+            (transcript-loop (second cache) budget nil 0 c)))))))
+;; The transcript without the set-aside entries (and, after a compaction,
+;; its summary for what came before it).
+(def rewound-transcript (fn (c comp budget cache)
+  (let ((kept (rewound-texts (if (= (type-of comp) 'list) (filter (fn (en) (< (car comp) (entry-id en))) (conv-field c 'entries)) (conv-field c 'entries))
+                             (second cache) c nil)))
+    (let ((summary (if (= (type-of comp) 'list) (cat "[summary]\nEarlier entries, summarized when the transcript was compacted:\n" (second comp)) nil)))
+      (let ((texts (if summary (cons summary kept) kept)))
+        (if (< (sum (map-list size texts)) (+ budget 1)) (unlines texts)
+            (transcript-loop (reverse texts) budget nil 0 c)))))))
 
 ; After a compaction (upto summary), the prompt is the summary and the
 ; entries after upto. The texts in the cache are newest first, as entries are.
@@ -157,7 +172,11 @@
                   (if (starts-with? reply "@rate-limit-then:") (rate-limit-once c given (text-after reply "@rate-limit-then:"))
                       (if (starts-with? reply "@error-then:") (error-once c given (text-after reply "@error-then:"))
                           (if (= reply "@error-always") (signal 'model/http "503 Service Unavailable: overloaded_error: Overloaded")
-                              (if (= reply "@login-error") (signal 'model/http "Not logged in: run the provider's login, then retry.") reply))))))))))))
+                              (if (= reply "@login-error") (signal 'model/http "Not logged in: run the provider's login, then retry.")
+                                  (if (starts-with? reply "@saw:") (let ((t (text-after reply "@saw:"))) (say (list "saw " t ": " (if (contains? (transcript c) t) "yes" "no"))))
+                                      reply)))))))))))))
+; "@saw:TEXT" in a script: the reply says whether the transcript the model
+; reads contains TEXT ("saw TEXT: yes" or "saw TEXT: no").
 ; "@rate-limit-then:REPLY" in a script: the first try answers as a provider
 ; at its rate limit does (429), the next gives REPLY, so tests can drive the
 ; pause's hold, Play and auto-play.
@@ -261,7 +280,7 @@
     (str (list (hex-of ms 8) "-" (hex-of (+ (* c 4099) *uuid-count*) 4) "-4" (hex-of us 3) "-8" (hex-of (/ us 4096) 3) "-" (hex-of (+ (* us 7919) (* c 104729) *uuid-count*) 12))))))
 
 (def session-key (fn (c system)
-  (dict "system" system "model" (conv-model c) "cwd" (conv-cwd c) "compacted" (agel/print (conv-field c 'compacted)) "native" (native-claude? c))))
+  (dict "system" system "model" (conv-model c) "cwd" (conv-cwd c) "compacted" (agel/print (let ((rw (conv-field c 'rewound))) (if (some? rw) (list (conv-field c 'compacted) rw) (conv-field c 'compacted)))) "native" (native-claude? c))))
 (def session-usable? (fn (sess key)
   (if (nil? sess) #f
       (if (= (get-or sess "system" "") (get key "system"))

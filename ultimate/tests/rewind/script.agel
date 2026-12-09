@@ -1,0 +1,8 @@
+; Replies for tests/rewind.sh (the scripted provider).
+(ultimate
+  "Plan A."
+  "```call\n(write \"wrong.txt\" \"one\\ntwo\\nthree\")\n```"
+  "Wrote the wrong file."
+  "@saw:Wrote the wrong file."
+  "@saw:Plan A."
+  "Plan C.")

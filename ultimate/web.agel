@@ -427,9 +427,12 @@
         (str (list "<div class=\"entry tally mono\"" (attr "id" id) " style=\"font-size:12px\">" (md (text-of (car p))) "</div>"))
     (if (= role 'system)
         (let ((text (text-of (car p))))
+          (if (starts-with? text "[lineage.rewound]")
+              (str (list "<details class=\"entry rewound-note\"" (attr "id" id) "><summary class=\"divider\">↶ " "Went back to message #" (let ((at (or2 (text/find text "entry " 0) 0))) (e (text-slice text (+ at 6) (or2 (text/find text "." at) (+ at 6))))) " · what the model was told" "</summary>"
+                         "<div class=\"card-body md\">" (md (text-slice text 18 (size text))) "</div></details>"))
           (if (starts-with? text "The model failed")
               (str (list "<div class=\"card error entry\"" (attr "id" id) "><div class=\"card-head\">ⓘ The provider returned an error</div><div class=\"card-body\"><pre class=\"mono\" style=\"white-space:pre-wrap;margin:0;font-size:12px\">" (e text) "</pre></div></div>"))
-              (str (list "<div class=\"divider entry" (if (starts-with? text "Paused for ") " text-amber-700 dark:text-amber-300" (if (starts-with? text "Ultimate played by itself") " text-amber-700 dark:text-amber-300" "")) "\"" (attr "id" id) (if (starts-with? text "Paused for ") " data-pause-note" (if (starts-with? text "Ultimate played by itself") " data-pause-autoplayed" "")) ">" (e (first-line text)) "</div>"))))
+              (str (list "<div class=\"divider entry" (if (starts-with? text "Paused for ") " text-amber-700 dark:text-amber-300" (if (starts-with? text "Ultimate played by itself") " text-amber-700 dark:text-amber-300" "")) "\"" (attr "id" id) (if (starts-with? text "Paused for ") " data-pause-note" (if (starts-with? text "Ultimate played by itself") " data-pause-autoplayed" "")) ">" (e (first-line text)) "</div>")))))
         (let ((r (get *role-renderers* role)))
           (if r (r c entry) (str (list "<div class=\"entry\"" (attr "id" id) ">" (e (agel/print entry)) "</div>"))))))))))))
 
@@ -601,8 +604,23 @@
 (def render-transcript (fn (c)
   (let ((blocks (conv-blocks c)))
     (str (list "<div id=\"transcript\">"
-               (if (empty? blocks) (render-empty c) (str (map-list (fn (b) (block-html c b)) blocks)))
+               (if (empty? blocks) (render-empty c) (render-blocks-folded c blocks))
                "</div>")))))
+
+;; Blocks a rewind set aside fold into one row: "N steps set aside · show".
+(def block-aside? (fn (c b) (rewound? c (entry-id (third b)))))
+(def render-blocks-folded (fn (c blocks)
+  (if (nil? (conv-field c 'rewound)) (str (map-list (fn (b) (block-html c b)) blocks))
+      (fold-aside c blocks nil nil))))
+(def fold-aside (fn (c blocks run acc)
+  (if (empty? blocks) (str (reverse (if (empty? run) acc (cons (aside-html c (reverse run)) acc))))
+      (let ((b (car blocks)))
+        (if (block-aside? c b) (fold-aside c (cdr blocks) (cons b run) acc)
+            (fold-aside c (cdr blocks) nil (cons (block-html c b) (if (empty? run) acc (cons (aside-html c (reverse run)) acc)))))))))
+(def aside-html (fn (c run)
+  (let ((n (count run)))
+    (str (list "<details class=\"set-aside\"><summary>" n " step" (if (= n 1) "" "s") " set aside · show</summary><div class=\"entries\">"
+               (str (map-list (fn (b) (block-html c b)) run)) "</div></details>")))))
 
 (def render-conversation (fn (c page)
   (str (list "<main id=\"main\">" (render-head c)
