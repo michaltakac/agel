@@ -93,7 +93,7 @@
           (if (empty? (map-keys *held*)) nil (poll-held))
           (deliver-queued)
           (run-some)
-          (let ((tick (< 900 (- now last-tick))))
+          (let ((tick (if *tick-soon* (begin (def *tick-soon* #f) #t) (< 900 (- now last-tick)))))
             (if tick (begin (tick-automations (clock/epoch-ms)) (fire 'tick (clock/epoch-ms))) nil)
             (push-updates tick)
             (if (< 15000 (- now last-beat)) (heartbeat) nil)

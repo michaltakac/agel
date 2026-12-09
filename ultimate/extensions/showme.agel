@@ -72,7 +72,7 @@
           (if (member? (conv-field c 'agent) (list "showme" "showme-brief")) nil
               (let ((preview (preview-of c)))
                 (if (nil? preview) nil
-                    (each (fn (call) (if (sm-get c (car call)) nil (def *sm-starts* (append *sm-starts* (list (list c (car call) (second preview)))))))
+                    (each (fn (call) (if (sm-get c (car call)) nil (begin (def *sm-starts* (append *sm-starts* (list (list c (car call) (second preview))))) (tick-soon!))))
                           (filter (fn (call) (= (call-name call) "ask")) (second (third parts))))))))
         nil))))
 (def sm-start-brief! (fn (c call url)
@@ -90,6 +90,8 @@
           (input r (cat "Record a walkthrough of this feature on its preview.\n\n" (json-emit input-map)))
           (sm-put! c call (list "state" (if (get-or extra "repair" nil) "repairing" "recording") "recorder" r "input" input-map))))))))
 (def sm-idle? (fn (c) (if (in-flight? c) #f (not (has-work? c)))))
+; a brief or recorder that just went idle moves on at once
+(on 'turn-end (fn (c) (if (empty? (map-keys *sm-active*)) nil (tick-soon!))))
 (on 'tick (fn (now)
   (let ((starts *sm-starts*))
     (def *sm-starts* nil)

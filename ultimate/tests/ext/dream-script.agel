@@ -15,4 +15,5 @@
   "Dream journal: one decision kept.\nDecisions: none.")
 (ultimate@parser-polish
   "Good morning.\n```call\n(dream \"read\" \"the-beginning\" 3)\n```"
-  "Read the dream from the first chapter.")
+  "Read the dream from the first chapter.\n```call\n(read \"no-such-file\")\n(dream \"stats\")\n```"
+  "Stats read.")

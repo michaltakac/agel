@@ -1,0 +1,13 @@
+; Scripted replies for bench/ultimate-showme.sh, by agent: @ultimate starts
+; a preview and asks about it, the brief agent rewrites, the recorder saves
+; a two-step route and runs the verify call it is given ("@follow").
+(ultimate
+  "Starting a preview.\n```call\n(instance \"start\")\n```"
+  "Asking.\n```call\n(ask \"The Extensions panel lists every extension. Does it read well?\" (\"Yes\" \"No\"))\n```"
+  "Thanks.")
+(showme-brief
+  "{\"brief\": \"Look at the extensions.\", \"quotedInBrief\": [], \"question\": \"Is the list of extensions clear?\"}")
+(showme
+  "Saving.\n```call\n(showme_save (\"Open the Extensions panel.\" \"click\" \"Extensions\" \"expect\" \"showme\") (\"Then the agents.\" \"click\" \"Agents\" \"expect\" \"coordinator\"))\n```"
+  "@follow"
+  "Verified.")

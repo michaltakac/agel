@@ -103,7 +103,7 @@
         return reply({ ok: true, rect: { x: r.left, y: r.top, w: r.width, h: r.height } })
       }
       showRing(el)
-      await sleep(m.quick ? 0 : 350)   // the original's dwell on the target
+      await sleep(350)   // the original's dwell on the target, in a verify too
       const before = popups()
       if (m.step.action === 'send') {
         ui.act(el, 'fill', m.step.label)

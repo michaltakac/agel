@@ -129,7 +129,7 @@ is left; missing: not ported):
 | subagents, workspaces, codemode, coding-tools, prompt, self | done | core | Commits made through `bash` carry `Ultimate-Conversation:` (`extensions/commit-trailer.agel`) |
 | questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel` | |
 | review | done | `web.agel` | Line comments are typed in a prompt box, not an inline editor |
-| dream | done | `extensions/dream.agel`, `chapters.agel`, `skills/dream` | The original's flow: the two dream automations open "Start dreaming now?" on @ultimate (Start, In 2 hours, Tomorrow 9:00, Skip) and ask it to park a handoff (`dream "park"`), and hold themselves while an ask, a dream or a prepared chapter is pending; Start (or ⌘K Dream…) wakes @ultimate with `[dream.requested]` and the next branch it starts is the dream; once that is concluded, "The dream is done" offers Fall asleep…, @ultimate prepares the next chapter (`dream "prepare"`: name, three learned lines, a handover of at most 12 000 characters, with the open conversations it does not name), and Fall asleep (refused while anything works) builds the seed (memory, open to-dos, open questions, choices, the ids to continue from), takes a final cloud backup when cloud is on (skipped with its reason otherwise), and switches. **Chapters**: one journal per chapter (`<home>/journal.agel` is the first, later ones in `<home>/chapters/<name>/`, listed in `chapters.json`), a switch is `pending-chapter.json` and a restart through the supervisor, the new chapter applies its seed once (conversation and entry ids continue), wakes @ultimate with `[dream.chapter]`, starts its first backup, and shows a morning card with Back to the previous chapter; ⌘K Chapters… lists them with Switch, the status line names a later chapter, and `dream "read"` / `dream "continue"` reach a conversation of another chapter (continued as a branch with a recap). Differences: the original's per-tool `stats` action and its automation and script re-creation from the seed are not ported (this port's automations are settings, so they carry over by themselves) |
+| dream | done | `extensions/dream.agel`, `chapters.agel`, `skills/dream` | The original's flow: the two dream automations open "Start dreaming now?" on @ultimate (Start, In 2 hours, Tomorrow 9:00, Skip) and ask it to park a handoff (`dream "park"`), and hold themselves while an ask, a dream or a prepared chapter is pending; Start (or ⌘K Dream…) wakes @ultimate with `[dream.requested]` and the next branch it starts is the dream; once that is concluded, "The dream is done" offers Fall asleep…, @ultimate prepares the next chapter (`dream "prepare"`: name, three learned lines, a handover of at most 12 000 characters, with the open conversations it does not name), and Fall asleep (refused while anything works) builds the seed (memory, open to-dos, open questions, choices, the ids to continue from), takes a final cloud backup when cloud is on (skipped with its reason otherwise), and switches. **Chapters**: one journal per chapter (`<home>/journal.agel` is the first, later ones in `<home>/chapters/<name>/`, listed in `chapters.json`), a switch is `pending-chapter.json` and a restart through the supervisor, the new chapter applies its seed once (conversation and entry ids continue), wakes @ultimate with `[dream.chapter]`, starts its first backup, and shows a morning card with Back to the previous chapter; ⌘K Chapters… lists them with Switch, the status line names a later chapter, and `dream "read"` / `dream "continue"` reach a conversation of another chapter (continued as a branch with a recap). `dream "stats"` and ⌘K Tool stats… report each tool's calls, failures and mean time over the last 7 days, the 20 most frequent errors with their newest conversations, and the tools never called, as the original's `stats` action does. Difference: the original re-creates automations and scripts from the seed; this port's automations are settings, so they carry over by themselves |
 | models | done | `extensions/models.agel` | Model and effort per conversation (`⌘M`); subconversations inherit |
 | claude-code | done | `model.agel` | The Claude subscription: streams, rate-limit readings for `limits`; its own tools and the user's MCP servers off. Models from every logged-in provider share one picker (`provider/model`) |
 | (Pi's Anthropic provider) | done | `extensions/anthropic.agel` | Claude API through curl, cache breakpoints, cost from usage |
@@ -271,29 +271,57 @@ restores are checked against the original's contract. One run each.
 
 | | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Back up now, three in a row | 536, 424, 439 ms | 531, 416, 410 ms | 157, 140, 140 ms |
+| Back up now, three in a row | 509, 338, 369 ms | 511, 357, 357 ms | 159, 147, 135 ms |
 | State before compression | 12.1 KB (journal) | 12.1 KB | 279 KB (SQLite) |
-| Bytes uploaded (sealed chunks and manifest) | 2.3 KB | 2.3 KB | 43.5 KB |
-| Restore, verifying dry run | 348 ms | 380 ms | 247 ms |
-| Restore into a fresh home | 511 ms | 499 ms | 338 ms |
+| Bytes uploaded (sealed chunks and manifest) | 2.2 KB | 2.3 KB | 43.4 KB |
+| Restore, verifying dry run | 345 ms | 372 ms | 256 ms |
+| Restore into a fresh home | 498 ms | 518 ms | 346 ms |
 
-The original seals and uploads inside its server process; the port runs a
-shell script of `tar`, `gzip`, `openssl`, `perl` (the HKDF) and one `curl`
-per object, about 250 ms of process starts, plus the server's own calls
-(the key's hash, the tailnet name, the commit through `curl`). Moving the
-HMAC from `perl` to `openssl dgst` and caching the hash and the tailnet name
-took a backup from about 500 to about 420 ms. The port uploads about a
-twentieth of the bytes because its journal is smaller than the original's
-database.
+The original seals and uploads inside its server process. The port has no
+crypto in its hosts, so it runs one shell script: `tar` and `gzip`, then
+for each object `openssl` for the HKDF keys, the AES-CTR stream and the
+HMAC tag, and a single `curl` with `--next` for every PUT; the commit is one
+more `curl`. That is about 35 process starts, most of the remaining gap.
+The first backup also hashes the key and asks for the tailnet name; both
+are cached after it. Moving the HMAC from `perl` to `openssl dgst`, sealing
+in one script and uploading over one `curl` took a backup from about 500 to
+about 350 ms. The payload differs by design: the port backs up its journal
+(12 KB, 2.2 KB uploaded), the original its SQLite database (279 KB, 43 KB
+uploaded). The hosts have no SQLite, so a backup restores into the Ultimate
+it came from, and the shared part is the Worker protocol, the sealing and
+the parent rule, all checked against the original's stub.
 
-**ShowMe.** Recording needs a model and a preview on both sides, so there
-is no side-by-side run. The replay is the part a person watches, and its
-pacing now uses the original's constants (`runner.solid.tsx`,
-`player.solid.tsx`): a 300 to 700 ms glide, 350 ms on the target, 1.2 s plus
-50 ms a character to read each step, and the same 30 s, 10 s and 60 s
-waits, so a walkthrough plays for the same time on both. The client code
-is `web/showme.js` and `web/showme-runner.js`, 14 KB unminified, against
-68 KB of TypeScript and Solid in the original's `extensions/showme/`.
+**ShowMe.** `REF=<clone> sh bench/ultimate-showme.sh` runs ShowMe end to
+end on each server with a scripted model: a message makes the agent start
+a preview and ask about it, the brief agent rewrites the question, the
+recorder saves a two-step route (press a control, expect the next one) and
+the verify call replays it in headless Chromium. The original runs with its
+own scripted model (`test/e2e/scripted-model.ts`) as its summary model and
+agent model; it needs a branch to own the preview, so its run has one more
+turn. Its route presses Show Inbox and Back to @ultimate, the port's
+presses Extensions and Agents. One run each.
+
+| | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
+|---|---|---|---|
+| Message to running preview | 120 ms | 127 ms | 3383 ms |
+| Question to the recorder's first turn (brief included) | 89 ms | 88 ms | 46 ms |
+| Save to passing replay (browser, page, both steps) | 3033 ms | 2889 ms | 7965 ms |
+| Message to verified walkthrough | 3277 ms | 3141 ms | 11406 ms |
+
+The original's preview is a second Ultimate (a node process that builds
+its own clone), the port's a second Agel server. Both verify the way the
+original does: no narration, a 600 ms stage pause, then each step's glide
+and 350 ms dwell; the original's replay also loads its 1.48 MB app in the
+frame. The port used to start a
+recording on the next once-a-second tick; it now asks for that tick at
+once (`tick-soon!`), which took the question-to-recorder time from 1.6 s
+to under 0.1 s. The replay a person watches uses the original's pacing
+(`runner.solid.tsx`, `player.solid.tsx`): a 300 to 700 ms glide, 350 ms on
+the target, 1.2 s plus 50 ms a character to read each step, and the same
+30 s, 10 s and 60 s waits, so a walkthrough plays for the same time on
+both. The client code is `web/showme.js` and `web/showme-runner.js`, 14 KB
+unminified, against 68 KB of TypeScript and Solid in the original's
+`extensions/showme/`.
 
 **A live task.** Same project (a `main.py` printing `area(6, 7)`), same
 model (Claude Haiku 5.5 through Claude Code's login), same message: "What

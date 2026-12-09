@@ -79,6 +79,11 @@ post /api/dream-asleep '{}'
 wait_servers 2
 j2="$work/home/chapters/parser-polish/journal.agel"
 wait_for 'Read the dream from the first chapter' "$j2"
+wait_for 'Stats read' "$j2"
+stats=$(grep '"dream" "Tools (calls' "$j2")
+expect "$stats" '- dream: 1, 0' "stats: dream calls"
+expect "$stats" 'Never called: ' "stats: unused tools"
+expect "$(cat "$j2")" 'Most frequent errors' "stats: errors"
 expect "$(cat "$work/home/chapters.json")" '"active":"parser-polish"' "chapters.json"
 seed="$work/home/chapters/parser-polish/seed.json"
 expect "$(cat "$seed")" '"from":"the-beginning"' "seed"
@@ -105,4 +110,4 @@ curl -s "$url/" | grep -q 'chapter 2 ·' && fail "status chip still names chapte
 grep -q 'dream.chapter' "$j1" && fail "the first chapter got a morning input"
 wait_for '"step" "asleep"' "$j1"
 [ "$(grep -c 'id-floor' "$j2")" = 1 ] || fail "seed applied twice"
-echo "dream: ok (3 servers, seed carried, chapter switch both ways)"
+echo "dream: ok (3 servers, seed carried, chapter switch both ways, tool stats)"

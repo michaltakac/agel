@@ -49,8 +49,8 @@
     const x = (rect.x + rect.w / 2) * scale, y = (rect.y + rect.h / 2) * scale
     const from = cursorAt || { x: x - 120, y: y + 40 }
     const d = Math.hypot(x - from.x, y - from.y)
-    // the original's pacing: a 300–700 ms glide at 0.6 ms a pixel
-    const ms = quick ? 0 : Math.max(300, Math.min(700, d * 0.6))
+    // the original's pacing: a 300–700 ms glide at 0.6 ms a pixel (verify too)
+    const ms = Math.max(300, Math.min(700, d * 0.6))
     cursor.style.transition = 'none'
     cursor.style.transform = `translate(${from.x}px, ${from.y}px)`
     cursor.hidden = false
@@ -85,6 +85,7 @@
   async function run(from) {
     const mine = ++replay
     running = true; cur = from; paused = false; show()
+    await sleep(600)   // the original's stage pause before the first step
     while (cur < script.steps.length) {
       if (mine !== replay) return
       while (paused && mine === replay) await sleep(100)

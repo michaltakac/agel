@@ -123,38 +123,59 @@ esac
 ; Args: dir url token p id key machine root home project. Prints the
 ; manifest's JSON on its last line.
 (def upload-script "set -eu
-dir=$1 url=$2 p=$4 id=$5 key=$6 machine=$7 root=$8 home=$9; shift 9; project=$1
-seal=\"$dir/seal.sh\"
+dir=$1 url=$2 p=$4 id=$5 key=$6 machine=$7 root=$8 home=$9; shift 9; project=$1 now=$2
 IFS= read -r CLOUD_SECRET || true
-keys=$(printf '%s\\n' \"$CLOUD_SECRET\" | sh \"$seal\" keys \"$id\" \"$key\"); ek=${keys% *}; mk=${keys#* }
-put() { curl -sS --fail --retry 2 -X PUT -H @\"$dir/auth\" -H 'Content-Type: text/plain' --data-binary @\"$2\" \"$url/sync/snapshots/$p/$id/$1\" >/dev/null; }
+keys=$(printf '%s\\n' \"$CLOUD_SECRET\" | sh \"$dir/seal.sh\" keys \"$id\" \"$key\"); ek=${keys% *}; mk=${keys#* }
+out=\"$dir/out\"; rm -rf \"$out\"; mkdir -p \"$out\"; puts=''
+sha() { openssl dgst -sha256 < \"$1\" | awk '{print $NF}'; }
+seal() { # name aad file: seal into $out/<name> (base64 of iv|ct|tag, as seal.sh enc)
+  openssl rand 16 > \"$out/iv\"
+  iv=$(od -An -tx1 \"$out/iv\" | tr -d ' \\n')
+  openssl enc -aes-256-ctr -K \"$ek\" -iv \"$iv\" -in \"$3\" -out \"$out/ct\"
+  { printf '%s' \"$2\"; cat \"$out/iv\" \"$out/ct\"; } | openssl dgst -sha256 -mac HMAC -macopt hexkey:\"$mk\" -binary > \"$out/tag\"
+  cat \"$out/iv\" \"$out/ct\" \"$out/tag\" | openssl base64 -A > \"$out/$1\"
+  rm -f \"$out/iv\" \"$out/ct\" \"$out/tag\"
+}
 part() { # kind file raw -> sha256 bytes chunks uploaded raw (raw: before compression)
-  sha=$( (shasum -a 256 2>/dev/null || sha256sum) < \"$2\" | cut -d' ' -f1); bytes=$(wc -c < \"$2\" | tr -d ' ')
+  h=$(sha \"$2\"); bytes=$(wc -c < \"$2\" | tr -d ' ')
+  if [ \"$bytes\" -le 16777216 ]; then   # one chunk: no split
+    seal \"$1-0\" \"$id|$1|0|true\" \"$2\"
+    printf '{\"sha256\":\"%s\",\"bytes\":%s,\"chunks\":1,\"uploaded\":%s,\"raw\":%s}' \"$h\" \"$bytes\" \"$(wc -c < \"$out/$1-0\" | tr -d ' ')\" \"${3:-$bytes}\"
+    return
+  fi
   rm -rf \"$dir/chunks\"; mkdir -p \"$dir/chunks\"; split -b 16777216 \"$2\" \"$dir/chunks/c.\"
   [ -n \"$(ls \"$dir/chunks\")\" ] || : > \"$dir/chunks/c.aa\"
   n=$(ls \"$dir/chunks\" | wc -l | tr -d ' '); i=0; up=0
   for c in $(ls \"$dir/chunks\" | sort); do
     last=false; [ $((i + 1)) -eq \"$n\" ] && last=true
-    sh \"$seal\" enc \"$ek\" \"$mk\" \"$id|$1|$i|$last\" \"$dir/chunks/$c\" \"$dir/obj\"
-    put \"$1-$i\" \"$dir/obj\"; up=$((up + $(wc -c < \"$dir/obj\" | tr -d ' '))); i=$((i + 1))
+    seal \"$1-$i\" \"$id|$1|$i|$last\" \"$dir/chunks/$c\"
+    up=$((up + $(wc -c < \"$out/$1-$i\" | tr -d ' '))); i=$((i + 1))
   done
-  printf '{\"sha256\":\"%s\",\"bytes\":%s,\"chunks\":%s,\"uploaded\":%s,\"raw\":%s}' \"$sha\" \"$bytes\" \"$n\" \"$up\" \"${3:-$bytes}\"
+  printf '{\"sha256\":\"%s\",\"bytes\":%s,\"chunks\":%s,\"uploaded\":%s,\"raw\":%s}' \"$h\" \"$bytes\" \"$n\" \"$up\" \"${3:-$bytes}\"
 }
 rm -f \"$dir/db.tar\" \"$dir/db.tar.gz\"
 tar -cf \"$dir/db.tar\" -C \"$home\" --exclude ./cloud --exclude ./cloud-backup.json --exclude ./storage.lock --exclude ./chapters --exclude ./chapters.json --exclude ./pending-chapter.json .
 raw=$(wc -c < \"$dir/db.tar\" | tr -d ' '); gzip -n \"$dir/db.tar\"
 db=$(part db \"$dir/db.tar.gz\" \"$raw\")
+puts=$(ls \"$out\" | grep '^db-' | sort -t- -k2 -n | tr '\\n' ' ')
 bundle=''
 if [ -n \"$(git -C \"$project\" for-each-ref --count=1 refs/heads/ultimate 2>/dev/null)\" ]; then
   git -C \"$project\" bundle create --quiet \"$dir/branches.bundle\" --branches='ultimate/*'
   bundle=\",\\\"bundle\\\":$(part bundle \"$dir/branches.bundle\")\"
+  puts=\"$puts $(ls \"$out\" | grep '^bundle-' | sort -t- -k2 -n | tr '\\n' ' ')\"
 fi
-now=$(perl -MTime::HiRes=time -e 'printf \"%d\", time * 1000')
 manifest=\"{\\\"id\\\":\\\"$id\\\",\\\"key\\\":\\\"$key\\\",\\\"createdAt\\\":$now,\\\"machine\\\":\\\"$machine\\\",\\\"root\\\":\\\"$root\\\",\\\"database\\\":$db$bundle}\"
 printf '%s' \"$manifest\" > \"$dir/manifest.json\"
-sh \"$seal\" enc \"$ek\" \"$mk\" \"$id|manifest|0|true\" \"$dir/manifest.json\" \"$dir/obj\"
-put manifest \"$dir/obj\"
-rm -rf \"$dir/chunks\" \"$dir/obj\" \"$dir/db.tar.gz\" \"$dir/branches.bundle\"
+seal manifest \"$id|manifest|0|true\" \"$dir/manifest.json\"
+# every object through one curl (one connection), the manifest last
+set --
+for o in $puts manifest; do
+  [ $# -eq 0 ] || set -- \"$@\" --next
+  set -- \"$@\" -sS --retry 2 -o /dev/null -w '%{http_code}\\n' -X PUT -H @\"$dir/auth\" -H 'Content-Type: text/plain' --data-binary @\"$out/$o\" \"$url/sync/snapshots/$p/$id/$o\"
+done
+codes=$(curl \"$@\")
+for c in $codes; do case \"$c\" in 2??) ;; *) echo \"PUT answered $c\" >&2; exit 1 ;; esac; done
+rm -rf \"$dir/chunks\" \"$out\" \"$dir/db.tar.gz\" \"$dir/branches.bundle\"
 printf '\\n%s\\n' \"$manifest\"
 ")
 (def cloud-dir (fn (home)
@@ -201,7 +222,7 @@ printf '\\n%s\\n' \"$manifest\"
           (cloud-set 'error nil)
           (commit (list 'cloud-backup 'started started key))
           (auth-header dir (cloud-token))
-          (start-job (list "sh" (path-join dir "upload.sh") dir url "-" p id key (machine-name) *project* (backup-home) *project*)
+          (start-job (list "sh" (path-join dir "upload.sh") dir url "-" p id key (machine-name) *project* (backup-home) *project* (int->text (clock/epoch-ms)))
                      nil (cat (cloud-secret) "\n")
                      (fn (out err code)
                        (if (not (= code 0)) (cloud-failed started (cat "upload returned " (cat (int->text code) (cat ": " (clip err 300)))) done)

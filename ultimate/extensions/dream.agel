@@ -75,7 +75,7 @@
 ; ---- 4. prepare
 (def open-branches (fn ()
   (filter (fn (c) (if (= (conv-field c 'kind) 'branch) (if (nil? (conv-field c 'owner)) (not (= (conv-field c 'status) 'concluded)) #f) #f)) (sort-by (fn (x) x) (conv-ids)))))
-(deftool "dream" #f "- (dream \"park\" handoff) keeps your dream handoff while the user decides. (dream \"start\") only on a hands-off goal. (dream \"prepare\" name learned1 learned2 learned3 handover) prepares the next chapter after a dream (handover at most 12 000 characters). (dream \"chapters\"). (dream \"read\" chapter id) reads a conversation of another chapter; (dream \"continue\" chapter id) continues it here as a branch with a recap."
+(deftool "dream" #f "- (dream \"park\" handoff) keeps your dream handoff while the user decides. (dream \"start\") only on a hands-off goal. (dream \"prepare\" name learned1 learned2 learned3 handover) prepares the next chapter after a dream (handover at most 12 000 characters). (dream \"stats\"): calls, failures and mean time per tool, the frequent errors, tools never called. (dream \"chapters\"). (dream \"read\" chapter id) reads a conversation of another chapter; (dream \"continue\" chapter id) continues it here as a branch with a recap."
   (fn (ctx args)
     (let ((op (text-of (or2 (car args) ""))))
       (if (= op "park")
@@ -93,10 +93,11 @@
                   (ok (str (list "Prepared chapter " name ". The user falls asleep from its card."
                                  (if (empty? unmentioned) "" (str (list " Your handover does not name these open conversations: "
                                                                         (text/join (map-list (fn (c) (str (list "#" c " " (conv-field c 'title)))) unmentioned) ", ") ".")))))))))))
+      (if (= op "stats") (ok (stats-text))
       (if (= op "chapters") (ok (chapters-text))
       (if (= op "read") (let ((t (chapter-transcript (arg-text args 1 "dream") (text->int (text-of (or2 (nth args 2) "0")))))) (if t (ok t) (fail "No such conversation in that chapter.")))
       (if (= op "continue") (continue-from (get ctx 'conv) (arg-text args 1 "dream") (text->int (text-of (or2 (nth args 2) "0"))))
-          (fail "dream takes park, start, prepare, chapters, read or continue"))))))))))
+          (fail "dream takes park, start, prepare, stats, chapters, read or continue")))))))))))
 (grant "dream" (list "ultimate"))
 
 ; ---- reading other chapters
@@ -248,3 +249,58 @@
     "")))
 (defcommand "Ultimate" "Chapters…" "post:/api/dialog?name=chapters" "")
 (defdocument 'dream.next "Dream" (fn (doc c) (tree-html doc 0)))
+
+; ---- stats: how the tools fared, from the journal (the original reads its
+; trace database): calls, failures and mean duration per tool over the last
+; 7 days or 200 000 entries, the 20 most frequent errors with their two
+; newest calls as #conversation/entry, and tools never called. A call's
+; duration runs from the assistant entry that made it to its result.
+(def stats-window (fn ()
+  (let ((since (- (clock/epoch-ms) (* 7 86400000))) (first-id (max2 1 (- (st 'next-entry) 200000))))
+    (flatten1 (map-list (fn (c)
+                          (let ((es (entries-of c)))
+                            (stats-calls c es nil since first-id nil)))
+                        (conv-ids))))))
+; (c entry-id tool ms error-text-or-nil), oldest first per conversation
+(def stats-calls (fn (c es prev since first-id acc)
+  (if (empty? es) (reverse acc)
+      (let ((e (car es)))
+        (let ((t (entry-time (entry-id e))))
+          (if (if (= (entry-role e) 'tool) (if (<= first-id (entry-id e)) (if (nil? t) #t (<= since t)) #f) #f)
+              (let ((p (entry-payload e)))
+                (stats-calls c (cdr es) (if (= (entry-role e) 'assistant) t prev) since first-id
+                             (cons (list c (entry-id e) (text-of (second p)) (if (if t prev #f) (- t prev) nil)
+                                         (if (= (fourth p) #t) (stats-error-line (text-of (third p))) nil))
+                                   acc)))
+              (stats-calls c (cdr es) (if (= (entry-role e) 'assistant) t prev) since first-id acc)))))))
+(def stats-error-line (fn (t) (clip (car (lines (text/trim t))) 160)))
+(def dream-stats (fn ()
+  (let ((calls (stats-window)))
+    (let ((names (sort-by (fn (x) x) (dedupe-texts (map-list third calls) nil))))
+      (dict "tools" (map-list (fn (n)
+                                (let ((mine (filter (fn (k) (= (third k) n)) calls)))
+                                  (let ((timed (filter some? (map-list fourth mine))))
+                                    (dict "tool" n "calls" (count mine) "failures" (count (filter (fn (k) (some? (fifth k))) mine))
+                                          "meanMs" (if (empty? timed) nil (/ (sum timed) (count timed)))))))
+                              names)
+            "errors" (let ((errs (filter (fn (k) (some? (fifth k))) calls)))
+                       (take (sort-by (fn (g) (- 0 (get g "count")))
+                                      (map-list (fn (msg)
+                                                  (let ((mine (filter (fn (k) (= (fifth k) msg)) errs)))
+                                                    (dict "error" msg "tool" (third (car mine)) "count" (count mine)
+                                                          "newest" (map-list (fn (k) (str (list "#" (car k) "/" (second k))))
+                                                                             (take (sort-by (fn (k) (- 0 (second k))) mine) 2)))))
+                                                (dedupe-texts (map-list fifth errs) nil)))
+                             20))
+            "unused" (filter (fn (n) (not (member? n names))) *tool-order*))))))
+(def dedupe-texts (fn (xs seen) (if (empty? xs) (reverse seen) (dedupe-texts (cdr xs) (if (member? (car xs) seen) seen (cons (car xs) seen))))))
+(def stats-text (fn ()
+  (let ((s (dream-stats)))
+    (str (list "Tools (calls, failures, mean ms):\n"
+               (unlines (map-list (fn (t) (str (list "- " (get t "tool") ": " (get t "calls") ", " (get t "failures") ", " (or2 (get t "meanMs") "-")))) (get s "tools")))
+               (if (empty? (get s "errors")) "" (str (list "\nMost frequent errors:\n"
+                   (unlines (map-list (fn (g) (str (list "- " (get g "count") "× " (get g "tool") ": " (get g "error") " (" (text/join (get g "newest") ", ") ")"))) (get s "errors"))))))
+               "\nNever called: " (text/join (get s "unused") ", "))))))
+(defdialog "tool-stats" (fn (page)
+  (dialog-frame "tool-stats-none" "Tool stats" "The last 7 days of tool calls, from the journal." (str (list "<pre class=\"muted\" style=\"white-space:pre-wrap\">" (e (stats-text)) "</pre>")) "")))
+(defcommand "Ultimate" "Tool stats…" "post:/api/dialog?name=tool-stats" "")
