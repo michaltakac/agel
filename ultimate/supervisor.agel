@@ -81,7 +81,7 @@
 ; machine has the tools for (the seed's own conformance already ran; its
 ; Agel in Agel check runs here, on the candidate's source).
 (def gate-stages (fn ()
-  (filter (fn (st) (if (stage-skipped? st) #f (not (and (= (host-kind) "rust") (= (car st) "rust seed: conformance")))))
+  (filter (fn (st) (if (stage-skipped? st) #f (not (if (= (host-kind) "rust") (= (car st) "rust seed: conformance") #f))))
           (language-stages (host-source) (path-join *home* "hosts/language-check")))))
 (def try-host (fn (host stages)
   (if (empty? stages)
