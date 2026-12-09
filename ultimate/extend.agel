@@ -134,9 +134,20 @@
 
 (def *hooks* (dict))
 (def on (fn (event f) (def *hooks* (assoc *hooks* event (append (get-or *hooks* event nil) (list (owned f)))))))
-; A failing handler is reported on standard error and does not stop the others.
+; A notice for the Activity feed: a (feed ...) record, the same text at most
+; once in ten minutes.
+(def *notice-seen* (dict))
+(def notice! (fn (level text)
+  (with-handler (* p) nil
+    (if (if (has-key? *notice-seen* text) (< (- (clock/ms) (get *notice-seen* text)) 600000) #f) nil
+        (begin (def *notice-seen* (assoc *notice-seen* text (clock/ms)))
+               (commit (list 'feed (clock/epoch-ms) 'notice nil level text nil)))))))
+; A failing handler is reported on standard error and as a notice, and does
+; not stop the others.
 (def fire (fn (event arg)
-  (each (fn (f) (with-handler (* problem) (io/eprint (say (list "extension hook " event ": " (get problem 'message) "\n"))) (f arg)))
+  (each (fn (f) (with-handler (* problem) (begin (io/eprint (say (list "extension hook " event ": " (get problem 'message) "\n")))
+                                                  (notice! 'error (say (list "hook " event ": " (get problem 'message)))))
+                  (f arg)))
         (live-fns (get-or *hooks* event nil)))))
 
 ; Joined pieces, each rendered safely: one broken extension renders as nothing.

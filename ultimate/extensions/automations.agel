@@ -294,6 +294,7 @@
         (put-auto! (assoc a "escalated" reason))
         (wake-subscribers! a text)
         (if (member? "@ultimate" (get-or a "subscribers" nil)) nil (submit! *standing* text "followUp"))
+        (feed! 'escalated nil 'error (say (list (get a "name") ": " reason)) (get a "id"))
         (domain-event! "automations.escalated" (dict "id" (get a "id") "name" (get a "name")))))))
 
 ; ---- the clock: schedules and context conditions

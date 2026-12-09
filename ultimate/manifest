@@ -41,6 +41,7 @@ extensions/shortcuts.agel
 extensions/compaction.agel
 extensions/recall.agel
 extensions/watchdog.agel
+extensions/activity.agel
 extensions/automations.agel
 extensions/plan.agel
 extensions/debug.agel

@@ -992,7 +992,7 @@
                "</nav><div class=\"panel-body\">"
                (if (= tab "todos") (render-todos)
                    (if (= tab "side") (render-side c)
-                       (if (= tab "activity") (render-activity)
+                       (if (= tab "activity") (render-activity page)
                            (if (= tab "automations") (render-automations)
                                (if (= tab "agents") (render-agents)
                                    (let ((t (find-first (fn (t) (= (car t) tab)) (live-panels))))
@@ -1027,13 +1027,6 @@
 (def render-side (fn (c)
   (let ((q (if (if c (ext-on? "talk") #f) (find-first (fn (call) (if (= (second (talk-of call)) c) (nil? (answer-of call)) #f)) (map-keys (map-of 'side-questions))) nil)))
     (if q (talk-thread q) (render-plain-side c)))))
-
-(def render-activity (fn ()
-  (let ((recent (take-last (fold (fn (acc c) (append acc (map-list (fn (en) (list c en)) (take-last (entries-of c) 5)))) nil (conv-ids)) 400)))
-    (let ((sorted (take (reverse (sort-by (fn (x) (entry-id (second x))) recent)) 30)))
-      (str (map-list (fn (x) (str (list "<div class=\"todo\"><a class=\"mention mono\"" (nav-attrs (car x)) ">#" (car x) "</a><span class=\"t muted\">"
-                                        (e (symbol->text (entry-role (second x)))) " · " (e (cut (first-line (text-of (car (entry-payload (second x))))) 60)) "</span></div>")))
-                     sorted))))))
 
 (def render-automations (fn ()
   (str (map-list (fn (a) (str (list "<div class=\"auto\"><div class=\"h\"><b>" (e (get a "name")) "</b><span class=\"" (if (automation-on? a) "ok" "muted") " mono\" style=\"font-size:11px\">" (if (automation-on? a) "armed" "off") "</span></div>"
