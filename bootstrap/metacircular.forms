@@ -31,3 +31,4 @@
 (text-concat "Ag" "el")
 (text-symbol "agel")
 (type-of (text-symbol "answer"))
+(let ((x 40)) (let ((f (fn (y) (+ x y)))) (let ((x 0)) (f 2))))

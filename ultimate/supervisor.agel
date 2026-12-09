@@ -76,6 +76,12 @@
 
 ; Runs the stages, then Ultimate's self-test on the candidate. Answers nil
 ; when it passes, else (stage output).
+; The language gate (extensions/reflect.agel) after the seed's own stages:
+; the other seed, Agel in Agel and the bootstrap reference, each this
+; machine has the tools for (the seed's own conformance already ran).
+(def gate-stages (fn ()
+  (filter (fn (st) (if (stage-skipped? st) #f (not (starts-with? (car st) (cat (host-kind) " seed")))))
+          (language-stages (host-source) (path-join *home* "hosts/language-check")))))
 (def try-host (fn (host stages)
   (if (empty? stages)
       (let ((run (self-test-on host)))
@@ -95,17 +101,34 @@
   (fs/remove (host-file "host-swap"))
   (let ((gen (next-host-gen)))
     (let ((cand (host-candidate gen)))
-      (let ((failed (try-host (car cand) (second cand))))
+      (let ((failed (try-host (car cand) (append (second cand) (gate-stages)))))
+        (log-change! 'host gen (if (nil? failed) 'swapped (text-symbol (cat "refused-at-" (text/replace-all (car failed) " " "-")))) (host-diff))
         (if (nil? failed)
             (begin
               (write-host! "host-previous" (host-argv))
               (write-host! "host-good" (car cand))
               (io/eprint (str (list "supervisor: swapped to host generation " gen " (" (host-kind) ")\n")))
-              (str (list "Host changed: the " (host-kind) " host was rebuilt from " (host-source) ", passed the conformance corpus and the self-test, and the core restarted on it (host generation " gen ").")))
+              (str (list "Host changed: the " (host-kind) " host was rebuilt from " (host-source) ", passed the conformance corpus, the language gate and the self-test, and the core restarted on it (host generation " gen ").")))
             (begin
               (fs/remove (path-join *home* (str (list "hosts/" gen))))   ; never ran; the number is free again
               (io/eprint (str (list "supervisor: the new host failed at " (car failed) "; staying on the current host\n")))
               (str (list "Host rebuild failed at " (car failed) "; the core restarted on the current host. Output:\n" (clip (second failed) 3000))))))))))
+
+; ---- the changes log (Smalltalk's changes file): one form per swap or
+; rollback in <home>/changes.agel, read by (reflect "changes").
+(def log-change! (fn (kind generation outcome what)
+  (let ((f (path-join *home* "changes.agel")))
+    (fs/write f (cat (or2 (fs/read f) "") (cat (agel/print (list (clock/epoch-ms) kind generation outcome what)) "\n"))))))
+; what changed: the core's files that differ from the known-good copy, or
+; the host source tree's uncommitted and last-commit files
+(def core-diff (fn ()
+  (if (fs/dir? (good-dir))
+      (let ((r (proc/run (list "sh" "-c" (str (list "for f in $(cat '" *clone* "/manifest') manifest; do cmp -s '" *clone* "/$f' '" (good-dir) "/$f' || echo $f; done"))) nil nil 30000)))
+        (text/join (filter (fn (l) (not (= l ""))) (lines (get r 'out))) ", "))
+      "first swap")))
+(def host-diff (fn ()
+  (let ((r (proc/run (list "sh" "-c" "{ git status --short; git log -1 --format='last commit: %h %s' 2>/dev/null; } | head -20") (host-source) nil 30000)))
+    (text/join (filter (fn (l) (not (= l ""))) (lines (get r 'out))) "; "))))
 
 (def backup-journal (fn ()
   (let ((dir (path-join *home* "backups")) (journal (path-join *home* "journal.agel")))
@@ -125,10 +148,10 @@
             (supervise args generation 0 (swap-host!))
         (if (= code 75)
             (if (self-test-ok?)
-                (begin (snapshot-core) (backup-journal)
+                (begin (log-change! 'core (+ generation 1) 'swapped (core-diff)) (snapshot-core) (backup-journal)
                        (io/eprint (str (list "supervisor: swapped to core generation " (+ generation 1) "\n")))
                        (supervise args (+ generation 1) 0 "Build changed: the core restarted on its current source."))
-                (begin (restore-core)
+                (begin (log-change! 'core (+ generation 1) 'rolled-back (core-diff)) (restore-core)
                        (io/eprint "supervisor: the new core failed its self-test; rolled back to the last good core\n")
                        (supervise args generation failures "Build rolled back: the new core failed its self-test, so the last good core was restored over the source and restarted.")))
             (if (< failures 3)

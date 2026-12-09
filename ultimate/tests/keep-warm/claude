@@ -1,0 +1,20 @@
+#!/bin/sh
+# A stand-in for Claude Code: logs its arguments, answers turns from a
+# counter (a slow shell call, then a check, then done) and pings with ok.
+log="$KEEP_WARM_LOG"
+printf '%s\n' "$*" >> "$log.args"
+cat > /dev/null
+case " $* " in
+  *" --no-session-persistence "*" --resume "*|*" --resume "*" --no-session-persistence "*)
+    echo ping >> "$log.calls"
+    printf '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":3,"output_tokens":1,"cache_read_input_tokens":4200,"cache_creation_input_tokens":12},"total_cost_usd":0.001}\n'
+    exit 0 ;;
+esac
+n=$(cat "$log.n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$log.n"
+case $n in
+  1) r='Waiting on a slow step.\n```call\n(bash \"sleep 7; echo slept\")\n```' ;;
+  2) r='```call\n(bash \"echo again\")\n```' ;;
+  *) r='Done.' ;;
+esac
+echo "turn $n" >> "$log.calls"
+printf '{"type":"result","is_error":false,"result":"%s","usage":{"input_tokens":5,"output_tokens":9,"cache_read_input_tokens":%d,"cache_creation_input_tokens":40},"total_cost_usd":0.002}\n' "$r" $((n * 1000))

@@ -43,6 +43,7 @@ fn region() -> (u64, u64, u32) {
     )
 }
 
+#[allow(clippy::manual_clamp)] // min then max: no clamp, so no panic path in the kernel
 pub fn pool_end() -> u64 {
     let Some((item, count)) = e820() else {
         return LEGACY_END;

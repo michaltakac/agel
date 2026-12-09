@@ -39,10 +39,9 @@ case "$host" in
     built="$work/home/hosts/1/agel" ;;
   *)
     kind=rust file="$work/src/crates/agel-core/src/eval.rs" comment='//'
-    mkdir -p "$work/src/examples/doom"
     cp "$root/Cargo.toml" "$root/Cargo.lock" "$work/src/"
     cp -R "$root/crates" "$root/bootstrap" "$work/src/"
-    cp -R "$root/examples/doom/host" "$work/src/examples/doom/"; cp -R "$root/examples/osrs" "$work/src/examples/"
+    cp -R "$root/examples" "$work/src/"
     from='integer_fold("\*", arguments, 1,' to='integer_fold("*", arguments, 2,'
     built="$work/home/hosts/1/agel-host" ;;
 esac
@@ -58,6 +57,8 @@ fail() { cat "$work/out.txt"; echo "host-swap ($kind): FAIL ($1)"; exit 1; }
 journal="$work/home/journal.agel"
 grep -q "supervisor: swapped to host generation 1 ($kind)" "$work/out.txt" || fail "no host swap"
 grep -q "the new host failed at conformance" "$work/out.txt" || fail "the wrong host was not refused"
+grep -q "host 1 swapped" "$work/home/changes.agel" || fail "the changes log has no swap"
+grep -q "host 2 refused-at-conformance" "$work/home/changes.agel" || fail "the changes log has no refusal"
 grep -q "the new host failed at build" "$work/out.txt" || fail "the broken host was not refused"
 [ -x "$built" ] || fail "no built host at $built"
 [ "$(ls "$work/home/hosts" | grep -c '^[0-9]')" = 1 ] || fail "refused hosts left behind: $(ls "$work/home/hosts")"

@@ -55,8 +55,17 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
   overlays (adds tools, appends its instructions).
 - **Providers.** `claude-code` runs `claude -p --output-format stream-json`
   with Claude Code's own tools and the user's MCP servers off; the partial
-  reply streams into the page. Tool calls are Agel forms in fenced `call`
-  blocks. `openai` talks to an OpenAI-compatible endpoint over plain HTTP
+  reply streams into the page. Each conversation runs in its own Claude
+  Code session (`--session-id`, then `--resume`), so a turn sends only the
+  entries since the last one and Claude reads the rest from its one-hour
+  prompt cache; a new session starts when the system prompt, the model,
+  the folder or a compaction changed, and the session ids are kept in
+  `<home>/claude-sessions.json` across core and host swaps. In a
+  three-turn run on Haiku the later turns wrote 67 to 116 tokens to the
+  cache and read 3.3k to 3.5k; with one prompt per turn, as before, every
+  turn wrote the whole transcript again. Tool calls are Agel forms in
+  fenced `call` blocks; a reply with none that uses Claude's native
+  `<invoke name=...><parameter ...>` markup is read as the same calls. `openai` talks to an OpenAI-compatible endpoint over plain HTTP
   (llama.cpp, Ollama, LM Studio, vLLM; the host has no TLS). `anthropic`
   calls the Claude API through `curl` with the `ANTHROPIC_API_KEY` secret
   or an `ant auth login` profile, with the system prompt and transcript as
@@ -93,8 +102,9 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
      (`--host-source` or `ULTIMATE_HOST_SOURCE` to point elsewhere). Which
      seed is the one it was started on.
   3. The candidate must pass the shared conformance corpus (`cargo test -p
-     agel-core --test conformance`, or the candidate's own `agel conform`)
-     and then Ultimate's `self-test` running on the candidate.
+     agel-core --test conformance`, or the candidate's own `agel conform`),
+     then the rest of the language gate (below) on the same tree, then
+     Ultimate's `self-test` running on the candidate.
   4. Passing, it becomes the host every later core runs on
      (`<home>/host-good`, kept across restarts); the conversation hears
      "Host changed". Failing, the core restarts on the current host and the
@@ -108,6 +118,29 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
   seed. The supervisor process stays on the host it was started with; the
   corpus is part of the source, so a deliberate change to the language is
   a change to the corpus and to both seeds.
+- **Reflection and the language gate** (`extensions/reflect.agel`; how
+  Lisp and Smalltalk did this, and what is still missing, in
+  [self-change.md](self-change.md)): every
+  layer under the core can be read and changed from inside a running
+  Ultimate, and each change has a check.
+  - `(reflect)` describes the running Ultimate: which seed and host
+    generation it runs on, the core's files and journal, the source tree,
+    and for each layer (the core, this seed, the other seed, Agel in Agel
+    in `crates/agel-stdlib/stdlib.agel`, the bootstrap in `bootstrap/` and
+    `conformance/core`) where its source is and what checks a change to
+    it. `(reflect "name")` gives a name's definition in the running core
+    (file, line, source), where each seed's host table and evaluator and
+    the standard library define it, and the core lines that use it
+    (Smalltalk's implementors and senders). `(reflect "changes")` lists
+    the swaps and rollbacks the supervisor logged in `<home>/changes.agel`.
+  - `(check-language)` runs the language gate on the source tree without
+    swapping: both seeds on `conformance/core` (so a change to one seed's
+    semantics fails until the other seed and the corpus agree), the
+    metacircular corpus (Agel evaluating Agel), and the Common Lisp
+    reference against the Rust seed. A check whose tool is missing is
+    named as skipped, never counted as passed. On this repository it takes
+    about 16 s from either seed. `(rebuild-host)` runs the same gate before
+    it swaps.
 
 ### Not ported
 
@@ -170,7 +203,7 @@ is left; missing: not ported):
 | parallel | done | `extensions/web-tools.agel` | `search` (Parallel API) and `fetch` (no key) |
 | video | done | `extensions/video.agel` | Gemini through curl, YouTube URL or a local file |
 | instance, update, projects, tailscale | done | `extensions/*.agel` | `instance` tool (start, stop, list, logs; at most three) records the conversation that owns each preview and passes on the user directory, so a preview runs the same extensions |
-| keep-warm, fast | done | `extensions/*.agel` | Keep-warm sends `max_tokens: 0` on the anthropic provider; off by default |
+| keep-warm, fast | done | `extensions/*.agel` | Keep-warm, on by default as in the original: a ping 55 minutes after a conversation's last cache request resumes its Claude Code session without keeping anything (`--resume <id> --no-session-persistence`), so the cache renews and the transcript is untouched; its usage counts. Every waiting conversation is kept warm, not only @ultimate, while your last input is under 8 hours old or any agent is working (a branch, a build, a host rebuild); never a concluded one or one whose model request runs; a failed ping waits for the next real answer. The `warm` chip and its popover show each session's state. On the anthropic provider, `max_tokens: 0` every four minutes |
 | diagrams | done | `extensions/diagrams.agel` | Flowcharts only |
 | (Pi's subscription providers) | done | `extensions/subscriptions.agel` | The ChatGPT subscription (Codex backend) and GitHub Copilot as providers, device-code logins from the Logins dialog and Get ready, credentials in Pi's `auth.json` (mode 600); a Codex CLI login is read, never refreshed or written; only Pi-file logins can be logged out. The Claude subscription goes through Claude Code (`claude auth login`) |
 | (Pi's cloud providers) | done | `extensions/clouds.agel` | Amazon Bedrock (Converse; a Bedrock API key, AWS keys signed by curl's SigV4, or the AWS CLI's credential chain) and Google Vertex AI (streamed Gemini; an API key, or application default credentials with project and location), Pi's model catalogue and prices for both. Difference: Bedrock's answer arrives whole, where Pi streams ConverseStream's binary event stream |
@@ -207,6 +240,8 @@ of them:
 | `summaries.sh` | The scenario's branch on the scripted provider with a `summary` script: the model title, summary and feature at the start, the activity line after the final reply, the feature cut to three words, the abstract and `/tally` showing it, all through the hidden summary conversation; without a `summary` script nothing changes (`scenario.sh`) |
 | `providers.sh` | Against the fake model service: Bedrock with an API key and with AWS keys and a session token (SigV4-signed by curl), Vertex with an API key; Groq (chat completions), MiniMax (Anthropic messages, key from Pi's `auth.json`), OpenAI (responses), Gemini, Azure (endpoint, `api-key`, deployment map), Cloudflare Workers AI (account in the URL) and AI Gateway (account and gateway from `auth.json`); usage and cost recorded, the services' own errors and the missing-key messages. `ext.sh` saves and removes a key from the Logins dialog |
 | `families.sh` | Headless: with tiny on a scripted model, the scenario's scout (`family: tiny`) records its family and runs on tiny's model and thinking, summaries run on tiny, nothing lands in the UI change log. Web: the Families dialog adds a family, saves a model, thinking and color into `model-families.json` (project entry, first save as `recent`), moves a feature, removes the family (its features go back), refuses to remove a built-in; picking a family in the model dialog sets model and effort. On the Claude API against the fake service: a model without a login falls back to the instance's model on the next input, a subscription model with no replacement is kept and asked about once, and a reply on Haiku after the default gets a divider. A fake pi.dev adds a Groq model in the background: it is saved and offered, an image model is not, and providers it lacks keep the shipped list |
+| `keep-warm.sh` | Against a stand-in `claude` on PATH: the first turn starts a session (a UUID), a slow shell step lets the ping fall due (`afterMs` 2 s), the ping resumes the session without keeping it, the later turns resume it, the ping's usage is counted and it is not in the journal |
+| `reflect.sh` | @ultimate calls `(reflect)` (the overview names its seed, and the Rust checks as skipped on a tree without them) and `(reflect "reflect-overview")` (file, line, source); `(check-language)` passes; a Nim seed whose `*` starts from 2 is refused at "nim seed: conformance", whichever seed Ultimate runs on; put back, the gate passes again. Needs `nim` |
 | `host-swap.sh` | Under the supervisor, on a copy of the seed's source: @ultimate edits the host and calls `(rebuild-host)`; the rebuilt host passes the corpus and the self-test and the core's own process is then the new binary. A host whose `*` starts from 2 builds but is refused by the corpus, one that does not compile is refused at build, and the conversation finishes on generation 1. About 7 s on Rust, 5 s on Nim |
 | `events-test.agel` (34 checks) | The event words on each host: processes, sockets, `io/wait`, UTF-8 cuts and invalid bytes, 1 MB in and out, closing twice |
 | `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal |

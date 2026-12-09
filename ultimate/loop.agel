@@ -150,7 +150,7 @@
 
 ; Run one conversation until it has no work.
 (def run-conv (fn (c)
-  (if (in-flight? c) (begin (await-inflight 1000) (poll-inflight) (run-conv c))
+  (if (in-flight? c) (begin (fire 'waiting (clock/epoch-ms)) (if (empty? *jobs*) nil (poll-jobs)) (await-inflight 1000) (poll-inflight) (run-conv c))
       (if (has-work? c) (begin (step c) (run-conv c)) c))))
 
 (def next-startable (fn (after)
@@ -174,7 +174,9 @@
               (if (some? c) (begin (step c) (run-all-loop c))
                   (if (empty? (inflight-handles))
                       (if (poll-inflight) (run-all-loop after) 'idle)
-                      (begin (await-inflight 1000) (run-all-loop after))))))))))
+                      (begin (fire 'waiting (clock/epoch-ms))
+                             (if (empty? *jobs*) nil (poll-jobs))
+                             (await-inflight 1000) (run-all-loop after))))))))))
 (def run-all (fn () (run-all-loop 0)))
 
 ; After replay: an unanswered unsafe call was cut off by the restart.

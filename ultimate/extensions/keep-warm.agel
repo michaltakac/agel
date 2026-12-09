@@ -1,10 +1,118 @@
-; keep-warm: keeps @ultimate's prompt cache warm while you are away for a
-; while, so your next message reads the conversation from the cache. On the
-; anthropic provider it sends the prompt with max_tokens 0 (a cache write,
-; no output) every four minutes, for up to an hour after the last activity.
-; Off by default: each warm-up is billed as a cache read.
-(defextension "keep-warm" "Keeps @ultimate's prompt cache warm while you are away (anthropic provider)." #f)
+; keep-warm: keeps conversations' Claude prompt caches warm, so the next
+; request reads the conversation from the cache instead of writing it again.
+; On by default; the `warm` chip in the status line turns it off (or the
+; Extensions panel).
+;
+; Why: Claude Code caches a conversation's prompt for an hour after each
+; request (its cache writes are ephemeral_1h). A read costs a tenth of the
+; input price, a one-hour write twice the input price; each read renews the
+; hour. A conversation that waits more than an hour (for you, for a branch,
+; for a long build or a host rebuild) would write its whole context again.
+;
+; How, as the TypeScript Ultimate's keep-warm, for every conversation that
+; runs in a Claude Code session (model.agel), not only @ultimate:
+; - A ping is due 55 minutes after the conversation's last cache request
+;   (its last answer, or the last successful ping). A cache already past
+;   its hour is cold, and nothing is sent to rebuild it.
+; - Only while it matters: your latest input is under 8 hours old, or some
+;   conversation is working (so the waiting ones will resume). Never for a
+;   concluded conversation, one whose model request is running, or one
+;   whose system prompt, model or folder changed since (a new session).
+; - The ping resumes the session without keeping anything
+;   (--resume <id> --no-session-persistence) and asks for "ok": the
+;   provider reads the whole prefix from the cache, which renews it, and
+;   the session's transcript is untouched. Its usage counts in the
+;   conversation's usage.
+; - A failed ping blocks further pings for that conversation until its next
+;   real answer, so an outage or a limit is never retried in a loop.
+; Not warmed: a system-prompt change still rewrites the cache.
+;
+; On the anthropic provider (5-minute cache) it sends the prompt with
+; max_tokens 0 every four minutes, for up to an hour after the last activity.
+;
+; Settings: "keepWarm": {"afterMs": 3300000, "coldMs": 3600000, "inputMs": 28800000}
+(defextension "keep-warm" "Keeps conversations' Claude prompt caches warm while they wait, including while agents work." #t)
 
+(def warm-setting (fn (key default)
+  (let ((kw (get-or *settings* "keepWarm" nil))) (if (= (type-of kw) 'map) (get-or kw key default) default))))
+(def warm-after (fn () (warm-setting "afterMs" 3300000)))
+(def warm-cold (fn () (warm-setting "coldMs" 3600000)))
+(def warm-input-window (fn () (warm-setting "inputMs" 28800000)))
+
+; your latest input: the newest user entry without a sender (an agent's
+; message to another conversation has one) in any conversation
+(def *warm-input-at* nil)
+(def warm-input-at (fn ()
+  (if (nil? *warm-input-at*)
+      (def *warm-input-at*
+        (fold (fn (m c)
+                (let ((e (find-first (fn (e) (if (= (entry-role e) 'user) (nil? (second (entry-payload e))) #f)) (conv-field c 'entries))))
+                  (if e (max2 m (or2 (entry-time (entry-id e)) 0)) m)))
+              0 (conv-ids)))
+      nil)
+  *warm-input-at*))
+(on 'input (fn (c) (def *warm-input-at* (clock/epoch-ms))))
+
+(def model-running? (fn (c) (if (in-flight? c) (= (get (get *inflight* c) 'kind) 'model) #f)))
+(def anyone-working? (fn () (any? busy? (conv-ids))))
+(def warm-open? (fn (c) (not (member? (conv-field c 'status) (list 'concluded 'landed 'stopped)))))
+
+(def *warm-pinging* (dict))   ; conversation -> #t while its ping runs
+(def *warm-checked* 0)
+
+; Why conversation c gets no ping now, or nil when one is due.
+(def warm-hold (fn (c sess now)
+  (let ((at (get-or sess "at" nil)))
+    (if (nil? at) "no answer in this session yet"
+    (if (get-or sess "warmError" nil) "the last ping failed; waiting for the next real answer"
+    (if (< (- now at) (warm-after)) "not due yet"
+    (if (not (< (- now at) (warm-cold))) "the cache is cold"
+    (if (not (warm-open? c)) "concluded"
+    (if (model-running? c) "its model request is running"
+    (if (has-key? *warm-pinging* c) "a ping is running"
+    (if (if (< (- now (warm-input-at)) (warm-input-window)) #f (not (anyone-working?))) "no input for 8 hours and nothing is working"
+    (if (not (= (conv-provider c) "claude-code")) "not on claude-code"
+    (if (not (session-usable? sess (session-key c (system-prompt c)))) "the system prompt or model changed (a new session)"
+        nil)))))))))))))
+
+(def warm-argv (fn (c sess)
+  (let ((model (conv-model c)))
+    (append (list "claude" "-p" "--output-format" "json" "--resume" (get sess "sid") "--no-session-persistence"
+                  "--tools" "" "--strict-mcp-config" "--system-prompt" (get sess "system"))
+            (if (= model "") nil (list "--model" model))))))
+
+(def warm-ping! (fn (c sess)
+  (def *warm-pinging* (assoc *warm-pinging* c #t))
+  (start-job (warm-argv c sess) (conv-cwd c) "[system]\nThis is a cache warm-up, not a turn: reply with ok and nothing else.\n"
+    (fn (out err code)
+      (def *warm-pinging* (dissoc *warm-pinging* c))
+      (let ((r (with-handler (* p) nil (json-parse (text/trim out)))) (now (clock/epoch-ms)))
+        (if (if (= (type-of r) 'map) (not (get-or r "is_error" #f)) #f)
+            (let ((u (or2 (get-or r "usage" nil) (dict))))
+              (session-field! c "at" now)
+              (session-field! c "pings" (+ 1 (get-or (claude-session c) "pings" 0)))
+              (session-field! c "lastPing" (dict "at" now "read" (get-or u "cache_read_input_tokens" 0) "write" (get-or u "cache_creation_input_tokens" 0)))
+              (commit (list 'usage c (get-or u "input_tokens" 0) (get-or u "output_tokens" 0)
+                            (get-or u "cache_read_input_tokens" 0) (get-or u "cache_creation_input_tokens" 0) (decimal->micro (get-or r "total_cost_usd" 0)))))
+            (begin
+              (session-field! c "warmError" (clip (text/trim (cat (if (= (type-of r) 'map) (text-of (get-or r "result" "")) out) err)) 300))
+              (session-field! c "lastPing" (dict "at" now "error" #t)))))))))
+
+(def warm-check (fn (now)
+  (if (< (- now *warm-checked*) 1000) nil
+      (begin
+        (def *warm-checked* now)
+        (each (fn (k)
+                (let ((c (text->int k)) (sess (get (claude-sessions) k)))
+                  (if (if c (conv-exists? c) #f)
+                      (if (nil? (warm-hold c sess now)) (warm-ping! c sess) nil)
+                      nil)))
+              (map-keys (claude-sessions)))))))
+
+(on 'tick (fn (now) (warm-check now)))
+(on 'waiting (fn (now) (warm-check now)))
+
+; ---- anthropic (5-minute cache)
 (def *warmed* 0)
 (on 'tick (fn (now)
   (if (if (= *provider* "anthropic") (not (busy? *standing*)) #f)
@@ -22,3 +130,37 @@
                   nil))
             nil))
       nil)))
+
+; ---- the chip and its popover
+(def warm-sessions (fn () (filter (fn (k) (let ((c (text->int k))) (if c (conv-exists? c) #f))) (map-keys (claude-sessions)))))
+(def clock-text (fn (ms) (let ((t (proc/run (list "date" "-r" (int->text (/ ms 1000)) "+%H:%M") nil nil 2000)))
+                           (if (= (get t 'code) 0) (text/trim (get t 'out))
+                               (let ((t2 (proc/run (list "date" "-d" (cat "@" (int->text (/ ms 1000))) "+%H:%M") nil nil 2000))) (text/trim (get t2 'out)))))))
+(defstatus (fn ()
+  (let ((now (clock/epoch-ms)) (ks (warm-sessions)))
+    (if (empty? ks) ""
+        (let ((warm (filter (fn (k) (let ((s (get (claude-sessions) k))) (if (get-or s "at" nil) (< (- now (get s "at")) (warm-cold)) #f))) ks))
+              (failed (any? (fn (k) (get-or (get (claude-sessions) k) "warmError" nil)) ks)))
+          (str (list "<button type=\"button\" class=\"warm-chip" (if failed " failed" (if (empty? warm) " cold" "")) "\" data-post=\"/api/dialog\" data-arg-name=\"keep-warm\" title=\"Prompt caches kept warm\">warm"
+                     (if (< 1 (count warm)) (str (list " " (count warm))) "") "</button>")))))))
+(defdialog "keep-warm" (fn (page)
+  (let ((now (clock/epoch-ms)))
+    (dialog-frame "keep-warm-off" "Keep warm"
+                  "Conversations on Claude Code keep their prompt cache for an hour after each request; a ping 55 minutes in renews it while they wait."
+                  (str (list "<div class=\"steps-box\">"
+                             (str (map-list (fn (k)
+                                              (let ((c (text->int k)) (s (get (claude-sessions) k)))
+                                                (let ((at (get-or s "at" nil)) (ping (get-or s "lastPing" nil)))
+                                                  (str (list "<div class=\"row\"><span class=\"t\">#" k " " (e (conv-title c))
+                                                             "<small>"
+                                                             (if (nil? at) "no answer yet"
+                                                                 (if (< (- now at) (warm-cold)) (cat "warm until " (clock-text (+ at (warm-cold)))) (cat "cold since " (clock-text (+ at (warm-cold))))))
+                                                             (let ((hold (warm-hold c s now))) (if (= hold "not due yet") (cat " · next ping " (clock-text (+ at (warm-after)))) (if hold (cat " · " (e hold)) " · ping due")))
+                                                             (if ping (if (get-or ping "error" #f) (cat " · last ping failed: " (e (get-or s "warmError" "")))
+                                                                          (str (list " · last ping read " (get-or ping "read" 0) ", wrote " (get-or ping "write" 0)))) "")
+                                                             " · " (get-or s "pings" 0) " pings</small></span></div>")))))
+                                            (warm-sessions)))
+                             "</div>"))
+                  "Turn off"))))
+(defaction "keep-warm-off" (fn (body page) (choose! "ext:keep-warm" #f) (set-page page 'dialog nil)))
+(defcss ".warm-chip{font:inherit;color:#d4a017;background:none;border:0;cursor:pointer;padding:0 4px}.warm-chip.cold{opacity:.5}.warm-chip.failed{color:var(--danger,#e5484d)}")

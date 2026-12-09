@@ -1,0 +1,35 @@
+--- 1
+= #<closure>
+= #<closure>
+= #<closure>
+= (3 11 12)
+steps 41
+--- 2
+= 1000
+= 7
+steps 9
+--- 3
+= (2 1 70 1)
+steps 16
+--- 4
+= #<closure>
+= 12
+= 15
+steps 55
+--- 5
+= (1 2 3)
+steps 14
+--- 6
+= {inc #<closure> dec #<closure>}
+= 42
+= 40
+= 10
+steps 47
+--- 7
+! name/unbound
+--- 8
+= #<closure>
+= 0
+steps 8
+--- 9
+! name/unbound

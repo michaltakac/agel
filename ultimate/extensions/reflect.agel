@@ -1,0 +1,165 @@
+; Reflection: Ultimate in Agel describing itself while it runs, and the
+; language gate that checks every layer under it.
+;
+; The layers, top to bottom, each with what checks a change to it:
+;   ultimate     ultimate/*.agel (this core)       (restart): self-test, swap or roll back
+;   host         the seed the core runs on:
+;                  Rust crates/agel-core, crates/agel-host
+;                  Nim  seeds/nim/agel.nim           (rebuild-host): build, the language gate,
+;                                                    self-test, swap or roll back
+;   agel-in-agel crates/agel-stdlib/stdlib.agel   the language gate (metacircular corpus)
+;   bootstrap    bootstrap/ (the Common Lisp reference, the shared corpora),
+;                conformance/core                  the language gate (both seeds, the reference)
+;
+; The language gate runs, on the source tree, every check this machine has
+; the tools for: both seeds on conformance/core (so a change to one seed's
+; semantics fails until the other seed and the corpus agree), the Rust
+; seed's metacircular corpus (Agel evaluating Agel), and the Common Lisp
+; reference against the Rust seed. A check whose tool is missing is skipped
+; and named as skipped, never counted as passed.
+;
+;   (reflect)          the layers, the live host and core, where each source is
+;   (reflect "name")   where name is defined in this core, and its source
+;   (check-language)   the language gate on the source tree, without swapping
+(defextension "reflect" "Ultimate describes its own layers and checks the language under it." #t)
+
+; The seed this core runs on, and the tree its source is in (as the
+; supervisor decides them: ULTIMATE_HOST_KIND / AGEL_HOST, and
+; --host-source / ULTIMATE_HOST_SOURCE / the folder that holds the clone).
+(def lang-host-argv (fn () (text/split (or2 (env/get "AGEL_HOST") "target/release/agel-host") " ")))
+(def lang-host-kind (fn () (or2 (env/get "ULTIMATE_HOST_KIND") (if (= (last (lang-host-argv)) "host") "nim" "rust"))))
+(def lang-source (fn ()
+  (absolute (or2 (option "--host-source") (or2 (env/get "ULTIMATE_HOST_SOURCE")
+                 (let ((parts (text/split *clone-dir* "/"))) (text/join (reverse (cdr (reverse parts))) "/")))))))
+(def tool-on-path? (fn (name) (= (get (proc/run (list "sh" "-c" (cat "command -v " name)) nil nil 5000) 'code) 0)))
+
+; Stages: (label argv timeout-ms) to run in src, or (label nil reason) when skipped.
+; scratch: a folder for the Nim seed's check build.
+(def language-stages (fn (src scratch)
+  (let ((cargo (if (tool-on-path? "cargo") (fs/exists? (path-join src "Cargo.toml")) #f))
+        (nim (if (tool-on-path? "nim") (fs/exists? (path-join src "seeds/nim/agel.nim")) #f))
+        (sbcl (if (tool-on-path? "sbcl") (if (fs/exists? (path-join src "bootstrap/common-lisp/agel-reference.lisp")) (fs/exists? (path-join src "scripts/test-bootstrap.sh")) #f) #f))
+        (target (path-join scratch "target")) (manifest (path-join src "Cargo.toml")))
+    (list
+      (if cargo (list "rust seed: conformance" (list "cargo" "test" "--release" "--quiet" "-p" "agel-core" "--test" "conformance" "--manifest-path" manifest "--target-dir" target) 1200000)
+          (list "rust seed: conformance" nil "cargo or Cargo.toml missing"))
+      (if nim (list "nim seed: conformance"
+                    (list "sh" "-c" (str (list "mkdir -p '" scratch "' && nim c -d:release --hints:off --verbosity:0 --nimcache:'" scratch "/nimcache' -o:'" scratch "/agel' seeds/nim/agel.nim && '" scratch "/agel' conform conformance/core")))
+                    900000)
+          (list "nim seed: conformance" nil "nim or seeds/nim/agel.nim missing"))
+      (if cargo (list "agel in agel: metacircular corpus" (list "cargo" "test" "--release" "--quiet" "-p" "agel-stdlib" "--lib" "metacircular" "--manifest-path" manifest "--target-dir" target) 1200000)
+          (list "agel in agel: metacircular corpus" nil "cargo or Cargo.toml missing"))
+      (if (if cargo sbcl #f) (list "bootstrap: Common Lisp reference = Rust seed" (list "sh" "-c" (str (list "CARGO_TARGET_DIR='" target "' sh scripts/test-bootstrap.sh"))) 1200000)
+          (list "bootstrap: Common Lisp reference = Rust seed" nil "sbcl or cargo missing"))))))
+(def stage-skipped? (fn (stage) (nil? (second stage))))
+
+; One shell script that runs the stages in order and stops at the first
+; failure: a line per stage (passed, skipped or FAILED, with seconds), and
+; the failed stage's last 3000 bytes of output.
+(def gate-script (fn (stages)
+  (str (list "log=$(mktemp); trap 'rm -f \"$log\"' EXIT\n"
+    (str (map-list (fn (st)
+      (if (stage-skipped? st) (str (list "echo " (sh-quote (str (list "skipped  " (car st) " (" (third st) ")"))) "\n"))
+          (str (list "t0=$(date +%s); if " (text/join (map-list sh-quote (second st)) " ") " > \"$log\" 2>&1; then echo " (sh-quote (cat "passed   " (car st))) "\" ($(( $(date +%s) - t0 )) s)\"; "
+                     "else echo " (sh-quote (cat "FAILED   " (car st))) "\" ($(( $(date +%s) - t0 )) s):\"; tail -c 3000 \"$log\"; exit 1; fi\n"))))
+      stages))))))
+(def gate-failed-label (fn (out)
+  (let ((line (find-first (fn (l) (starts-with? l "FAILED   ")) (lines out))))
+    (if (nil? line) "an unknown stage" (text/trim (car (text/split (text-slice line 9 (size line)) " (")))))))
+(deftool "check-language" #f "- (check-language): run the language gate on the source tree without swapping: both seeds on conformance/core, the metacircular corpus (Agel evaluating Agel) and the Common Lisp bootstrap reference, each that this machine has the tools for. Use it after changing the language, stdlib.agel, bootstrap/ or the other seed; (rebuild-host) runs it too before it swaps."
+  (fn (ctx args)
+    (let ((src (lang-source)))
+      (proc-op (list "sh" "-c" (gate-script (language-stages src (path-join *home* "language-check")))) src nil
+        (fn (out err code)
+          (if (= code 0) (ok (str (list "The language gate passed on " src ":\n" (text/trim out))))
+              (fail (str (list "The language gate failed at " (gate-failed-label out) " on " src ":\n" (text/trim (cat out err)))))))))))
+(grant "check-language" (list "ultimate"))
+
+; ---- (reflect)
+(def core-manifest-files (fn ()
+  (filter (fn (l) (not (= (text/trim l) ""))) (lines (or2 (fs/read (path-join *clone-dir* "manifest")) "")))))
+(def host-generation (fn ()
+  (let ((good (fs/read (path-join *home* "host-good"))))
+    (if (nil? good) "the launch host (no rebuild yet)"
+        (let ((dir (text/split (car (lines good)) "/"))) (str (list "generation " (nth dir (- (count dir) 2)) ": " (text/trim good))))))))
+(def reflect-overview (fn ()
+  (let ((src (lang-source)) (kind (lang-host-kind)))
+    (str (list
+      "Ultimate in Agel, running on the " kind " seed (" (text/join (lang-host-argv) " ") "), host " (host-generation) ".\n"
+      "Core: " (count (core-manifest-files)) " files in " *clone-dir* " (manifest order); journal " *journal* ", " (count (conv-ids)) " conversations.\n"
+      "Language source: " src "\n\n"
+      "Layers, and what checks a change:\n"
+      "- ultimate: " *clone-dir* "/*.agel — (restart): self-test, then swap or roll back\n"
+      "- host (" kind "): " (if (= kind "nim") "seeds/nim/agel.nim" "crates/agel-core, crates/agel-host") " — (rebuild-host): build, the language gate, self-test, then swap or roll back\n"
+      "- the other seed: " (if (= kind "nim") "crates/agel-core, crates/agel-host" "seeds/nim/agel.nim") " — the language gate\n"
+      "- agel in agel: crates/agel-stdlib/stdlib.agel (agel/meta) — the language gate's metacircular corpus\n"
+      "- bootstrap: bootstrap/common-lisp/agel-reference.lisp, bootstrap/*.forms, conformance/core — the language gate\n\n"
+      "Language gate here:\n"
+      (text/join (map-list (fn (s) (str (list (if (stage-skipped? s) "  skipped: " "  runs:    ") (car s) (if (stage-skipped? s) (str (list " (" (third s) ")")) ""))))
+                           (language-stages src (path-join *home* "language-check"))) "\n")
+      "\n\n(reflect \"name\") shows where a name is defined in this core.")))))
+; where name is defined: (file line form-text) for each (def name ...) in the core's files
+(def reflect-definitions (fn (name)
+  (let ((needle (cat "(def " (cat name " "))))
+    (filter some?
+      (map-list (fn (f)
+                  (let ((text (or2 (fs/read (path-join *clone-dir* f)) "")))
+                    (let ((at (text/find text needle 0)))
+                      (if (nil? at) nil
+                          (list f (+ 1 (count (text/split (text-slice text 0 at) "\n"))) (form-at text at))))))
+                (core-manifest-files))))))
+; the balanced form starting at index at (strings and comments respected)
+(def form-at (fn (text at) (text-slice text at (form-end text at 0 #f #f))))
+; bytes: 34 " 92 \ 59 ; 40 ( 41 ) (multi-byte characters never match them)
+(def form-end (fn (text i depth in-string escaped)
+  (if (not (< i (size text))) i
+      (let ((c (text-byte text i)))
+        (if in-string
+            (form-end text (+ i 1) depth (if escaped #t (not (= c 34))) (if escaped #f (= c 92)))
+            (if (= c 34) (form-end text (+ i 1) depth #t #f)
+            (if (= c 59) (form-end text (let ((nl (text/find text "\n" i))) (if nl nl (size text))) depth #f #f)
+            (if (= c 40) (form-end text (+ i 1) (+ depth 1) #f #f)
+            (if (= c 41) (if (= depth 1) (+ i 1) (form-end text (+ i 1) (- depth 1) #f #f))
+                (form-end text (+ i 1) depth #f #f))))))))))
+;  Implementors and senders, across the layers (Smalltalk's browser,
+; Genera's M-.): where a name is defined in the core, in each seed's host
+; table and evaluator, and in the standard library, and the core lines that
+; use it. grep over the files, as plain text.
+(def grep-lines (fn (dir args)
+  (let ((r (proc/run (append (list "grep" "-H" "-n" "-F") args) dir nil 20000)))
+    (filter (fn (l) (not (= l ""))) (lines (or2 (get r 'out) ""))))))
+(def take-lines (fn (ls n) (if (< n (count ls)) (append (take ls n) (list (str (list "... " (- (count ls) n) " more")))) ls)))
+(def reflect-layers-of (fn (name)
+  (let ((src (lang-source)) (quoted (cat "\"" (cat name "\""))))
+    (let ((rust (grep-lines src (list "-r" "--include=*.rs" "-e" quoted "crates/agel-core/src" "crates/agel-host/src")))
+          (nim (grep-lines src (list "-e" quoted "seeds/nim/agel.nim")))
+          (std (grep-lines src (list "-e" (cat "(def " (cat name " ")) "-e" (cat "(defmacro " (cat name " ")) "crates/agel-stdlib/stdlib.agel"))))
+      (filter some?
+        (list (if (empty? rust) nil (cat "Rust seed:\n" (text/join (take-lines rust 8) "\n")))
+              (if (empty? nim) nil (cat "Nim seed:\n" (text/join (take-lines nim 8) "\n")))
+              (if (empty? std) nil (cat "Agel standard library:\n" (text/join (take-lines std 8) "\n")))))))))
+(def reflect-senders (fn (name)
+  (let ((hits (grep-lines *clone-dir* (append (list "-e" (cat "(" (cat name " ")) "-e" (cat "(" (cat name ")")) "-e" (cat " " (cat name ")")) "-e" (cat " " (cat name " ")))
+                                              (core-manifest-files)))))
+    (filter (fn (l) (not (contains? l (cat "(def " (cat name " "))))) hits))))
+; ---- the changes log
+; The supervisor appends one form per swap or rollback to <home>/changes.agel:
+; (epoch-ms kind generation outcome what-changed). (reflect "changes").
+(def reflect-changes (fn ()
+  (let ((t (fs/read (path-join *home* "changes.agel"))))
+    (if (nil? t) "No swaps yet: <home>/changes.agel is written by the supervisor at each core or host swap and rollback."
+        (text/join (map-list (fn (r) (str (list (fourth r) " " (second r) " generation " (third r) ": " (fifth r))))
+                             (take-last (agel/read t) 30)) "\n")))))
+(deftool "reflect" #t "- (reflect): this Ultimate's layers (core, host, the other seed, Agel in Agel, bootstrap), the live host and core, where each source is and what checks a change to it. (reflect \"name\"): where name is defined in this running core (with its source), in each seed's host and evaluator and in the standard library, and the core lines that use it. (reflect \"changes\"): the swaps and rollbacks this Ultimate made to itself."
+  (fn (ctx args)
+    (let ((name (if (empty? args) nil (text-of (car args)))))
+      (if (nil? name) (ok (reflect-overview))
+          (if (= name "changes") (ok (reflect-changes))
+          (let ((defs (reflect-definitions name)) (layers (reflect-layers-of name)) (senders (reflect-senders name)))
+            (ok (text/join (filter (fn (t) (not (= t "")))
+                  (list (if (empty? defs) (str (list "Not defined with (def " name " ...) in this core's files."))
+                            (text/join (map-list (fn (d) (str (list "Core, " (car d) ":" (second d) "\n" (clip (third d) 4000)))) defs) "\n\n"))
+                        (text/join layers "\n\n")
+                        (if (empty? senders) "" (cat "Used in the core:\n" (text/join (take-lines senders 20) "\n")))))
+                  "\n\n"))))))))
+(grant "reflect" (list "ultimate"))

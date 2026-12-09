@@ -177,11 +177,87 @@
 (def conv-model (fn (c) (model-id (conv-model-full c))))
 (def conv-effort (fn (c) (let ((v (if (nil? c) nil (choice (cat "effort:" (int->text c)) nil)))) (if (nil? v) (or2 (choice "effort" nil) "") v))))
 
-(def claude-start (fn (c system prompt start)
-  (let ((h (proc/spawn (claude-argv c system) (conv-cwd c) prompt)))
+(def claude-start (fn (c system prompt start) (claude-start-argv c (claude-argv c system) prompt start nil #f)))
+; retry: nil, or (fn () new-handle) to try once more when the process
+; gives no result (a session Claude Code no longer has).
+(def claude-start-argv (fn (c argv prompt start retry session)
+  (let ((h (proc/spawn argv (conv-cwd c) prompt)))
     (def *live* (assoc *live* c ""))
-    (def *stream* (assoc *stream* c (dict 'line "" 'err "" 'result nil)))
-    (pending (dict 'handle h 'poll (fn () (claude-poll c h start)))))))
+    (def *stream* (assoc *stream* c (dict 'line "" 'err "" 'result nil 'h h 'retry retry 'session session)))
+    (pending (dict 'handle h 'poll (fn () (claude-poll c (get (get *stream* c) 'h) start)))))))
+
+; ---- Claude Code sessions
+; A conversation's turns on claude-code run in one Claude Code session, so
+; each request sends only the entries since the last one and Claude reads
+; the rest from its prompt cache (an hour's TTL) instead of writing the
+; whole transcript again: the first turn is --session-id with the
+; transcript, later ones --resume with the new entries (the model's own
+; replies are already in the session). A new session starts when the
+; system prompt, the model, the working folder or a compaction changed, or
+; the session has carried more than the transcript budget. Kept in
+; <home>/claude-sessions.json, so a core or host swap resumes the same
+; session. keep-warm reads it too.
+(def *claude-sessions* nil)
+(def sessions-file (fn () (path-join *home* "claude-sessions.json")))
+(def claude-sessions (fn ()
+  (if (nil? *claude-sessions*)
+      (def *claude-sessions* (let ((t (fs/read (sessions-file)))) (if (nil? t) (dict) (with-handler (* p) (dict) (json-parse t)))))
+      nil)
+  *claude-sessions*))
+(def claude-session (fn (c) (get-or (claude-sessions) (int->text c) nil)))
+(def save-session! (fn (c sess)
+  (def *claude-sessions* (if (nil? sess) (dissoc (claude-sessions) (int->text c)) (assoc (claude-sessions) (int->text c) sess)))
+  (fs/write (sessions-file) (json-emit *claude-sessions*))))
+(def session-field! (fn (c key value)
+  (let ((sess (claude-session c))) (if sess (save-session! c (assoc sess key value)) nil))))
+
+(def hex-of (fn (n width)
+  (if (= width 0) ""
+      (cat (hex-of (/ n 16) (- width 1)) (text-slice "0123456789abcdef" (- n (* (/ n 16) 16)) (+ 1 (- n (* (/ n 16) 16))))))))
+(def *uuid-count* 0)
+(def new-uuid (fn (c)
+  (def *uuid-count* (+ *uuid-count* 1))
+  (let ((ms (clock/epoch-ms)) (us (clock/us)))
+    (str (list (hex-of ms 8) "-" (hex-of (+ (* c 4099) *uuid-count*) 4) "-4" (hex-of us 3) "-8" (hex-of (/ us 4096) 3) "-" (hex-of (+ (* us 7919) (* c 104729) *uuid-count*) 12))))))
+
+(def session-key (fn (c system)
+  (dict "system" system "model" (conv-model c) "cwd" (conv-cwd c) "compacted" (agel/print (conv-field c 'compacted)))))
+(def session-usable? (fn (sess key)
+  (if (nil? sess) #f
+      (if (= (get-or sess "system" "") (get key "system"))
+          (if (= (get-or sess "model" "") (get key "model"))
+              (if (= (get-or sess "cwd" "") (get key "cwd"))
+                  (if (= (get-or sess "compacted" "") (get key "compacted"))
+                      (< (get-or sess "bytes" 0) (+ (get-or *settings* "transcriptBytes" 400000) 1)) #f) #f) #f) #f))))
+
+; The entries a resumed session lacks: those after sent, but the model's replies.
+(def session-delta (fn (c sent)
+  (let ((es (conv-field c 'entries)))
+    (unlines (reverse (map-list render-entry (filter (fn (e) (not (= (entry-role e) 'assistant))) (take es (max2 0 (- (count es) sent))))))))))
+
+(def session-argv (fn (c system flag sid)
+  (let ((model (conv-model c)) (effort (conv-effort c)))
+    (append (list "claude" "-p" "--output-format" "stream-json" "--verbose" "--include-partial-messages"
+                  flag sid "--tools" "" "--strict-mcp-config" "--system-prompt" system)
+            (append (if (= model "") nil (list "--model" model))
+                    (if (= effort "") nil (list "--effort" effort)))))))
+
+; A model turn on claude-code.
+(def claude-turn-start (fn (c system start)
+  (let ((key (session-key c system)) (sess (claude-session c)) (sent (count (conv-field c 'entries))))
+    (let ((fresh (fn ()
+                   (let ((sid (new-uuid c)) (prompt (build-prompt c)))
+                     (save-session! c (assoc (assoc (assoc key "sid" sid) "sent" sent) "bytes" (size prompt)))
+                     (def *prompt-bytes* (+ *prompt-bytes* (size prompt)))
+                     (list (session-argv c system "--session-id" sid) prompt)))))
+      (if (session-usable? sess key)
+          (let ((delta (cat (session-delta c (get sess "sent")) "\n[assistant]\n")))
+            (save-session! c (assoc (assoc sess "sent" sent) "bytes" (+ (get-or sess "bytes" 0) (size delta))))
+            (def *prompt-bytes* (+ *prompt-bytes* (size delta)))
+            (claude-start-argv c (session-argv c system "--resume" (get sess "sid")) delta start
+              (fn () (let ((f (fresh))) (proc/spawn (car f) (conv-cwd c) (second f)))) #t))
+          (let ((f (fresh)))
+            (claude-start-argv c (car f) (second f) start nil #t)))))))
 
 (def stream-set (fn (c key value) (def *stream* (assoc *stream* c (assoc (get *stream* c) key value)))))
 
@@ -215,6 +291,12 @@
             (def *live* (dissoc *live* c))
             (def *stream* (dissoc *stream* c))
             (def *model-us* (+ *model-us* (- (clock/us) start)))
+            (if (if (get s 'retry) (if (nil? answer) #t (if (get answer "is_error") (contains? (text-of (get answer "result")) "No conversation found") #f)) #f)
+                (let ((h2 ((get s 'retry))))
+                  (def *live* (assoc *live* c ""))
+                  (def *stream* (assoc *stream* c (dict 'line "" 'err "" 'result nil 'h h2 'retry nil 'session #t)))
+                  (if (in-flight? c) (def *inflight* (assoc *inflight* c (assoc (get *inflight* c) 'handle h2))) nil)
+                  nil)
             (if (nil? answer)
                 (signal 'model/failed (say (list "claude exited " code ": " (get s 'err))))
                 (begin
@@ -223,7 +305,15 @@
                   (if (get answer "is_error") (signal 'model/failed (text-of (get answer "result")))
                       (let ((reply (text-of (get answer "result"))))
                         (def *reply-bytes* (+ *reply-bytes* (size reply)))
-                        reply))))))))))
+                        (if (get s 'session) (session-answered! c answer) nil)
+                        reply)))))))))))
+; A session's last cache request: when, and its read and write (keep-warm).
+(def session-answered! (fn (c answer)
+  (let ((u (or2 (get-or answer "usage" nil) (dict))))
+    (if (claude-session c)
+        (save-session! c (assoc (assoc (assoc (dissoc (claude-session c) "warmError") "at" (clock/epoch-ms))
+                                       "read" (get-or u "cache_read_input_tokens" 0)) "write" (get-or u "cache_creation_input_tokens" 0)))
+        nil))))
 
 ; A blocking reply, for callers outside the scheduler.
 (def claude-reply (fn (c system prompt)
@@ -238,10 +328,17 @@
 ; Starts the next reply: (ready text) at once for the scripted provider, or
 ; an operation for claude-code.
 (def model-start (fn (c)
-  (let ((built (clock/us)) (system (system-prompt c)) (prompt (build-prompt c)))
-    (let ((start (clock/us)))
-      (def *prompt-us* (+ *prompt-us* (- start built)))
-      (provider-start c system prompt start)))))
+  (if (if (= (conv-provider c) "claude-code") (not (= (get-or *settings* "claudeSessions" #t) #f)) #f)
+      (let ((built (clock/us)) (system (system-prompt c)))
+        (def *model-calls* (+ *model-calls* 1))
+        (def *prompt-bytes* (+ *prompt-bytes* (size system)))
+        (let ((start (clock/us)))
+          (def *prompt-us* (+ *prompt-us* (- start built)))
+          (claude-turn-start c system start)))
+      (let ((built (clock/us)) (system (system-prompt c)) (prompt (build-prompt c)))
+        (let ((start (clock/us)))
+          (def *prompt-us* (+ *prompt-us* (- start built)))
+          (provider-start c system prompt start))))))
 
 ; One call to the instance's provider: (ready text) or a pending operation
 ; whose poll answers the reply text. Extensions use it for side calls
@@ -296,7 +393,41 @@
 
 ; ---- tool calls in a reply
 
-(def parse-calls (fn (text) (calls-loop text 0 nil)))
+; Calls are fenced ```call blocks. A reply with none whose model wrote
+; Claude's native tool markup instead (<invoke name="bash"><parameter
+; name="command">...</parameter></invoke>, as Claude Code models sometimes
+; do with their own tools off) has those read as the same calls.
+(def parse-calls (fn (text)
+  (let ((fenced (calls-loop text 0 nil)))
+    (if (empty? fenced) (invoke-calls text 0 nil) fenced))))
+(def invoke-calls (fn (text from acc)
+  (let ((start (text/find text "<invoke name=\"" from)))
+    (if (nil? start) (reverse acc)
+        (let ((q (text/find text "\"" (+ start 14))) (end (text/find text "</invoke>" start)))
+          (if (if (nil? q) #t (nil? end)) (reverse acc)
+              (let ((name (text-slice text (+ start 14) q)))
+                (invoke-calls text (+ end 9)
+                  (cons (cons (text-symbol name) (named-args name (invoke-params text q end nil))) acc)))))))))
+; (name value) pairs, in order
+(def invoke-params (fn (text from end acc)
+  (let ((start (text/find text "<parameter name=\"" from)))
+    (if (if (nil? start) #t (< end start)) (reverse acc)
+        (let ((q (text/find text "\"" (+ start 17))))
+          (let ((open-end (text/find text ">" q)) (close (text/find text "</parameter>" q)))
+            (if (if (nil? open-end) #t (nil? close)) (reverse acc)
+                (invoke-params text (+ close 12) end
+                  (cons (list (text-slice text (+ start 17) q) (text-slice text (+ open-end 1) close)) acc)))))))))
+(def param-of (fn (params names)
+  (let ((hit (find-first (fn (p) (member? (car p) names)) params))) (if hit (second hit) nil))))
+; Ultimate's tools take positional arguments: the usual names map onto them,
+; any other tool gets its values in order.
+(def named-args (fn (name params)
+  (let ((path (param-of params (list "path" "file_path"))))
+    (if (if (= name "bash") (param-of params (list "command")) #f) (list (param-of params (list "command")))
+    (if (if (= name "read") path #f) (list path)
+    (if (if (= name "write") path #f) (list path (or2 (param-of params (list "content")) ""))
+    (if (if (= name "edit") path #f) (list path (or2 (param-of params (list "old_string" "oldText")) "") (or2 (param-of params (list "new_string" "newText")) ""))
+        (map-list second params))))))))
 (def calls-loop (fn (text from acc)
   (let ((start (text/find text "```call" from)))
     (if (nil? start) (reverse acc)
@@ -308,9 +439,15 @@
                             (rev-onto (map-list (fn (f) (if (= (type-of f) 'list) f (list f))) forms) acc)))))))))
 
 ; The answer a reply gives once its call blocks are taken out.
+(def strip-invokes (fn (text)
+  (let ((start (text/find text "<invoke name=" 0)))
+    (if (nil? start) text
+        (let ((end (text/find text "</invoke>" start)))
+          (if (nil? end) (text/trim (text-slice text 0 start))
+              (strip-invokes (text/trim (cat (text-slice text 0 start) (text-slice text (+ end 9) (size text)))))))))))
 (def strip-calls (fn (text)
   (let ((start (text/find text "```call" 0)))
-    (if (nil? start) (text/trim text)
+    (if (nil? start) (strip-invokes (text/trim text))
         (let ((end (text/find text "```" (+ start 7))))
           (if (nil? end) (text/trim (text-slice text 0 start))
               (strip-calls (cat (text-slice text 0 start) (text-slice text (+ end 3) (size text))))))))))

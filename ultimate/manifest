@@ -74,4 +74,5 @@ extensions/cloud.agel
 extensions/showme.agel
 extensions/dream.agel
 extensions/summaries.agel
+extensions/reflect.agel
 main.agel
