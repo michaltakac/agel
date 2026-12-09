@@ -1,0 +1,5 @@
+; Replies for tests/codemode.sh (the scripted provider).
+(ultimate
+  "```call\n(codemode \"(let ((a (tool (list 'read \\\"a.txt\\\")))) (cat \\\"got: \\\" a))\")\n(codemode \"(text/join (map-list (fn (f) (text/trim (car (lines (tool (list 'bash (cat \\\"wc -c < \\\" f))))))) (list \\\"a.txt\\\" \\\"b.txt\\\")) \\\",\\\")\")\n(codemode \"(with-handler (* p) (cat \\\"caught: \\\" (text-of (get p 'kind))) (tool (list 'read \\\"missing.txt\\\")))\")\n(codemode \"(tool (list 'workspace \\\"status\\\"))\")\n(codemode \"(tool (list 'codemode \\\"1\\\"))\")\n(codemode \"(tool \\\"read\\\")\")\n(codemode \"(cat \\\"scout says: \\\" (tool (list 'subagent \\\"scout\\\" \\\"Count the files.\\\")))\")\n```"
+  "Done.")
+(scout "Two files.")

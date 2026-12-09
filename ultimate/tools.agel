@@ -180,10 +180,75 @@
 (def *codemode-extras* nil)
 (def defcodemode (fn (f) (def *codemode-extras* (append *codemode-extras* (list (owned f))))))
 
-(deftool "codemode" #f "- (codemode source): run Agel source in a sandbox with (entries id), (recent id n), (search text), (conversations) and the host words; the last value comes back."
-  (fn (ctx args)
-    (let ((result (agel/eval (cat (codemode-library) (arg-text args 0 "codemode")) 50000000)))
-      (if (get result 'ok)
-          (let ((value (last (get result 'values))))
-            (ok (clip (if (= (type-of value) 'string) value (agel/print value)) 51200)))
-          (fail (say (list (get result 'kind) ": " (get result 'message))))))))
+;; Code mode calls the conversation's tools (the original's tools.<name>):
+;; (tool (list 'read "a.txt")) in the sandbox asks for a call. The sandbox
+;; cannot wait, so the request stops the script; the host runs the tool for
+;; real (waiting on asynchronous ones such as subagent), then reruns the
+;; script with every result so far, which the earlier calls return at
+;; once, in order. So a script can chain, loop over and filter tool calls;
+;; host words it runs before its last call run again on each replay. A
+;; failed call signals tool/failed with its output, which with-handler
+;; catches. At most 200 calls per script; codemode itself is not callable.
+(def codemode-tool-lib
+  "(def *tool-calls* 0)\n(def *tool-request* nil)\n(def tool (fn (form) (let ((r (nth *tool-results* *tool-calls*))) (if (nil? r) (begin (if *tool-request* nil (def *tool-request* (agel/print form))) (signal 'codemode/tool (agel/print form))) (begin (def *tool-calls* (+ *tool-calls* 1)) (if (second r) (signal 'tool/failed (car r)) (car r)))))))\n")
+;; The script's last value, then *tool-request*: a request the script's own
+;; with-handler caught still shows there.
+(def codemode-run (fn (source results)
+  (let ((r (agel/eval (str (list (codemode-library) "\n(def *tool-results* (quote " (agel/print results) "))\n" codemode-tool-lib source "\n*tool-request*")) 50000000)))
+    (if (get r 'ok)
+        (let ((request (last (get r 'values))))
+          (if (some? request) (dict 'ok #f 'kind "codemode/tool" 'message request)
+              (assoc r 'values (reverse (cdr (reverse (get r 'values)))))))
+        r))))
+
+(def codemode-call (fn (ctx text)
+  (let ((form (with-handler (* p) nil (car (agel/read text)))))
+    (if (if (= (type-of form) 'list) (not (empty? form)) #f)
+        (let ((name (text-of (car form))) (c (get ctx 'conv)))
+          (if (= name "codemode") (fail "codemode cannot call itself")
+              (if (nil? (get *tools* name)) (fail (cat "Unknown tool " name))
+                  (if (not (member? name (agent-tools (agent-def (conv-field c 'agent))))) (fail (cat name " is not one of your tools"))
+                      (with-handler (* problem) (fail (say (list (get problem 'kind) ": " (get problem 'message))))
+                        ((get (get *tools* name) 'run) (dict 'conv c 'call (cat (get ctx 'call) (say (list ".t" (count (get ctx 'done))))) 'cwd (get ctx 'cwd)) (cdr form)))))))
+        (fail (cat "tool takes a call as a list, e.g. (tool (list 'read \"a.txt\")), not " text))))))
+
+(def codemode-value (fn (r)
+  (let ((value (last (get r 'values))))
+    (ok (clip (if (= (type-of value) 'string) value (agel/print value)) 51200)))))
+
+;; one step: run the script; answer, fail, or start the next call
+(def codemode-step (fn (ctx source results)
+  (let ((r (codemode-run source results)))
+    (if (get r 'ok) (codemode-value r)
+        (if (= (text-of (get r 'kind)) "codemode/tool")
+            (if (< 199 (count results)) (fail "codemode: more than 200 tool calls in one script")
+                (let ((called (codemode-call (assoc ctx 'done results) (get r 'message))))
+                  (if (pending? called) (list 'waiting (second called) results)
+                      (codemode-step ctx source (append results (list called))))))
+            (fail (say (list (get r 'kind) ": " (get r 'message)))))))))
+
+;; the tool's operation: steps until the script answers, polling each
+;; asynchronous call it waits on
+(def *codemode-states* (dict))
+(def codemode-start (fn (ctx source)
+  (let ((first (codemode-step ctx source nil)))
+    (if (= (car first) 'waiting)
+        (let ((key (get ctx 'call)))
+          (def *codemode-states* (assoc *codemode-states* key (list (second first) (third first))))
+          (pending (dict 'handle (get (second first) 'handle) 'poll (fn () (codemode-poll ctx source key)))))
+        first))))
+(def codemode-poll (fn (ctx source key)
+  (let ((state (get *codemode-states* key)))
+    (let ((done ((get (car state) 'poll))))
+      (if (nil? done) nil
+          (let ((next (codemode-step ctx source (append (second state) (list done)))))
+            (if (= (car next) 'waiting)
+                (begin (def *codemode-states* (assoc *codemode-states* key (list (second next) (third next))))
+                       ; the loop waits on the operation's process: now the new call's
+                       (let ((c (get ctx 'conv)))
+                         (if (has-key? *inflight* c) (def *inflight* (assoc *inflight* c (assoc (get *inflight* c) 'handle (get (second next) 'handle)))) nil))
+                       nil)
+                (begin (def *codemode-states* (dissoc *codemode-states* key)) next))))))))
+
+(deftool "codemode" #f "- (codemode source): run Agel source in a sandbox with (entries id), (recent id n), (search text), (conversations), the host words and (tool (list 'name arg ...)), which calls one of your tools and returns its output (a failed call signals tool/failed); the last value comes back. Chain, loop over and filter tool calls in one script."
+  (fn (ctx args) (codemode-start ctx (arg-text args 0 "codemode"))))
