@@ -1,0 +1,222 @@
+; families: model families, as the original's models extension has them.
+; A family is a named role with one model, thinking level and color:
+; default (shown as "Ultimate"), review, fast, tiny, design and chat are
+; built in, and the user adds more. Everything that calls a model runs on a
+; family: an agent definition names one (family: fast), summaries run on
+; tiny and previews on fast. For a definition a `model` pin wins, then its
+; family, then default; the default family follows the instance's model,
+; and a subconversation of the default family keeps its starter's model.
+;
+; A family whose model's provider has no login falls back as the
+; original's does: the same model id on a provider with a login, else the
+; default family.
+;
+; Layers, later wins: the built-ins, the user's settings.json
+; modelFamilies, then <user-dir>/model-families.json (this project's own
+; entry, else the most recent save) and the project's .ultimate/
+; settings.json modelFamilies, the project's own entry applying last.
+;   {"families": {"fast": {"model": "codex/gpt-6.1-sol", "thinking": "low", "color": "amber"}},
+;    "assign": {"summaries": "tiny", "preview": "fast"}}
+(defextension "families" "Model families: named roles with a model, thinking level and color that agents and features run on." #t)
+
+(def family-colors (dict "sky" "#38bdf8" "violet" "#a78bfa" "amber" "#f59e0b" "emerald" "#34d399" "pink" "#f472b6" "orange" "#fb923c"
+                         "teal" "#2dd4bf" "rose" "#fb7185" "lime" "#a3e635" "indigo" "#818cf8" "slate" "#94a3b8"))
+(def family-palette (list "sky" "violet" "amber" "emerald" "pink" "orange" "teal" "rose" "lime" "indigo" "slate"))
+(def builtin-family-order (list "default" "review" "fast" "tiny" "design" "chat"))
+(def builtin-families (fn ()
+  (dict "default" (dict "color" "sky")
+        "review" (dict "model" "codex/gpt-6-astra" "thinking" "high" "color" "violet")
+        "fast" (dict "model" "codex/gpt-6.1-sol" "color" "amber")
+        "tiny" (dict "model" "codex/gpt-6-luna" "thinking" "low" "color" "emerald")
+        "design" (dict "model" "claude-code/opus" "color" "pink")
+        "chat" (dict "model" "claude-code/opus" "thinking" "low" "color" "rose"))))
+(def family-features (list (list "summaries" "tiny" "Summaries" "Titles, summaries, reply summaries and tree abstracts")
+                           (list "preview" "fast" "Previews" "The one model every agent of an instance start preview runs on")))
+(def thinking-levels (list "off" "minimal" "low" "medium" "high" "xhigh" "max"))
+
+; The original's model refs name Pi's providers; the port's are its own.
+(def port-ref (fn (m)
+  (let ((at (text/find m "/" 0)))
+    (if (nil? at) m
+        (let ((p (text-slice m 0 at)) (id (text-slice m (+ at 1) (size m))))
+          (let ((q (if (= p "openai-codex") "codex" (if (= p "github-copilot") "copilot" (if (= p "openai") "openai-api" p)))))
+            (str (list q "/" (if (= q "claude-code") (if (contains? id "opus") "opus" (if (contains? id "sonnet") "sonnet" (if (contains? id "haiku") "haiku" (if (contains? id "fable") "fable" id)))) id)))))))))
+
+(def family-name? (fn (n) (if (= (type-of n) 'string) (if (< 0 (size n)) (if (< (size n) 25) (if (= (lower-ascii n) n) (nil? (text/find n " " 0)) #f) #f) #f) #f)))
+; A layer from a modelFamilies value: (families assign), bad entries left out.
+(def family-layer (fn (v)
+  (if (= (type-of v) 'map)
+      (let ((fs (get-or v "families" nil)) (as (get-or v "assign" nil)))
+        (list (if (= (type-of fs) 'map)
+                  (fold (fn (acc n)
+                          (let ((spec (get fs n)))
+                            (if (if (family-name? n) (= (type-of spec) 'map) #f)
+                                (assoc acc n (fold (fn (s k) (let ((x (get-or spec k nil))) (if (= (type-of x) 'string) (assoc s k (if (= k "model") (port-ref x) x)) s)))
+                                                   (dict) (list "model" "thinking" "color")))
+                                acc)))
+                        (dict) (map-keys fs))
+                  (dict))
+              (if (= (type-of as) 'map) (fold (fn (acc k) (if (family-name? (get as k)) (assoc acc k (get as k)) acc)) (dict) (map-keys as)) (dict))))
+      (list (dict) (dict)))))
+(def families-file (fn () (path-join (or2 *user-dir* (path-join *home* "user")) "model-families.json")))
+(def families-stored (fn () (or2 (json-or-nil (or2 (fs/read (families-file)) "")) (dict))))
+(def settings-at (fn (dir) (if dir (or2 (json-or-nil (or2 (fs/read (path-join dir "settings.json")) "")) (dict)) (dict))))
+(def project-families-key (fn () *project*))
+(def family-layers (fn ()
+  (let ((stored (families-stored)))
+    (let ((own (get-or (get-or stored "projects" (dict)) (project-families-key) nil)))
+      (let ((base (family-layer (or2 own (get-or stored "recent" nil))))
+            (user (family-layer (get-or (settings-at *user-dir*) "modelFamilies" nil)))
+            (project (family-layer (get-or (settings-at (if *trusted* (path-join *project* ".ultimate") nil)) "modelFamilies" nil))))
+        (if own (list user project base) (list user base project)))))))
+; (families assign order): families name -> spec with a color
+(def merge-family-layers (fn (layers)
+  (fold (fn (acc layer)
+          (let ((fams (car acc)) (order (third acc)))
+            (let ((merged (fold (fn (a n)
+                                  (let ((old (get-or (car a) n nil)) (spec (get (car layer) n)))
+                                    (let ((color (or2 (get-or spec "color" nil) (if old (get old "color") (nth family-palette (- (count (map-keys (car a))) (* (count family-palette) (/ (count (map-keys (car a))) (count family-palette)))))))))
+                                      (list (assoc (car a) n (assoc (merge-maps (or2 old (dict)) spec) "color" color))
+                                            (if (member? n (second a)) (second a) (append (second a) (list n)))))))
+                                (list fams order) (sort-by (fn (x) x) (map-keys (car layer))))))
+              (list (car merged) (merge-maps (second acc) (second layer)) (second merged)))))
+        (list (builtin-families) (dict) builtin-family-order) layers)))
+(def *families* nil)
+(def families (fn () (if (nil? *families*) (def *families* (merge-family-layers (family-layers))) nil) *families*))
+(def families-changed! (fn () (def *families* nil) (repaint!)))
+(def family-spec (fn (n) (get-or (car (families)) n nil)))
+(def family-title (fn (n) (if (= n "default") "Ultimate" (text/replace-all (title-case n) "-" " "))))
+(def family-color (fn (n) (get-or family-colors (get-or (or2 (family-spec n) (dict)) "color" "slate") "#94a3b8")))
+
+; ---- what a family runs: (model thinking), the model nil for "follow the default"
+(def provider-ready? (fn (p)
+  (if (member? p (list "scripted")) #t
+      (let ((g (model-group p))) (if g (car ((fourth g))) #f)))))
+; A model whose provider has no login: the same id on a provider with one
+; (claude-code/opus and anthropic's are not the same id, so this matters
+; for providers that share ids: codex and openai-api, copilot), else nil.
+; Under the scripted provider (tests, benchmarks) a family never reaches a
+; real provider: only scripted models count.
+(def usable-model (fn (m)
+  (if (nil? m) nil
+  (if (if (= *provider* "scripted") (not (= (model-provider m) "scripted")) #f) nil
+      (let ((p (model-provider m)) (id (model-id m)))
+        (if (provider-ready? p) m
+            (let ((other (find-first (fn (g) (if (not (= (car g) p)) (if (car ((fourth g))) (some? (find-first (fn (x) (= (car x) id)) ((third g)))) #f) #f)) *model-groups*)))
+              (if other (cat (car other) (cat "/" id)) nil))))))))
+(def family-runs (fn (n)
+  (let ((spec (or2 (family-spec n) (family-spec "default"))))
+    (list (if (= n "default") nil (usable-model (get-or spec "model" nil))) (get-or spec "thinking" nil)))))
+(def feature-family (fn (feature) (get-or (second (families)) feature (second (find-first (fn (f) (= (car f) feature)) family-features)))))
+; The model a feature runs on: its family's, nil when that follows the default.
+(def feature-model (fn (feature) (car (family-runs (feature-family feature)))))
+(def thinking->effort (fn (t) (if (nil? t) nil (if (member? t (list "off" "minimal")) "low" t))))
+
+; A conversation started from a definition runs as the definition says and
+; records its family (conv choice family:<c>). These are not UI changes, so
+; they are committed directly, not through choose! (the UI change log).
+(def quiet-choose! (fn (k v) (if (= (choice k nil) v) nil (commit (list 'choose k v)))))
+(on 'conv (fn (c)
+  (let ((d (agent-def (conv-field c 'agent))))
+    (if (if d (not (= (type-of d) 'list)) #f)
+        (let ((pin (get-or d "model" nil)) (fam (or2 (get-or d "family" nil) "default")))
+          (if (if pin (not (= pin "")) #f)
+              (begin (quiet-choose! (cat "model:" (int->text c)) (port-ref pin))
+                     (if (get-or d "thinking" nil) (quiet-choose! (cat "effort:" (int->text c)) (thinking->effort (get d "thinking"))) nil))
+              (let ((name (if (family-spec fam) fam "default")))
+                (let ((runs (family-runs name)))
+                  (quiet-choose! (cat "family:" (int->text c)) name)
+                  (if (car runs) (quiet-choose! (cat "model:" (int->text c)) (car runs)) nil)
+                  (let ((t (or2 (get-or d "thinking" nil) (second runs))))
+                    (if (if t (car runs) #f) (quiet-choose! (cat "effort:" (int->text c)) (thinking->effort t)) nil))))))
+        nil))))
+(def conv-family (fn (c) (choice (cat "family:" (int->text c)) nil)))
+
+; ---- saving: this project's entry, and the first save also as "recent"
+(def families-json (fn (fams assign)
+  (dict "families" fams "assign" assign)))
+(def own-families-value (fn ()
+  (let ((stored (families-stored)))
+    (or2 (get-or (get-or stored "projects" (dict)) (project-families-key) nil) (or2 (get-or stored "recent" nil) (dict "families" (dict) "assign" (dict)))))))
+(def save-own-families! (fn (value)
+  (let ((stored (families-stored)))
+    (fs/write (families-file)
+              (json-emit (assoc (if (has-key? stored "recent") stored (assoc stored "recent" value))
+                                "projects" (assoc (get-or stored "projects" (dict)) (project-families-key) value))))
+    (families-changed!))))
+(def update-own-family! (fn (n f)
+  (let ((v (own-families-value)))
+    (let ((fams (or2 (get-or v "families" nil) (dict))))
+      (save-own-families! (assoc v "families" (f fams)))))))
+
+(defaction "family-set" (fn (body page)
+  (let ((n (arg body "family")))
+    (if (family-name? n)
+        (update-own-family! n (fn (fams)
+          (assoc fams n (fold (fn (s k) (let ((x (arg body k))) (if (if (= (type-of x) 'string) (not (= x "")) #f) (assoc s k x) (if (= x "") (dissoc s k) s))))
+                              (get-or fams n (dict)) (list "model" "thinking" "color")))))
+        nil)
+    (set-page page 'dialog "families"))))
+(defaction "family-add" (fn (body page)
+  (let ((n (lower-ascii (text/trim (or2 (arg body "family-name") "")))))
+    (if (if (family-name? n) (nil? (family-spec n)) #f) (update-own-family! n (fn (fams) (assoc fams n (dict)))) nil)
+    (set-page page 'dialog "families"))))
+(defaction "family-remove" (fn (body page)
+  (let ((n (arg body "family")))
+    ; Its features go back to their own families.
+    (if (member? n builtin-family-order) nil
+        (let ((v (own-families-value)))
+          (let ((as (or2 (get-or v "assign" nil) (dict))))
+            (save-own-families! (assoc (assoc v "families" (dissoc (or2 (get-or v "families" nil) (dict)) n))
+                                       "assign" (fold (fn (acc k) (if (= (get as k) n) acc (assoc acc k (get as k)))) (dict) (map-keys as)))))))
+    (set-page page 'dialog "families"))))
+(defaction "family-assign" (fn (body page)
+  (let ((feature (arg body "feature")) (n (arg body "family")) (v (own-families-value)))
+    (if (if (family-spec n) (some? (find-first (fn (f) (= (car f) feature)) family-features)) #f)
+        (save-own-families! (assoc v "assign" (assoc (or2 (get-or v "assign" nil) (dict)) feature n)))
+        nil)
+    (set-page page 'dialog "families"))))
+
+; ---- the Families dialog: each family's model, thinking and color, the
+; agents and features that run on it, and those that pin a model.
+(def family-dot (fn (n) (str (list "<span class=\"fam-dot\" style=\"background:" (family-color n) "\"></span>"))))
+(def agents-on (fn (n)
+  (filter (fn (a) (let ((d (get *agents* a))) (if (some? (get-or d "model" nil)) #f (= (or2 (get-or d "family" nil) "default") n)))) (sort-by (fn (x) x) (map-keys *agents*)))))
+(def family-block (fn (n)
+  (let ((spec (family-spec n)) (runs (family-runs n)))
+    (str (list "<div class=\"fam\"><div class=\"fam-head\" data-fields><input type=\"hidden\" name=\"family\"" (attr "value" n) ">"
+               (family-dot n) "<b>" (e (family-title n)) "</b>"
+               (if (= n "default") (str (list "<small class=\"muted\">follows the instance's model (" (e (model-label *model*)) ")</small>"))
+                   (model-select "model" (or2 (get-or spec "model" nil) "") (list "" "No model (the default family's)")))
+               (select-html "thinking" (cons (list "" "Thinking: default") (map-list (fn (t) (list t t)) thinking-levels)) (or2 (get-or spec "thinking" nil) ""))
+               (select-html "color" (map-list (fn (c) (list c c)) family-palette) (get-or spec "color" "slate"))
+               "<button type=\"button\" class=\"btn small\" data-collect data-post=\"/api/family-set\">Save</button>"
+               (if (member? n builtin-family-order) ""
+                   (str (list "<button type=\"button\" class=\"btn small\" data-post=\"/api/family-remove\"" (attr "data-arg-family" n) ">Remove</button>")))
+               "</div>"
+               (if (if (not (= n "default")) (if (get-or spec "model" nil) (nil? (car runs)) #f) #f)
+                   (str (list "<small class=\"warn-text\">" (e (get spec "model")) " has no login: runs on the default family</small>")) "")
+               "<div class=\"fam-users\">"
+               (str (map-list (fn (a) (str (list "<span class=\"fam-user\">@" (e a) "</span>"))) (agents-on n)))
+               (str (map-list (fn (f) (if (= (feature-family (car f)) n) (str (list "<span class=\"fam-user feature\" title=\"" (e (fourth f)) "\">" (e (third f)) "</span>")) "")) family-features))
+               "</div></div>")))))
+(defdialog "families" (fn (page)
+  (dialog-frame "dialog" "Model families"
+                "Agents and features run on a family; change its model here. A change applies to conversations started after it."
+                (str (list "<input type=\"hidden\" name=\"name\" value=\"\">"
+                           (str (map-list family-block (third (families))))
+                           (let ((pins (filter (fn (a) (some? (get-or (get *agents* a) "model" nil))) (sort-by (fn (x) x) (map-keys *agents*)))))
+                             (if (empty? pins) ""
+                                 (str (list "<div class=\"fam\"><b>Pinned</b><div class=\"fam-users\">"
+                                            (str (map-list (fn (a) (str (list "<span class=\"fam-user\">@" (e a) " · " (e (get (get *agents* a) "model")) "</span>"))) pins))
+                                            "</div></div>"))))
+                           "<h4>Features</h4>"
+                           (str (map-list (fn (f) (str (list "<div class=\"fam-head\" data-fields><input type=\"hidden\" name=\"feature\"" (attr "value" (car f)) ">"
+                                                             "<span class=\"t\">" (e (third f)) "<small>" (e (fourth f)) "</small></span>"
+                                                             (select-html "family" (map-list (fn (n) (list n (family-title n))) (third (families))) (feature-family (car f)))
+                                                             "<button type=\"button\" class=\"btn small\" data-collect data-post=\"/api/family-assign\">Save</button></div>")))
+                                          family-features))
+                           "<div class=\"fam-head\" data-fields><input name=\"family-name\" placeholder=\"new-family\" autocomplete=\"off\"><button type=\"button\" class=\"btn\" data-collect data-post=\"/api/family-add\">+ Family</button></div>"))
+                "Done")))
+(defcommand "Models" "Model families…" "post:/api/dialog?name=families" "")
+(defcss ".fam{border-bottom:1px solid var(--border);padding:8px 0} .fam-head{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0} .fam-head select{max-width:220px} .fam-dot{display:inline-block;width:9px;height:9px;border-radius:50%} .fam-users{display:flex;gap:6px;flex-wrap:wrap;margin-left:16px} .fam-user{font-size:12px;color:var(--muted-foreground)} .fam-user.feature{font-style:italic}")

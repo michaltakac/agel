@@ -43,6 +43,9 @@ extensions/secrets.agel
 extensions/anthropic.agel
 extensions/subscriptions.agel
 extensions/clouds.agel
+catalog-data.agel
+extensions/providers.agel
+extensions/families.agel
 extensions/acp.agel
 extensions/limits.agel
 extensions/fast.agel

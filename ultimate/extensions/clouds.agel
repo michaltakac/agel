@@ -153,9 +153,11 @@
 ; A usage record in the shape the other providers leave in *last-usage*.
 (def cloud-usage (fn (catalog id in out cache-write cache-read)
   (let ((r (or2 (catalog-row catalog id) (list id id 0 0 0 0 8192))))
-    (let ((p (cdr (cdr r))))
-      (dict "usage" (dict "input_tokens" in "output_tokens" out "cache_creation_input_tokens" cache-write "cache_read_input_tokens" cache-read)
-            "total_cost_usd" (micro->decimal (/ (+ (* in (car p)) (* out (second p)) (* cache-write (third p)) (* cache-read (fourth p))) 1000)))))))
+    (priced-usage (cdr (cdr r)) in out cache-write cache-read))))
+; prices: (input output cache-write cache-read), thousandths of $ per Mtok.
+(def priced-usage (fn (p in out cache-write cache-read)
+  (dict "usage" (dict "input_tokens" in "output_tokens" out "cache_creation_input_tokens" cache-write "cache_read_input_tokens" cache-read)
+        "total_cost_usd" (micro->decimal (/ (+ (* in (car p)) (* out (second p)) (* cache-write (third p)) (* cache-read (fourth p))) 1000)))))
 (def cloud-max-tokens (fn (catalog id) (let ((r (catalog-row catalog id))) (if r (nth r 6) 8192))))
 (def cloud-model (fn (c default) (let ((m (conv-model c))) (if (= m "") default m))))
 
@@ -163,7 +165,12 @@
 
 (def bedrock-region (fn () (or2 (secret "AWS_REGION") (or2 (secret "AWS_DEFAULT_REGION") "us-east-1"))))
 (def bedrock-base (fn () (or2 (get-or *settings* "bedrockBaseUrl" nil) (str (list "https://bedrock-runtime." (bedrock-region) ".amazonaws.com")))))
+; The AWS CLI's answer is kept for five minutes (it takes half a second).
+(def *aws-creds* nil)  ; (at-ms creds)
 (def aws-cli-creds (fn ()
+  (if (if *aws-creds* (< (- (clock/epoch-ms) (car *aws-creds*)) 300000) #f) (second *aws-creds*)
+      (let ((c (aws-cli-creds-now))) (def *aws-creds* (list (clock/epoch-ms) c)) c))))
+(def aws-cli-creds-now (fn ()
   (let ((r (run-cli (list "aws" "configure" "export-credentials" "--format" "process") nil nil 15000)))
     (if (= (get r 'code) 0)
         (let ((j (json-or-nil (get r 'out))))
@@ -227,8 +234,13 @@
 
 (defmodels "bedrock" "Amazon Bedrock · AWS account"
   (fn () (map-list (fn (r) (list (car r) (second r))) bedrock-catalog))
-  (fn () (let ((a (bedrock-auth)))
-           (if a (list #t (str (list "Signed in (" (car a) "), region " (bedrock-region))))
+  ; The status reads secrets, the environment and the AWS CLI's files only:
+  ; every picker shows it.
+  (fn () (let ((src (if (secret "AWS_BEARER_TOKEN_BEDROCK") "AWS_BEARER_TOKEN_BEDROCK"
+                        (if (if (secret "AWS_ACCESS_KEY_ID") (secret "AWS_SECRET_ACCESS_KEY") #f) "AWS keys"
+                            (if (secret "AWS_PROFILE") (cat "AWS profile " (secret "AWS_PROFILE"))
+                                (if (if (fs/exists? (path-join (home-dir) ".aws/credentials")) #t (fs/exists? (path-join (home-dir) ".aws/config"))) "AWS CLI configuration" nil))))))
+           (if src (list #t (str (list src ", region " (bedrock-region))))
                (list #f "Add AWS_BEARER_TOKEN_BEDROCK or AWS keys in Secrets, or sign in with the AWS CLI")))))
 
 ; ---- Google Vertex AI
@@ -252,11 +264,13 @@
                           (list (cat "Authorization: Bearer " token)))))))))))
 (def vertex-thinking (fn (effort)
   (if (member? effort (list "low" "medium" "high" "minimal")) (list "thinkingConfig" (dict "thinkingLevel" effort)) nil)))
-(def vertex-body (fn (c system prompt id)
+(def vertex-body (fn (c system prompt id) (gemini-body c system prompt (cloud-max-tokens vertex-catalog id))))
+(def gemini-body (fn (c system prompt max)
   (json-emit (dict "systemInstruction" (dict "parts" (list (dict "text" system)))
                    "contents" (list (dict "role" "user" "parts" (list (dict "text" prompt))))
-                   "generationConfig" (fields (dict "maxOutputTokens" (cloud-max-tokens vertex-catalog id)) (vertex-thinking (conv-effort c)))))))
-(def vertex-event (fn (id)
+                   "generationConfig" (fields (dict "maxOutputTokens" max) (vertex-thinking (conv-effort c)))))))
+(def vertex-event (fn (id) (gemini-event "Vertex AI" (cdr (cdr (or2 (catalog-row vertex-catalog id) (list id id 0 0 0 0 8192)))))))
+(def gemini-event (fn (label prices)
   (fn (s ev)
     (let ((cand (car (or2 (get-or ev "candidates" nil) (list (dict))))) (u (get-or ev "usageMetadata" nil)))
       (let ((parts (get-or (get-or cand "content" (dict)) "parts" nil)))
@@ -264,9 +278,9 @@
           (fields s (list 'text (cat (get s 'text) t)
                           'usage (if (nil? u) (get s 'usage)
                                      (let ((cached (get-or u "cachedContentTokenCount" 0)))
-                                       (cloud-usage vertex-catalog id (- (get-or u "promptTokenCount" 0) cached)
+                                       (priced-usage prices (- (get-or u "promptTokenCount" 0) cached)
                                                     (+ (get-or u "candidatesTokenCount" 0) (get-or u "thoughtsTokenCount" 0)) 0 cached)))
-                          'error (let ((e (get-or ev "error" nil))) (if (= (type-of e) 'map) (cat "Vertex AI: " (text-of (get-or e "message" "error"))) (get s 'error)))))))))))
+                          'error (let ((e (get-or ev "error" nil))) (if (= (type-of e) 'map) (cat label (cat ": " (text-of (get-or e "message" "error")))) (get s 'error)))))))))))
 
 (defprovider "vertex" (fn (c system prompt start)
   (let ((auth (vertex-auth)) (id (cloud-model c "gemini-3.1-pro-preview")))

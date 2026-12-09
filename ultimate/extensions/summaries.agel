@@ -26,9 +26,11 @@
 (def summary-model (fn ()
   (let ((given (get-or *settings* "summaryModel" nil)))
     (if (some? given) (if (= given "off") nil given)
+      (let ((fam (feature-model "summaries")))
+        (if fam fam
         (if (= *provider* "claude-code") "claude-code/haiku"
             (if (= *provider* "scripted") (if (has-key? *script* "summary") "scripted" nil)
-                *model*))))))
+                *model*))))))))
 
 ; ---- what is summarized: branches (the sidebar's conversations)
 (def summarized? (fn (c) (if (conv-exists? c) (= (conv-field c 'kind) 'branch) #f)))

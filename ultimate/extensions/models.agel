@@ -14,25 +14,31 @@
 (def model-select (fn (name chosen first)
   (str (list "<select" (attr "name" name) ">"
              (if first (str (list "<option" (attr "value" (car first)) (if (= chosen (car first)) " selected" "") ">" (e (second first)) "</option>")) "")
-             (str (map-list (fn (g) (let ((st ((fourth g))))
+             (str (map-list (fn (g) (let ((st ((fourth g))) (ms ((third g))))
+                                      (if (empty? ms) ""
                                       (str (list "<optgroup" (attr "label" (str (list (second g) (if (car st) "" " · not logged in")))) ">"
                                                  (str (map-list (fn (m) (let ((v (model-value (car g) (car m))))
                                                                           (str (list "<option" (attr "value" v) (if (= chosen v) " selected" "") ">" (e (second m)) "</option>"))))
-                                                                ((third g))))
-                                                 "</optgroup>"))))
+                                                                ms))
+                                                 "</optgroup>")))))
                             *model-groups*))
              "</select>"))))
 
 (def model-chip (fn (c)
   (let ((m (conv-model-full c)) (eff (conv-effort c)))
     (str (list "<button type=\"button\" class=\"chip\" title=\"Model and effort (⌘ M)\" data-post=\"/api/dialog\" data-arg-name=\"model\">"
-               "<i></i>" (e (model-label m)) (if (= eff "") "" (cat " · " (e eff))) "</button>")))))
+               (let ((fam (conv-family c)))
+                 (if fam (str (list "<span class=\"fam-dot\" style=\"background:" (family-color fam) "\"></span> " (e (family-title fam)) " · "))
+                     "<i></i>"))
+               (e (model-label m)) (if (= eff "") "" (cat " · " (e eff))) "</button>")))))
 
 (defdialog "model" (fn (page)
   (let ((c (get page 'view)))
     (dialog-frame "set-model" "Model" (str (list "For " (conv-title c) ". Leave on the instance's to follow Get ready."))
                   (str (list "<input type=\"hidden\" name=\"conversation\"" (attr "value" (int->text c)) ">"
-                             "<div class=\"steps-box\"><div class=\"row\"><span class=\"t\">Model</span>"
+                             "<div class=\"steps-box\"><div class=\"row\"><span class=\"t\">Family<small>A role with its own model and thinking. <a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"families\">Edit families</a></small></span>"
+                             (select-html "family" (cons (list "" "None: the model below") (map-list (fn (n) (list n (family-title n))) (third (families)))) (or2 (conv-family c) ""))
+                             "</div><div class=\"row\"><span class=\"t\">Model</span>"
                              (model-select "model" (choice (cat "model:" (int->text c)) "*") (list "*" (str (list "Instance's (" (model-label *model*) ")"))))
                              "</div><div class=\"row\"><span class=\"t\"><small>Not logged in? <a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"logins\">Log in</a></small></span>"
                              "</div><div class=\"row\"><span class=\"t\">Effort<small>How long the model thinks before it answers.</small></span>"
@@ -41,9 +47,17 @@
                   "Use"))))
 
 (defaction "set-model" (fn (body page)
-  (let ((c (or2 (arg-int body "conversation") (get page 'view))) (m (arg body "model")) (eff (arg body "effort")))
-    (choose! (cat "model:" (int->text c)) (if (= m "*") nil m))
-    (choose! (cat "effort:" (int->text c)) (if (= eff "*") nil eff))
+  (let ((c (or2 (arg-int body "conversation") (get page 'view))) (m (arg body "model")) (eff (arg body "effort")) (fam (or2 (arg body "family") "")))
+    (if (if (not (= fam "")) (not (= fam (conv-family c))) #f)
+        ; A family picked: its model and thinking, and the record of it.
+        (let ((runs (family-runs fam)))
+          (choose! (cat "family:" (int->text c)) fam)
+          (choose! (cat "model:" (int->text c)) (car runs))
+          (choose! (cat "effort:" (int->text c)) (if (= eff "*") (thinking->effort (second runs)) eff)))
+        (begin
+          (if (if (= fam "") (some? (conv-family c)) #f) (choose! (cat "family:" (int->text c)) nil) nil)
+          (choose! (cat "model:" (int->text c)) (if (= m "*") nil m))
+          (choose! (cat "effort:" (int->text c)) (if (= eff "*") nil eff))))
     (set-page page 'dialog ""))))
 
 (defcommand "Models" "Model and effort for this conversation…" "post:/api/dialog?name=model" "⌘ M")

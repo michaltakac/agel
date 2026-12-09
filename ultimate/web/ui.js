@@ -144,7 +144,12 @@
     if (t.hasAttribute("data-nav")) { e.preventDefault(); nav(t.getAttribute("href")); return; }
     if (t.dataset.action) { e.preventDefault(); actions[t.dataset.action]?.(t); return; }
     if (t.dataset.run) { e.preventDefault(); const o = t.closest(".overlay"); if (o?.id === "palette") o.hidden = true; run(t.dataset.run); return; }
-    e.preventDefault(); post(t.dataset.post, dataArgs(t));
+    e.preventDefault();
+    // A button marked data-collect also sends the named fields of its
+    // [data-fields] container: a form inside a dialog, which is a form.
+    const g = t.hasAttribute("data-collect") ? t.closest("[data-fields]") : null, fields = {};
+    g?.querySelectorAll("[name]").forEach((x) => { if (x.type !== "checkbox" || x.checked) fields[x.name] = x.value; });
+    post(t.dataset.post, Object.assign(fields, dataArgs(t)));
   });
   document.addEventListener("submit", (e) => {
     const f = e.target.closest("form[data-form]"); if (!f) return;

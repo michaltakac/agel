@@ -263,7 +263,7 @@
                        (str (list "<button type=\"button\" class=\"btn\" data-post=\"/api/logout\"" (attr "data-arg-provider" p) ">Log out</button>"))
                        "")
                        (str (list "<button type=\"button\" class=\"btn primary\" data-post=\"/api/login\"" (attr "data-arg-provider" p) ">Log in</button>")))
-                   "")
+                   (if (prov-catalog? p) (key-login-html p (car st)) ""))
                "</div>")))))
 (defdialog "logins" (fn (page)
   (dialog-frame "dialog" "Logins" "Your subscriptions and keys. Logins are shared with Pi (~/.pi/agent/auth.json)."

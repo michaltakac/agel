@@ -1,6 +1,7 @@
 ---
 name: ultimate
 description: The standing agent the user talks to; keeps the project memory and starts branches.
+family: default
 resident: true
 tools: [read, bash, codemode, memory, remember, branch, note, notify, conclude, resume, subagent, restart, rebuild-host, ask, todo, plan]
 ---

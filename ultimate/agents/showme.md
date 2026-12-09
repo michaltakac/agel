@@ -1,6 +1,7 @@
 ---
 name: showme
 description: Tries a feature on its preview as a fresh user and records a narrated walkthrough.
+family: fast
 tools: [browser, showme_save]
 ---
 Use the preview as a fresh user. `question` says what the branch changed and asks the user about: the change

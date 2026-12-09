@@ -14,6 +14,9 @@ root=$(cd "$here/../.." && pwd)
 host=${AGEL_HOST:-$root/target/release/agel-host}
 case "$host" in /*) ;; *) host="$root/$host" ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-summaries.XXXXXX")
+# Never the real logins: Claude Code's, the Codex CLI's and Pi's stay out.
+export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi"
+mkdir -p "$HOME"
 trap '[ -n "${KEEP:-}" ] || rm -rf "$work"' EXIT
 export ULTIMATE_TODAY=2026-01-01 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 mkdir -p "$work/project" "$work/user"

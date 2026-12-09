@@ -134,9 +134,12 @@
 ; The clouds' model services: Bedrock's Converse (a Bedrock API key, or
 ; curl's SigV4 signature for the test keys) and Vertex AI's streamed Gemini
 ; (an API key, or a bearer token).
-(def cloud-path? (fn (p) (if (contains? p "/converse") #t (contains? p ":streamGenerateContent"))))
+(def cloud-path? (fn (p) (if (contains? p "/converse") #t (if (contains? p ":streamGenerateContent") #t (ends-with? p "/v1/responses")))))
 (def cloud-answer (fn (h path request)
   (let ((auth (or2 (header request "authorization") "")))
+    (if (ends-with? path "/v1/responses")
+        (if (= auth "Bearer openai-test") (begin (def *calls* (+ *calls* 1)) (net/send h (sse-response (responses-reply nil))))
+            (net/send h (json-response 401 (dict "error" (dict "message" "Incorrect API key provided.")))))
     (if (contains? path "/converse")
         (if (if (= auth "Bearer bedrock-test") #t (if (starts-with? auth "AWS4-HMAC-SHA256 Credential=AKIATEST/") (= (header request "x-amz-security-token") "session-test") #f))
             (begin (def *calls* (+ *calls* 1))
@@ -148,7 +151,7 @@
                    (net/send h (sse-response (str (list "data: " (json-emit (dict "candidates" (list (dict "content" (dict "role" "model" "parts" (list (dict "text" "Do"))))))) "\r\n\r\n"
                                                         "data: " (json-emit (dict "candidates" (list (dict "content" (dict "role" "model" "parts" (list (dict "text" "ne."))) "finishReason" "STOP"))
                                                                                   "usageMetadata" (dict "promptTokenCount" 400 "candidatesTokenCount" 2 "cachedContentTokenCount" 100))) "\r\n\r\n")))))
-            (net/send h (json-response 401 (dict "error" (dict "code" 401 "message" "API keys are not supported by this API.")))))))))
+            (net/send h (json-response 401 (dict "error" (dict "code" 401 "message" "API keys are not supported by this API."))))))))))
 
 ; A cloud Worker (the protocol of ultimate/extensions/cloud.agel): sealed
 ; objects in memory, each project's latest backup with the parent rule.

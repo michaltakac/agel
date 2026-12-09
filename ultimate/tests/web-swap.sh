@@ -11,6 +11,9 @@ root=$(cd "$here/../.." && pwd)
 host=${AGEL_HOST:-$root/target/release/agel-host}
 case "$host" in /*) ;; *) host="$root/$host" ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-web-swap.XXXXXX")
+# Never the real logins: Claude Code's, the Codex CLI's and Pi's stay out.
+export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi"
+mkdir -p "$HOME"
 sup=""
 cleanup() { [ -n "$sup" ] && { pkill -P "$sup" 2>/dev/null; kill "$sup" 2>/dev/null; wait "$sup" 2>/dev/null; } || true; [ -n "${KEEP:-}" ] || rm -rf "$work"; }
 trap cleanup EXIT

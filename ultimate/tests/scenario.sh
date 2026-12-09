@@ -19,6 +19,9 @@ case "$host" in /*) ;; *) host="$root/$host" ;; esac
 host2=${AGEL_HOST2:-$host}
 case "$host2" in /*) ;; *) host2="$root/$host2" ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-scenario.XXXXXX")
+# Never the real logins: Claude Code's, the Codex CLI's and Pi's stay out.
+export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi"
+mkdir -p "$HOME"
 trap '[ -n "${KEEP:-}" ] || rm -rf "$work"' EXIT
 export GIT_AUTHOR_NAME=Agel GIT_AUTHOR_EMAIL=agel@example.invalid
 export GIT_COMMITTER_NAME=Agel GIT_COMMITTER_EMAIL=agel@example.invalid

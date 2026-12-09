@@ -1,0 +1,148 @@
+; providers: Pi's API-key providers (pi-ai's catalogue, catalog-data.agel):
+; OpenAI, Gemini, Mistral, Groq, OpenRouter, xAI, DeepSeek and the rest,
+; each over the API Pi uses for it: chat completions, Anthropic messages,
+; OpenAI responses or Gemini, streamed through curl.
+;
+; A provider's key is a secret or environment variable under Pi's name
+; for it (GROQ_API_KEY), else the key saved in Pi's auth.json
+; ({"type": "api_key", "key": ...}), so a key entered in Pi works here and
+; one entered in the Logins dialog works in Pi. Pi's "openai" is
+; "openai-api" here: "openai" is the local OpenAI-compatible endpoint.
+;
+; setting providerBaseUrls {provider: url} (tests and proxies) sends every
+; API of a provider to one base URL.
+(defextension "providers" "Pi's API-key providers: OpenAI, Gemini, Mistral, Groq, OpenRouter, xAI and the rest, with keys shared with Pi." #t)
+
+(def prov-id (fn (pi) (if (= pi "openai") "openai-api" pi)))
+(def prov-pi-id (fn (p) (if (= p "openai-api") "openai" p)))
+(def prov-entry (fn (p) (find-first (fn (x) (= (car x) (prov-pi-id p))) pi-catalog)))
+(def prov-catalog? (fn (p) (some? (prov-entry p))))
+(def prov-model (fn (p id) (find-first (fn (m) (= (car m) id)) (nth (prov-entry p) 4))))
+
+; (key source) or nil
+(def prov-key (fn (p)
+  (let ((entry (prov-entry p)))
+    (let ((env (find-first (fn (n) (some? (secret n))) (third entry))))
+      (if env (list (secret env) env)
+          (let ((c (get-or (pi-auth) (prov-pi-id p) nil)))
+            (if (if (= (type-of c) 'map) (if (= (get-or c "type" "") "api_key") (= (type-of (get-or c "key" nil)) 'string) #f) #f)
+                (list (get c "key") "auth.json")
+                nil)))))))
+(def prov-base (fn (p api)
+  (or2 (get-or (get-or *settings* "providerBaseUrls" (dict)) p nil)
+       (second (find-first (fn (a) (= (car a) api)) (fourth (prov-entry p)))))))
+
+(def prov-effort (fn (c) (let ((e (conv-effort c))) (if (member? e (list "low" "medium" "high")) e (if (member? e (list "xhigh" "max")) "high" nil)))))
+
+; Each API: (url headers body on-event)
+(def prov-request (fn (p row c system prompt key)
+  (let ((api (third row)) (id (car row)) (max (nth row 8)) (prices (cdr (cdr (cdr row)))) (base (prov-base p (third row))) (effort (prov-effort c)))
+    (if (= api "c")
+        (list (cat base "/chat/completions") (list (cat "Authorization: Bearer " key) "accept: text/event-stream")
+              (json-emit (fields (dict "model" id "stream" #t "stream_options" (dict "include_usage" #t) "max_tokens" max
+                                       "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" prompt)))
+                                 (if (if effort (= (nth row 9) 1) #f) (list "reasoning_effort" effort) nil)))
+              (chat-event prices))
+    (if (= api "a")
+        (list (cat base "/v1/messages") (list (cat "x-api-key: " key) (cat "Authorization: Bearer " key) "anthropic-version: 2023-06-01")
+              (json-emit (dict "model" id "max_tokens" max "stream" #t
+                               "system" (list (dict "type" "text" "text" system "cache_control" (dict "type" "ephemeral")))
+                               "messages" (list (dict "role" "user" "content" (list (dict "type" "text" "text" prompt "cache_control" (dict "type" "ephemeral")))))))
+              (messages-event prices))
+    (if (= api "r")
+        (list (cat base "/responses") (list (cat "Authorization: Bearer " key) "accept: text/event-stream")
+              (json-emit (fields (dict "model" id "stream" #t "store" #f "instructions" system "max_output_tokens" max
+                                       "input" (list (dict "type" "message" "role" "user" "content" (list (dict "type" "input_text" "text" prompt)))))
+                                 (if (if effort (= (nth row 9) 1) #f) (list "reasoning" (dict "effort" effort)) nil)))
+              (responses-event prices))
+        (list (str (list base "/models/" id ":streamGenerateContent?alt=sse")) (list (cat "x-goog-api-key: " key))
+              (gemini-body c system prompt max)
+              (gemini-event (second (prov-entry p)) prices))))))))
+
+; The events of each API, folded into the sse state: 'text, 'usage
+; (priced), 'error; 'tok keeps the token counts seen so far.
+(def tok-usage (fn (s prices tok) (fields s (list 'tok tok 'usage (priced-usage prices (car tok) (second tok) (third tok) (fourth tok))))))
+(def chat-event (fn (prices)
+  (fn (s ev)
+    (let ((ch (car (or2 (get-or ev "choices" nil) (list (dict))))) (u (get-or ev "usage" nil)) (err (get-or ev "error" nil)))
+      (let ((d (or2 (get-or ch "delta" nil) (dict))))
+        (let ((s1 (if (= (type-of (get-or d "content" nil)) 'string) (assoc s 'text (cat (get s 'text) (get d "content"))) s)))
+          (let ((s2 (if (= (type-of u) 'map)
+                        (let ((cached (get-or (or2 (get-or u "prompt_tokens_details" nil) (dict)) "cached_tokens" 0)))
+                          (tok-usage s1 prices (list (- (get-or u "prompt_tokens" 0) (or2 cached 0)) (get-or u "completion_tokens" 0) 0 (or2 cached 0))))
+                        s1)))
+            (if (= (type-of err) 'map) (assoc s2 'error (text-of (get-or err "message" "error"))) s2))))))))
+(def messages-event (fn (prices)
+  (fn (s ev)
+    (let ((type (get-or ev "type" "")) (tok (or2 (get-or s 'tok nil) (list 0 0 0 0))))
+      (if (= type "content_block_delta")
+          (let ((d (get ev "delta"))) (if (= (get-or d "type" "") "text_delta") (assoc s 'text (cat (get s 'text) (get d "text"))) s))
+      (if (= type "message_start")
+          (let ((u (get-or (get ev "message") "usage" (dict))))
+            (tok-usage s prices (list (get-or u "input_tokens" 0) (get-or u "output_tokens" 0) (or2 (get-or u "cache_creation_input_tokens" 0) 0) (or2 (get-or u "cache_read_input_tokens" 0) 0))))
+      (if (= type "message_delta")
+          (tok-usage s prices (list (car tok) (get-or (get-or ev "usage" (dict)) "output_tokens" (second tok)) (third tok) (fourth tok)))
+      (if (= type "error") (assoc s 'error (text-of (get-or (get-or ev "error" (dict)) "message" "error")))
+          s))))))))
+(def responses-event (fn (prices)
+  (fn (s ev)
+    (let ((type (get-or ev "type" "")))
+      (if (= type "response.output_text.delta") (assoc s 'text (cat (get s 'text) (text-of (get-or ev "delta" ""))))
+      (if (= type "response.completed")
+          (let ((u (get-or (get-or ev "response" (dict)) "usage" (dict))))
+            (let ((cached (get-or (get-or u "input_tokens_details" (dict)) "cached_tokens" 0)))
+              (tok-usage s prices (list (- (get-or u "input_tokens" 0) cached) (get-or u "output_tokens" 0) 0 cached))))
+      (if (if (= type "response.failed") #t (= type "error"))
+          (assoc s 'error (text-of (or2 (get-or (get-or (get-or ev "response" (dict)) "error" (dict)) "message" nil) (get-or ev "message" "the request failed"))))
+          s)))))))
+
+(def prov-start (fn (p)
+  (fn (c system prompt start)
+    (let ((entry (prov-entry p)) (key (prov-key p)) (id (conv-model c)))
+      (let ((row (or2 (prov-model p id) (car (nth entry 4)))))
+        (if (nil? key) (signal 'model/failed (str (list "No " (second entry) " key: add " (car (third entry)) " in Secrets, or log in from Logins.")))
+            (let ((req (prov-request p (if (= id "") row (if (prov-model p id) row (cons id (cdr row)))) c system prompt (car key))))
+              (sse-op c (curl-argv "POST" (car req) (cons "content-type: application/json" (second req)) "x")
+                      (third req) (fourth req)
+                      (fn (s raw status)
+                        (if (if (= (get s 'text) "") (not (= status 200)) #f)
+                            (signal 'model/failed (str (list (second entry) " answered " status ": " (prov-error raw))))
+                            (get s 'text)))
+                      start))))))))
+(def prov-error (fn (raw)
+  (let ((body (second (curl-result (text/trim raw)))))
+    (let ((j (json-or-nil body)))
+      (let ((err (if j (get-or j "error" nil) nil)))
+        (if (= (type-of err) 'map) (text-of (get-or err "message" "error"))
+            (if (= (type-of err) 'string) err
+                (if (if j (= (type-of (get-or j "message" nil)) 'string) #f) (get j "message") (clip body 600)))))))))
+
+(def prov-status (fn (p)
+  (fn ()
+    (let ((k (prov-key p)) (entry (prov-entry p)))
+      (if k (list #t (if (= (second k) "auth.json") "Key saved (shared with Pi)" (str (list "Key set (" (second k) ")"))))
+          (list #f (str (list "Add " (car (third entry)) " in Secrets, or enter a key here"))))))))
+
+(each (fn (entry)
+        (let ((p (prov-id (car entry))))
+          (defprovider p (prov-start p))
+          (defmodels p (str (list (second entry) " · API key"))
+            (fn () (if (prov-key p) (map-list (fn (m) (list (car m) (second m))) (nth entry 4)) nil))
+            (prov-status p))))
+      pi-catalog)
+
+; ---- keys in the Logins dialog: saved to Pi's auth.json (mode 600)
+(def key-login-html (fn (p ok)
+  (if ok
+      (if (= (second (prov-key p)) "auth.json")
+          (str (list "<button type=\"button\" class=\"btn\" data-post=\"/api/key-logout\"" (attr "data-arg-provider" p) ">Remove key</button>"))
+          "")
+      (str (list "<span class=\"key-form\" data-fields><input type=\"hidden\" name=\"provider\"" (attr "value" p) ">"
+                 "<input name=\"key\" type=\"password\" placeholder=\"API key\" autocomplete=\"off\"><button type=\"button\" class=\"btn primary\" data-collect data-post=\"/api/key-login\">Save</button></span>")))))
+(defaction "key-login" (fn (body page)
+  (let ((p (arg body "provider")) (k (text/trim (or2 (arg body "key") ""))))
+    (if (if (prov-catalog? p) (not (= k "")) #f) (save-pi-cred (prov-pi-id p) (dict "type" "api_key" "key" k)) nil)
+    (set-page page 'dialog "logins"))))
+(defaction "key-logout" (fn (body page)
+  (let ((p (arg body "provider"))) (if (prov-catalog? p) (save-pi-cred (prov-pi-id p) nil) nil) (set-page page 'dialog "logins"))))
+(defcss ".key-form{display:flex;gap:6px;margin-left:auto} .key-form input{width:180px}")
