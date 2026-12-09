@@ -148,11 +148,10 @@
 ;; the call answers when all have, each answer under its child, a child
 ;; that ends without one marked missing.
 (def subagents (fn (caller agents task call)
-  (let ((unknown (find-first (fn (a) (nil? (get *agents* a))) agents)))
-    (if unknown (fail (cat "no agent definition named " unknown))
+  (let ((refusal (start-refusal caller agents)))
+    (if refusal (fail refusal)
         (let ((children (map-list (fn (a) (list a (memo (say (list "subagent:" call ":" a))
-                                                          (fn () (let ((id (new-conv 'subagent a (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
-                                                                   (input id (team-brief a task)) id)))))
+                                                          (fn () (start-child caller a task)))))
                                   agents)))
           (pending (dict 'handle nil 'children children
                          'poll (fn () (if (any? (fn (ch) (if (has-work? (second ch)) #t (in-flight? (second ch)))) children) nil
@@ -169,11 +168,9 @@
 (def sort-names (fn (xs) (if (empty? xs) nil (let ((p (car xs))) (append (sort-names (filter (fn (x) (text-before? x p)) (cdr xs))) (cons p (sort-names (filter (fn (x) (not (text-before? x p))) (cdr xs)))))))))
 
 (def subagent (fn (caller agent task call)
-  (if (nil? (get *agents* agent)) (fail (cat "no agent definition named " agent))
+  (if (start-refusal caller (list agent)) (fail (start-refusal caller (list agent)))
       (let ((child (memo (say (list "subagent:" call))
-                         (fn () (let ((id (new-conv 'subagent agent (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
-                                  (input id (team-brief agent task))
-                                  id)))))
+                         (fn () (start-child caller agent task)))))
         ; The caller waits while the child works; the scheduler runs the
         ; child's steps and this answers once the child has none left.
         (pending (dict 'handle nil 'child child
@@ -195,19 +192,16 @@
 ;; subagent start/message/wait/list/stop). A background child reports its
 ;; answer once, as a report that wakes its parent; wait and stop take the
 ;; report back, since their result is the answer.
-(def subagent-ops '("background" "message" "wait" "list" "stop"))
+(def subagent-ops '("background" "message" "wait" "list" "stop" "land" "discard"))
 (def own-child? (fn (caller id) (if (conv-exists? id) (if (= (conv-field id 'kind) 'subagent) (= (conv-field id 'owner) caller) #f) #f)))
 (def children-of (fn (caller) (filter (fn (c) (own-child? caller c)) (sort-by (fn (x) x) (conv-ids)))))
 (def child-id (fn (v) (if (= (type-of v) 'int) v (let ((t (text-of v))) (text->int (if (starts-with? t "#") (text-slice t 1 (size t)) t))))))
 (def child-state (fn (c) (if (in-flight? c) "working" (if (has-work? c) "queued" "idle"))))
 
 (def subagent-background (fn (caller agent task call)
-  (if (nil? (get *agents* agent)) (fail (cat "no agent definition named " agent))
+  (if (start-refusal caller (list agent)) (fail (start-refusal caller (list agent)))
       (let ((child (memo (say (list "subagent:" call))
-                         (fn () (let ((id (new-conv 'subagent agent (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
-                                  (commit (list 'watch caller id #t))
-                                  (input id (team-brief agent task))
-                                  id)))))
+                         (fn () (let ((id (start-child caller agent task))) (commit (list 'watch caller id #t)) id)))))
         (ok (say (list "Started subagent #" child " (" agent ") in the background. Its answer comes to you once, as a report; (subagent message " child " text) steers it, (subagent wait " child ") waits for it.")))))))
 
 (def with-sender (fn (line f) (begin (def *forced-sender* line) (let ((r (f))) (def *forced-sender* nil) r))))
@@ -282,6 +276,77 @@
                                     (ok (say (list "Sent to #" to " (" (conv-field to 'title) "): " how "."
                                                    (if down " Its next answer comes to you as its report." " It is one-way: no answer comes back from it."))))))))))))))))
 
+;; Subagent isolates (the original's `isolate: worktree`): a child whose
+;; definition says so works in its own checkout, made from its parent's
+;; committed HEAD. `subagent land` fast-forwards the parent's checkout to
+;; the child's clean tip; `subagent discard` removes a clean, idle
+;; checkout and keeps its branch. Isolation is by working directory, not
+;; a sandbox.
+(def wants-worktree? (fn (agent) (= (get-or (get *agents* agent) "isolate" "none") "worktree")))
+
+;; nil when it worked, else why not (the start then fails and makes no child)
+(def isolate-problem (fn (parent)
+  (if (not (git-ok? (conv-cwd parent) (list "rev-parse" "--verify" "HEAD")))
+      "an isolated subagent needs a git repository with a commit; this checkout has none"
+      nil)))
+
+(def open-isolate (fn (child parent)
+  (let ((from (conv-cwd parent)) (dir (str (list *home* "/worktrees/" child))) (branch (say (list "ultimate/" child))))
+    (let ((base (git-out from (list "rev-parse" "HEAD"))))
+      (if (fs/dir? dir) nil (git-out from (list "worktree" "add" "-q" "-b" branch dir base)))
+      (commit (list 'workspace child dir branch base (git-out from (list "rev-parse" "--abbrev-ref" "HEAD"))))
+      (prepare-workspace child dir)
+      dir))))
+
+(def isolate-brief (fn (child)
+  (let ((ws (conv-field child 'workspace)))
+    (if (nil? ws) ""
+        (say (list "You work in your own checkout, " (get ws 'dir) ", on branch " (get ws 'branch)
+                   ". Work only there, commit your work, and never push; your parent lands it.\n\n"))))))
+
+(def subagent-land (fn (caller id)
+  (if (not (own-child? caller id)) (fail (say (list "#" id " is not one of your subagents; (subagent list) shows them")))
+      (let ((ws (conv-field id 'workspace)) (into (conv-cwd caller)))
+        (if (nil? ws) (fail (say (list "#" id " has no checkout of its own; its changes are already in yours")))
+        (if (busy? id) (fail (say (list "#" id " is still working; wait for it or stop it first")))
+        (if (not (= (git-out (get ws 'dir) (list "status" "--porcelain")) ""))
+            (fail (say (list "#" id "'s checkout has uncommitted changes; message it to commit them")))
+        (if (if (= into *project*) (if (get-or (setting "lander") "checks" nil) #t (get-or (setting "lander") "push" nil)) #f)
+            (fail "the project's own checkout takes code only through workspace submit, since the lander runs checks or pushes")
+        (if (not (= (git-out into (list "status" "--porcelain" "--untracked-files=no")) ""))
+            (fail "your checkout has uncommitted changes to tracked files; commit or stash them first")
+            (let ((tip (git-out (get ws 'dir) (list "rev-parse" "HEAD"))) (head (git-out into (list "rev-parse" "HEAD"))))
+              (if (= tip head) (ok (say (list "#" id " has nothing new to land")))
+                  (if (not (git-ok? into (list "merge-base" "--is-ancestor" head tip)))
+                      (fail (say (list "your checkout moved since #" id " started (or it rebased): its tip " (text-slice tip 0 7)
+                                       " does not contain your HEAD " (text-slice head 0 7) "; land refuses to merge or rebase")))
+                      (begin (git-out into (list "merge" "--ff-only" "-q" tip))
+                             (ok (say (list "Landed #" id ": your checkout fast-forwarded to " (text-slice tip 0 7) " ("
+                                            (git-out into (list "rev-list" "--count" (str (list head ".." tip)))) " commit(s))"))))))))))))))))
+
+(def subagent-discard (fn (caller id)
+  (if (not (own-child? caller id)) (fail (say (list "#" id " is not one of your subagents; (subagent list) shows them")))
+      (let ((ws (conv-field id 'workspace)))
+        (if (nil? ws) (fail (say (list "#" id " has no checkout of its own")))
+        (if (busy? id) (fail (say (list "#" id " is still working; stop it first")))
+        (if (not (fs/dir? (get ws 'dir))) (ok (say (list "#" id "'s checkout is already removed; its branch " (get ws 'branch) " stays")))
+        (if (not (= (git-out (get ws 'dir) (list "status" "--porcelain")) ""))
+            (fail (say (list "#" id "'s checkout has uncommitted changes; discard removes only a clean one")))
+            (begin (git-out (conv-cwd caller) (list "worktree" "remove" (get ws 'dir)))
+                   (ok (say (list "Removed #" id "'s checkout; its branch " (get ws 'branch) " stays"))))))))))))
+
+;; One child: its conversation, its checkout when its definition asks for
+;; one, and its first input.
+(def start-child (fn (caller agent task)
+  (let ((id (new-conv 'subagent agent (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
+    (if (wants-worktree? agent) (open-isolate id caller) nil)
+    (input id (cat (isolate-brief id) (team-brief agent task)))
+    id)))
+(def start-refusal (fn (caller agents)
+  (let ((unknown (find-first (fn (a) (nil? (get *agents* a))) agents)))
+    (if unknown (cat "no agent definition named " unknown)
+        (if (any? wants-worktree? agents) (isolate-problem caller) nil)))))
+
 ; ---- notes, notify, conclude, resume
 
 (def note (fn (caller to text)
@@ -331,7 +396,7 @@
             (if (= answer "") "(no memories)" answer))))))
 (deftool "branch" #f "- (branch prompt [title isolated]): start a coordinator branch for a feature or fix (@ultimate only); isolated #t gives it a git worktree."
   (fn (ctx args) (start-branch (get ctx 'conv) (arg-text args 0 "branch") (second args) (third args))))
-(deftool "subagent" #f "- (subagent agent task): run a subagent (scout, worker, reviewer, ...) on a bounded task and get its answer. (subagent (agent ...) task) runs several at once on the same task and answers with every answer. (subagent background agent task) starts one and returns its id at once; its answer comes as a report. (subagent message id text [steer]) steers a busy child (steer #f queues a follow-up); its next answer is reported. (subagent wait id) returns its answer; (subagent list) shows your children; (subagent stop id) stops its work."
+(deftool "subagent" #f "- (subagent agent task): run a subagent (scout, worker, reviewer, ...) on a bounded task and get its answer. (subagent (agent ...) task) runs several at once on the same task and answers with every answer. (subagent background agent task) starts one and returns its id at once; its answer comes as a report. (subagent message id text [steer]) steers a busy child (steer #f queues a follow-up); its next answer is reported. (subagent wait id) returns its answer; (subagent list) shows your children; (subagent stop id) stops its work. A child whose definition says isolate: worktree works in its own checkout: (subagent land id) fast-forwards yours to its clean tip, (subagent discard id) removes its clean checkout and keeps its branch."
   (fn (ctx args) (if (if (= (type-of (car args)) 'list) #f (member? (text-of (car args)) subagent-ops))
                      (subagent-op (get ctx 'conv) (text-of (car args)) (cdr args) (get ctx 'call))
                      (if (= (type-of (car args)) 'list)
@@ -342,7 +407,9 @@
       (if (= op "message") (subagent-message caller (child-id (car args)) (arg-text args 1 "subagent message") (if (< (count args) 3) #t (third args)))
           (if (= op "wait") (subagent-wait caller (child-id (car args)))
               (if (= op "list") (subagent-list caller)
-                  (subagent-stop caller (child-id (car args)))))))))
+                  (if (= op "land") (subagent-land caller (child-id (car args)))
+                      (if (= op "discard") (subagent-discard caller (child-id (car args)))
+                          (subagent-stop caller (child-id (car args)))))))))))
 (deftool "message" #f "- (message to text [steer]): steer or queue another conversation: to is #123, 123 or @ultimate. A busy recipient is steered (steer #t, the default from @ultimate and to your own subagent) or gets it after its current run (steer #f); an idle one wakes; a concluded one reopens. One-way: a child or branch you started answers as its report, anyone else only by messaging you. A subagent may message only its parent; the user is reached with ask."
   (fn (ctx args) (send-message (get ctx 'conv) (car args) (arg-text args 1 "message") (if (< (count args) 3) nil (third args)))))
 (deftool "note" #f "- (note to text): leave context for conversation `to` (an id or 'root) without waking it."

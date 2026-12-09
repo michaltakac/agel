@@ -23,7 +23,7 @@ Large gaps first:
 - **dictation**: Dictation has no recording-and-transcription pipeline: no MediaRecorder, no OpenAI gpt-4o-mini-transcribe, no local transcriber command, no streaming words, no 5-minute cap, no Cancel button, elapsed clock or level hairline, no settings cog (shortcut, Hold/Tap, sound cues), and no mic in Side chat. The default shortcut also differs: the composer placeholder names ⌘⇧Space, but the key bound is ⌘D.
 - **goal**: Most of the goal model is missing: criteria with met/failed (blocked after 3 failed tries), structured decide (question, picked, reason, conversation, images), propose with a 'Start this goal' card, pause/resume ('Waiting on you'), the 30-minute Goal reminder automation, and the goal.report card listing every decision.
 - ~~**messages**: no `message` tool~~ **closed**: `(message to text [steer])` with the original's refusals, steering, queueing, waking and reopening; `tests/messages.sh`. Images are not forwarded yet.
-- **subagents** (mostly closed): background start, message/steer, wait, list and stop are in (`tests/messages.sh`); land and discard wait for worktree isolates.
+- ~~**subagents**: foreground start only~~ **closed**: background start, message/steer, wait, list, stop (`tests/messages.sh`), worktree isolates with land and discard (`tests/isolate.sh`).
 - **lineage**: "Go back to here" (rewind) is missing: no rewindPreview dialog, no rewind action, and no folded "N steps set aside".
 
 ## acp
@@ -436,13 +436,13 @@ Large gaps first:
 
 ## subagents
 
-- **medium** (was large): The subagent tool only does a foreground start (agent, task). It has no background start, message/steer, wait, list, stop, land or discard operations. Now background, message, wait, list and stop are in `forest.agel` (`tests/messages.sh`); land and discard remain, with isolates.
+- **closed**: The subagent tool only does a foreground start (agent, task). It has no background start, message/steer, wait, list, stop, land or discard operations. Now background, message, wait, list and stop are in `forest.agel` (`tests/messages.sh`); land and discard came with isolates (`tests/isolate.sh`).
   - README: "`message {id, text, steer?, images?}` steers a busy child ... `wait {id}` returns the latest answer; `list` shows your children."
   - Port: forest.agel:243-246 deftool "subagent" takes (agent task) or a list of agents. subagent/subagents (forest.agel:150-186) create the child and poll until it answers. No message/wait/list/stop/land/discard ops; rg for steer/background/land in the subagent tool found nothing. claude-native.agel:38 schema has only agent and task.
 - **medium**: No history forks (fork: true), no image forwarding, and no agents made on the fly (label, family/model, thinking, tools, instructions without a definition).
   - README: "`start {label, task, family? | model?, thinking?, tools?, instructions?, isolate?}` without `agent` makes a child from the call"
   - Port: The subagent tool in forest.agel refuses names not in *agents* ('no agent definition named'). It takes no fork, images, label, family, model or instructions argument, and there is no subagents.runs record.
-- **medium**: Subagent isolates are not implemented. A child always runs in the parent's directory, so `isolate: worktree` (the shipped worker's) does nothing.
+- **closed**: Subagent isolates are not implemented. A child always runs in the parent's directory, so `isolate: worktree` (the shipped worker's) does nothing. Now a definition with `isolate: worktree` gets a checkout from its parent's HEAD (`open-isolate` in `forest.agel`), with the worktree setup commands; `subagent land` fast-forwards the parent, refusing dirty, busy, moved or lander-guarded targets; `subagent discard` removes a clean checkout and keeps the branch; `stop` lists uncommitted paths; the shipped worker is the original's, isolated (`tests/isolate.sh`).
   - README: "`"worktree"` (the shipped worker's) gets a checkout made from the parent's committed HEAD"
   - Port: forest.agel:155,174 new-conv for a subagent always passes (conv-cwd caller). The `isolate` field is parsed in layers.agel:66 but nothing reads it. Only branches get open-workspace (forest.agel:139). agents/worker.md has no isolate field.
 - **medium**: Several definition fields are parsed but ignored. `resident: true` does not create standing agents (only @ultimate exists), and `skills`, `summaries: false`, `chapters`, `title`, `icon` and `tint` have no effect.
