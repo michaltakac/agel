@@ -102,6 +102,18 @@
 
 ; Question kinds as the original's: choice with details, multi, confirm,
 ; scale and text; the card draws each and its form answers come back.
+(def check-popovers (fn ()
+  (check "duration" (list "850ms" "4.2s" "3h 20m" "2d 4h" "50m") (map-list fmt-duration (list 850 4250 12000000 190000000 3000000)))
+  (check "ago" (list "just now" "5m ago" "2h") (list (fmt-ago 0 30000 #t) (fmt-ago 0 300000 #t) (fmt-ago 0 7300000 #f)))
+  (check "window labels" (list "Weekly" "5 hours" "Weekly · Opus") (map-list window-label (list "7 days" "5 h" "7 days, Opus")))
+  (check "limit level" (list nil "warning" "error" "error") (list (limit-level 42 #f) (limit-level 85 #f) (limit-level 96 #f) (limit-level 10 #t)))
+  (let ((now (clock/epoch-ms)))
+    (let ((html (limits-section "chatgpt" (list (- now 400000) "pro" (list (list "5 h" 42 (+ now 9000000) #f) (list "7 days" 85 (+ now 90000000) #f)) "HTTP 500") now)))
+      (check "limits section" (list #t #t #t #t #t)
+             (map-list (fn (x) (contains? html x)) (list "aria-label=\"Codex limits\"" ">6m ago<" "text-warning\">85%" "· in 1d 1h" "Last refresh failed: HTTP 500")))
+      (check "weekly first" #t (< (text/find html "Weekly" 0) (text/find html "5 hours" 0)))
+      (check "reset window" #t (contains? (limits-section "claude" (list now nil (list (list "5 h" 70 (- now 1000) #f)) nil) now) ">reset<"))))
+  (check "warm switch" (list #t #t) (list (contains? (warm-switch #t) "data-arg-on=\"0\"") (contains? (warm-switch #f) "data-unchecked")))))
 (def check-question-kinds (fn ()
   (let ((qs (ask-questions (list (list (list "Which checks?" (list "lint" (list "tests" "about 4 minutes")) nil 'multi)
                                         (list "Ship it now?" nil nil 'confirm)
@@ -142,6 +154,7 @@
 (def main (fn (args)
   (let ((dir (scratch)))
     (check-question-kinds)
+    (check-popovers)
     (check-layers dir)
     (check-memory-rules)
     (check-edit-rules dir)

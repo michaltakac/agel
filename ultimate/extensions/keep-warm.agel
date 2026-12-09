@@ -138,37 +138,61 @@
             nil))
       nil)))
 
-; ---- the chip and its popover
+; ---- the chip and its popover, as the original's (extensions/keep-warm/chip)
 (def warm-sessions (fn () (filter (fn (k) (let ((c (text->int k))) (if c (conv-exists? c) #f))) (map-keys (claude-sessions)))))
-(def clock-text (fn (ms) (let ((t (proc/run (list "date" "-r" (int->text (/ ms 1000)) "+%H:%M") nil nil 2000)))
-                           (if (= (get t 'code) 0) (text/trim (get t 'out))
-                               (let ((t2 (proc/run (list "date" "-d" (cat "@" (int->text (/ ms 1000))) "+%H:%M") nil nil 2000))) (text/trim (get t2 'out)))))))
-(defstatus (fn ()
-  (let ((now (clock/epoch-ms)) (ks (warm-sessions)))
+(def clock-text (fn (ms) (local-time ms "+%H:%M")))
+(def warm-tokens (fn (n) (if (< n 1000) (int->text n) (str (list (/ (+ n 500) 1000) "k")))))
+(def warm-now? (fn (s now) (let ((at (get-or s "at" nil))) (if at (< (- now at) (warm-cold)) #f))))
+(def warm-cache-line (fn (s now)
+  (let ((at (get-or s "at" nil)))
+    (if (nil? at) "No Claude request yet"
+        (if (warm-now? s now) (cat "Warm until " (clock-text (+ at (warm-cold)))) (cat "Cold since " (clock-text (+ at (warm-cold)))))))))
+(def warm-next-line (fn (c s now who)
+  (if (not (ext-on? "keep-warm")) "Off"
+      (let ((hold (warm-hold c s now)) (at (get-or s "at" nil)))
+        (if (nil? hold) (cat "Next ping " (clock-text now))
+        (if (= hold "not due yet") (cat "Next ping " (clock-text (+ at (warm-after))))
+        (if (get-or s "warmError" nil) (str (list "Waiting for " who "’s next answer"))
+        (if (= hold "the cache is cold") "Cache is cold"
+        (if (= hold "no answer in this session yet") "Cache is cold"
+        (if (starts-with? hold "no input") "Stopped: no input from you for 8 h"
+            (cat "Held: " hold)))))))))))
+(def warm-who (fn (c) (if (= c *standing*) "@ultimate" (str (list "#" c)))))
+(def warm-block (fn (k now several)
+  (let ((c (text->int k)) (s (get (claude-sessions) k)))
+    (let ((ping (get-or s "lastPing" nil)) (failed (get-or s "warmError" nil)))
+      (str (list "<div class=\"space-y-1 border-t border-border/70 px-2 pt-1.5 pb-1 text-[11px] text-muted-foreground\">"
+                 (if several (str (list "<div class=\"text-foreground\">" (e (warm-who c)) " " (e (conv-title c)) "</div>")) "")
+                 "<div class=\"text-foreground/80\">" (e (warm-cache-line s now)) "</div>"
+                 "<div>" (e (warm-next-line c s now (warm-who c))) "</div>"
+                 (if ping (str (list "<div class=\"" (if failed "text-red-500" "") "\">Last ping " (fmt-ago (get-or ping "at" now) now #t)
+                                     (if (get-or ping "error" #f) (cat ": " (e (or2 failed "failed")))
+                                         (str (list " · read " (warm-tokens (get-or ping "read" 0)) ", wrote " (warm-tokens (get-or ping "write" 0)))))
+                                     "</div>")) "")
+                 "</div>"))))))
+;; Shown while the extension is off too, as the original's chip: its switch turns it back on.
+(defstatus-always (fn ()
+  (let ((now (clock/epoch-ms)) (ks (warm-sessions)) (on (ext-on? "keep-warm")))
     (if (empty? ks) ""
-        (let ((warm (filter (fn (k) (let ((s (get (claude-sessions) k))) (if (get-or s "at" nil) (< (- now (get s "at")) (warm-cold)) #f))) ks))
+        (let ((warm (filter (fn (k) (warm-now? (get (claude-sessions) k) now)) ks))
               (failed (any? (fn (k) (get-or (get (claude-sessions) k) "warmError" nil)) ks)))
-          (str (list "<button type=\"button\" class=\"warm-chip -mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70\" data-keep-warm=\"" (if failed "failed" (if (empty? warm) "cold" "warm")) "\" data-popover-trigger=\"keep-warm\" data-post=\"/api/dialog\" data-arg-name=\"keep-warm\" title=\"Prompt caches kept warm\">"
-                     (icon "flame" (if failed "size-3 text-destructive" (if (empty? warm) "size-3 text-muted-foreground" "size-3 text-amber-500"))) (if failed "warm failed" (if (empty? warm) "cold" "warm"))
-                     (if (< 1 (count warm)) (str (list " " (count warm))) "") "</button>")))))))
+          (str (list "<button type=\"button\" class=\"warm-chip -mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70"
+                     (if on "" " text-muted-foreground/60") "\" aria-label=\"Keep @ultimate's cache warm\" data-keep-warm=\"" (if on (if (empty? warm) "cold" "warm") "off")
+                     "\" data-popover-trigger=\"keep-warm\" data-post=\"/api/dialog\" data-arg-name=\"keep-warm\">"
+                     (icon "flame" (str (list "size-3" (if (if on (not (empty? warm)) #f) " text-amber-500" "") (if failed " text-red-500" ""))))
+                     "warm</button>")))))))
+(def warm-switch (fn (on)
+  (let ((st (if on "data-checked=\"\"" "data-unchecked=\"\"")))
+    (str (list "<span class=\"relative inline-flex shrink-0\"><button type=\"button\" role=\"switch\" aria-checked=\"" (if on "true" "false") "\" " st
+               " class=\"relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring data-disabled:cursor-not-allowed data-disabled:opacity-40 data-checked:bg-brand data-unchecked:bg-input\""
+               " data-post=\"/api/keep-warm-set\" data-arg-on=\"" (if on "0" "1") "\">"
+               "<span " st " class=\"block size-3 rounded-full shadow-sm transition-transform data-checked:translate-x-3.5 data-checked:bg-brand-foreground data-unchecked:translate-x-0.5 data-unchecked:bg-muted-foreground/80\"></span></button></span>")))))
 (defdialog "keep-warm" (fn (page)
-  (let ((now (clock/epoch-ms)))
-    (dialog-frame "keep-warm-off" "Keep warm"
-                  "Conversations on Claude Code keep their prompt cache for an hour after each request; a ping 55 minutes in renews it while they wait."
-                  (str (list "<div class=\"steps-box\">"
-                             (str (map-list (fn (k)
-                                              (let ((c (text->int k)) (s (get (claude-sessions) k)))
-                                                (let ((at (get-or s "at" nil)) (ping (get-or s "lastPing" nil)))
-                                                  (str (list "<div class=\"row\"><span class=\"t\">#" k " " (e (conv-title c))
-                                                             "<small>"
-                                                             (if (nil? at) "no answer yet"
-                                                                 (if (< (- now at) (warm-cold)) (cat "warm until " (clock-text (+ at (warm-cold)))) (cat "cold since " (clock-text (+ at (warm-cold))))))
-                                                             (let ((hold (warm-hold c s now))) (if (= hold "not due yet") (cat " · next ping " (clock-text (+ at (warm-after)))) (if hold (cat " · " (e hold)) " · ping due")))
-                                                             (if ping (if (get-or ping "error" #f) (cat " · last ping failed: " (e (get-or s "warmError" "")))
-                                                                          (str (list " · last ping read " (get-or ping "read" 0) ", wrote " (get-or ping "write" 0)))) "")
-                                                             " · " (get-or s "pings" 0) " pings</small></span></div>")))))
-                                            (warm-sessions)))
-                             "</div>"))
-                  "Turn off"))))
+  (let ((now (clock/epoch-ms)) (ks (warm-sessions)))
+    (popover-box "keep-warm" "w-64 p-1 font-mono"
+                 (str (list "<label class=\"flex h-8 items-center justify-between px-2 text-[12px]\">Keep @ultimate warm" (warm-switch (ext-on? "keep-warm")) "</label>"
+                            (str (map-list (fn (k) (warm-block k now (< 1 (count ks)))) ks))
+                            "<div class=\"px-2 pt-1 pb-1 text-[11px] text-muted-foreground/70\">One small request 55 min after the last, until you have been away 8 h.</div>"))))))
+(defaction "keep-warm-set" (fn (body page) (choose! "ext:keep-warm" (= (get-or body "on" "") "1"))))
 (defaction "keep-warm-off" (fn (body page) (choose! "ext:keep-warm" #f) (set-page page 'dialog nil)))
-(defcss ".warm-chip{font:inherit;color:#d4a017;background:none;border:0;cursor:pointer;padding:0 4px}.warm-chip.cold{opacity:.5}.warm-chip.failed{color:var(--danger,#e5484d)}")
+(defcss ".warm-chip{font:inherit;background:none;border:0;cursor:pointer}")

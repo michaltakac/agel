@@ -114,6 +114,14 @@ printf 'def area(w, h):\n    return w * h\n' > "$work/project/shapes.py"
 printf 'def area(w, h):\n    return w * h * 2\n' > "$work/project/shapes.py"
 printf 'an untracked note\n' > "$work/project/notes.txt"
 printf '\000\001\002binary' > "$work/project/blob.bin"
+# a long file: windowed, its later rows plain until the page asks for colours
+i=0; while [ $i -lt 400 ]; do printf 'x%s = %s\n' $i $i; i=$((i+1)); done > "$work/project/long.py"
+review=$(get '/?surface=review')
+expect "$review" 'template data-window' "review (long file windowed)"
+expect "$review" 'data-plain' "review (long file coloured on demand)"
+[ "$(post /api/review-lines '{"file": "long.py", "lines": ["390,390"]}')" = 200 ] || fail "review-lines: status"
+grep -q 'diffs-token' "$work/last-post" || fail "review-lines: no colours ($(head -c 200 "$work/last-post"))"
+rm "$work/project/long.py"
 review=$(get '/?surface=review')
 expect "$review" 'data-review-jump="notes.txt"' "review (untracked file)"
 expect "$review" 'Binary file' "review (binary placeholder)"

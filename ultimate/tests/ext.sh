@@ -197,7 +197,7 @@ n=0; until case "$(ls -l "$work/pi/auth.json")" in -rw-------*) true ;; *) false
 post /api/key-login '{"provider": "groq", "key": "gsk-test"}'
 wait_for '"groq":{"type":"api_key","key":"gsk-test"}' "$work/pi/auth.json"
 wait_for 'Key saved (shared with Pi)' "$work/three.events"
-post /api/dialog '{"name": "model"}'
+post /api/dialog '{"name": "model-other"}'
 wait_for 'GPT OSS 120B' "$work/three.events"
 post /api/key-logout '{"provider": "groq"}'
 n=0; while grep -q '"groq"' "$work/pi/auth.json"; do n=$((n+1)); [ $n -lt 100 ] || fail "the key was not removed"; sleep 0.05; done

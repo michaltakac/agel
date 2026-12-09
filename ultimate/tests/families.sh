@@ -133,7 +133,7 @@ wait_for 'Claude Haiku 5.5' "$work/api-events"
 wait_for '"groq-fresh-1" "Groq Fresh 1" "c" 150 2000 0 0 131072 32768 1' "$work/user/model-catalog.agel"
 grep -q '"openrouter" "pi.dev answered 404"' "$work/user/model-catalog.agel" || fail "no catalogue error kept"
 grep -q 'groq-img' "$work/user/model-catalog.agel" && fail "an image model reached the catalogue"
-post /api/dialog '{"name": "model"}'
+post /api/dialog '{"name": "model-other"}'
 wait_for 'Groq Fresh 1' "$work/api-events"
 post /api/refresh-catalog '{}'
 echo "families: ok (definitions, summaries, dialog, model picker, login fallback, dividers, pi.dev catalogue)"

@@ -84,6 +84,8 @@
 
 (def *status-items* nil)
 (def defstatus (fn (render) (def *status-items* (append *status-items* (list (owned render))))))
+; A status item shown even while its extension is off (its control turns it back on).
+(def defstatus-always (fn (render) (def *status-items* (append *status-items* (list (list nil render))))))
 
 (def *composer-buttons* nil)
 (def defcomposer (fn (render) (def *composer-buttons* (append *composer-buttons* (list (owned render))))))
@@ -146,6 +148,34 @@
 ;; as the original's status-line and model popovers; outside clicks and Esc close it.
 (def popover-frame (fn (name body)
   (str (list "<div class=\"overlay popover-layer\" data-popover=\"" name "\"><div class=\"popover-card w-80 rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg\">" body "</div></div>"))))
+;; The original's popover content box (PopoverContent), with extra classes.
+(def popover-content-class "popover-card z-50 rounded-md border bg-popover text-left text-[14px] font-normal tracking-normal whitespace-normal text-popover-foreground normal-case shadow-md outline-hidden")
+(def popover-box (fn (name cls body)
+  (str (list "<div class=\"overlay popover-layer\" data-popover=\"" name "\"><div class=\"" popover-content-class " " cls "\">" body "</div></div>"))))
+;; The original's formatDuration: "850ms", "4.2s", "3h 20m", "2d 5h".
+(def fmt-duration (fn (ms)
+  (if (< ms 1000) (str (list (max2 0 ms) "ms"))
+  (if (< ms 10000) (str (list (/ ms 1000) "." (/ (- ms (* 1000 (/ ms 1000))) 100) "s"))
+      (let ((s (/ ms 1000)))
+        (let ((units (list (list 86400 "d") (list 3600 "h") (list 60 "m") (list 1 "s"))))
+          (let ((i (index-of-unit units s 0)))
+            (let ((u (nth units i)) (next (if (< i 3) (nth units (+ i 1)) nil)))
+              (let ((major (str (list (/ s (car u)) (second u))))
+                    (minor (if next (/ (- s (* (car u) (/ s (car u)))) (car next)) 0)))
+                (if (< 0 minor) (str (list major " " minor (second next))) major))))))))))
+(def index-of-unit (fn (units s i) (if (< s (car (nth units i))) (index-of-unit units s (+ i 1)) i)))
+;; The original's formatAgo: "just now", "5m ago", "3h ago", "2d ago".
+(def fmt-ago (fn (at now ago)
+  (let ((m (/ (max2 0 (- now at)) 60000)) (suffix (if ago " ago" "")))
+    (if (< m 1) (if ago "just now" "now")
+    (if (< m 60) (str (list m "m" suffix))
+    (if (< m 1440) (str (list (/ m 60) "h" suffix))
+        (str (list (/ m 1440) "d" suffix))))))))
+;; Local time of an epoch-ms instant, in a date(1) format such as "+%H:%M".
+(def local-time (fn (ms fmt)
+  (let ((t (run-cli (list "date" "-r" (int->text (/ ms 1000)) fmt) nil nil 2000)))
+    (if (= (get t 'code) 0) (text/trim (get t 'out))
+        (text/trim (get (run-cli (list "date" "-d" (cat "@" (int->text (/ ms 1000))) fmt) nil nil 2000) 'out))))))
 (def select-html (fn (name options current)
   (str (list "<select" (attr "name" name) ">"
              (str (map-list (fn (o) (str (list "<option" (attr "value" (car o)) (if (= current (car o)) " selected" "") ">" (e (second o)) "</option>"))) options))

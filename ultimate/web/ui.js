@@ -43,11 +43,14 @@
     if (!el) return;
     const scroller = $("#scroll"), follow = nearBottom(scroller);
     const keep = captureFocus(el);
+    // scrolled panels inside the region (Review's file list and diffs) keep their place
+    const scrolled = [...el.querySelectorAll("[id].overflow-y-auto, [id].overflow-auto")].filter((x) => x.scrollTop > 0).map((x) => [x.id, x.scrollTop]);
     if (mode === "replace") el.outerHTML = html;
     else if (mode === "inner") el.innerHTML = html;
     else if (mode === "append") el.insertAdjacentHTML("beforeend", html);
     else if (mode === "remove") el.remove();
     restoreFocus(keep);
+    scrolled.forEach(([id, top]) => { const x = document.getElementById(id); if (x) x.scrollTop = top; });
     if (follow && scroller) scroller.scrollTop = scroller.scrollHeight;
     wire();
     patched.forEach((f) => { try { f(el); } catch (err) { console.error(err); } });
@@ -241,7 +244,7 @@
     const keys = JSON.parse($("#keys")?.textContent || "{}");
     const name = keyName(e);
     const typing = /INPUT|TEXTAREA|SELECT/.test(t.tagName);
-    if (keys[name] && (!typing || name.startsWith("mod+") || name === "escape")) { e.preventDefault(); run(keys[name]); }
+    if (keys[name] && (!typing || name.startsWith("mod+") || name === "escape" || name === "shift+tab")) { e.preventDefault(); run(keys[name]); }
   });
   window.addEventListener("popstate", () => post("/api/view", params()));
 
@@ -373,7 +376,103 @@
       hovered = null;
     });
     root.addEventListener("pointerup", finish);
+    host._paint = paint;
+    windowDiff(host, root);
   }
+  // Long files, as the original's virtualizer: the grid arrives in an inert
+  // <template data-window>; only the rows within OVERSCAN px of the viewport
+  // are in the page, the rest is one spacer per column with their height
+  // (estimated from the row kinds, then measured once a row has been shown).
+  const OVERSCAN = 800, windowed = new Set();
+  function windowDiff(host, root) {
+    const t = root.querySelector("template[data-window]");
+    if (!t) return;
+    const pre = t.content.querySelector("pre");
+    const estimate = (el) => el.matches("[data-separator]") || el.querySelector?.("[data-separator]") ? 32
+      : el.matches("[data-line-annotation], [data-gutter-buffer=annotation]") ? 60
+      : 19 * +(/span (\d+)/.exec(el.getAttribute("style") || "")?.[1] || 1);
+    const codes = [...pre.querySelectorAll("code[data-code]")].map((code) => {
+      const g = code.querySelector(":scope > [data-gutter]"), c = code.querySelector(":scope > [data-content]");
+      const gs = [...g.children], cs = [...c.children];
+      const slotted = []; cs.forEach((el, i) => { if (el.querySelector?.("slot")) slotted.push(i); });
+      return { g, c, gs, cs, hs: cs.map(estimate), slotted, lo: -1, hi: -1 };
+    });
+    root.querySelector("[data-window-placeholder]")?.remove();
+    t.replaceWith(pre);
+    const spacer = (gutter, h) => {
+      const d = document.createElement("div");
+      d.setAttribute(gutter ? "data-gutter-buffer" : "data-content-buffer", gutter ? "buffer" : "");
+      d.setAttribute("data-window-spacer", "");
+      d.style.cssText = `grid-row: span 1;height:${h}px`;
+      return d;
+    };
+    const spanOf = (el) => +(/span (\d+)/.exec(el.getAttribute("style") || "")?.[1] || 1);
+    const sum = (hs, a, b) => { let t = 0; for (let i = a; i < b; i++) t += hs[i]; return t; };
+    const update = () => {
+      if (!host.isConnected) { windowed.delete(update); return; }
+      for (const k of codes) {
+        // measure what is shown before moving the window
+        for (const [a, b] of k.ranges || []) for (let i = a; i <= b; i++) { const h = k.cs[i].getBoundingClientRect().height; if (h) k.hs[i] = h; }
+        const top = k.c.getBoundingClientRect().top;
+        const from = -top - OVERSCAN, to = -top + innerHeight + OVERSCAN, n = k.hs.length;
+        let y = 0, lo = -1, hi = -1;
+        for (let i = 0; i < n; i++) {
+          if (lo < 0 && y + k.hs[i] >= from) lo = i;
+          if (y <= to) hi = i;
+          y += k.hs[i];
+        }
+        if (lo < 0) lo = hi = Math.max(0, n - 1);
+        if (hi < lo) hi = lo;
+        // rows holding comment threads or editors (slots) are always drawn
+        const pins = k.slotted.map((i) => [Math.max(0, i - 1), Math.min(n - 1, i + 1)]);
+        const ranges = [[lo, hi], ...pins].sort((p, q) => p[0] - q[0]).reduce((m, r) => {
+          const last = m[m.length - 1];
+          if (last && r[0] <= last[1] + 1) last[1] = Math.max(last[1], r[1]); else m.push([r[0], r[1]]);
+          return m;
+        }, []);
+        const key = JSON.stringify(ranges);
+        if (key === k.key) continue;
+        k.key = key; k.ranges = ranges; k.lo = ranges[0][0]; k.hi = ranges[ranges.length - 1][1];
+        for (const [col, cells, gutter] of [[k.g, k.gs, true], [k.c, k.cs, false]]) {
+          const kids = []; let pos = 0, span = 0;
+          for (const [a, b] of ranges) {
+            if (a > pos) { kids.push(spacer(gutter, sum(k.hs, pos, a))); span++; }
+            for (let i = a; i <= b; i++) { kids.push(cells[i]); span += spanOf(cells[i]); }
+            pos = b + 1;
+          }
+          if (pos < n) { kids.push(spacer(gutter, sum(k.hs, pos, n))); span++; }
+          col.replaceChildren(...kids);
+          col.style.gridRow = `span ${span}`;
+        }
+      }
+      host._paint?.();
+      colour();
+    };
+    // Rows past the first window arrive plain; their colours are asked for
+    // as they come into view, as the original's highlighter fills them in.
+    const file = host.closest("[data-review-file]")?.dataset.reviewFile;
+    let asking = false;
+    const colour = () => {
+      if (asking) return;
+      const plain = codes.flatMap((k) => (k.ranges || []).flatMap(([a, b]) => k.cs.slice(a, b + 1))).filter((el) => el.hasAttribute?.("data-plain") && !el.dataset.asked);
+      if (!plain.length) return;
+      asking = true;
+      plain.forEach((el) => { el.dataset.asked = "1"; });
+      const lines = [...new Set(plain.map((el) => el.dataset.lineIndex))];
+      post("/api/review-lines", { file, lines }).then((r) => (r && r.ok ? r.json() : {})).then((got) => {
+        codes.forEach((k) => k.cs.forEach((el) => {
+          const html = el.dataset?.asked && el.hasAttribute("data-plain") ? got[el.dataset.lineIndex] : undefined;
+          if (typeof html === "string") { el.innerHTML = html; el.removeAttribute("data-plain"); }
+        }));
+      }).finally(() => { asking = false; colour(); });
+    };
+    windowed.add(update);
+    update();
+  }
+  let windowFrame = 0;
+  const moveWindows = () => { if (windowFrame) return; windowFrame = requestAnimationFrame(() => { windowFrame = 0; windowed.forEach((f) => f()); }); };
+  document.addEventListener("scroll", moveWindows, true);
+  addEventListener("resize", moveWindows);
   document.addEventListener("pointerup", () => document.querySelectorAll("diffs-container").forEach((h) => h.shadowRoot?.dispatchEvent(new Event("pointerup"))));
   document.addEventListener("click", (e) => {
     const jump = e.target.closest("[data-review-jump]");
