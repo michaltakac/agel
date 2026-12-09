@@ -254,25 +254,29 @@ onboarding off. Four runs; 20 turns per kind in each.
 
 | Median of 4 runs (range) | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Boot: spawn until `GET /` answers | 207 ms (187–228) | 202 ms (195–204) | 7 619 ms (6 815–8 026) |
-| Resident memory of the process tree, idle | 31.1 MiB (31.1–31.4) | 27.9 MiB (27.7–27.9) | 667 MiB (560–747) |
-| … after the 40 turns | 41.7 MiB (40.0–71.3) | 24.8 MiB (12.5–37.7) | 709 MiB (613–777) |
-| CPU time of the process tree, whole run | 2.54 s (2.54–2.69) | 2.40 s (2.38–2.44) | 8.44 s (8.33–8.60) |
-| Turn with one reply: median / p90 | 71 / 79 ms | 77 / 88 ms | 106 / 119 ms |
-| Turn with one shell call (two model calls): median / p90 | 132 / 150 ms | 129 / 136 ms | 192 / 206 ms |
+| Boot: spawn until `GET /` answers | 221 ms (202–224) | 200 ms (194–258) | 6 991 ms (6 949–7 474) |
+| Memory footprint of the process tree, idle | 20.3 MiB (20.2–20.5) | 17.0 MiB (17.0–17.3) | 554 MiB (551–562) |
+| … after the 40 turns | 14.5 MiB (14.3–34.2) | 11.9 MiB (11.9–11.9) | 588 MiB (587–597) |
+| Resident memory (RSS), idle / after | 31.3 / 41.9 MiB | 27.8 / 39.8 MiB | 741 / 777 MiB |
+| CPU time of the process tree, whole run | 2.56 s (2.55–2.58) | 2.42 s (2.39–2.43) | 8.27 s (8.20–8.37) |
+| Turn with one reply: median / p90 | 73 / 82 ms | 75 / 90 ms | 106 / 116 ms |
+| Turn with one shell call (two model calls): median / p90 | 129 / 143 ms | 124 / 137 ms | 188 / 203 ms |
 | Request to the model, mean bytes per call (text turns) | 7.8 KB | 7.8 KB | 55.8 KB |
 | Page: HTML / with its scripts, styles and icon | 12.7 / 64.3 KB | 12.7 / 64.3 KB | 3.9 / 1 486 KB |
-| `GET /` latency, median of 30 | 16.2 ms (16.1–16.2) | 14.8 ms (14.6–14.9) | 3.2 ms (3.1–3.3) |
+| `GET /` latency, median of 30 | 16.2 ms (16.1–16.6) | 14.7 ms (14.6–15.1) | 3.2 ms (3.1–3.3) |
 | State directory after the run | 24 KB | 24 KB | 58 MB |
 
 Both sides run with every extension they ship loaded: 57 on Ultimate in
 Agel, the reference's own set. Each run starts the three servers fresh, one
-after another. The memory after the turns is the least steady line: macOS
-reports resident memory after compressing idle pages, and the Nim host's
-reading moved between 12.5 and 37.7 MiB across runs (below its idle figure
-in two), so read it as "tens of MiB" next to the reference's hundreds. The
-catalogue refresh from pi.dev is off in the bench (`piCatalogUrl: "off"`),
-so it measures the harnesses, not the network.
+after another. Memory is macOS's physical footprint (`footprint`, what
+Activity Monitor shows: resident plus compressed pages, without clean
+pages the system can drop), which holds steady across runs; RSS is kept
+for comparison with the earlier tables, but it moves with page
+compression (the Nim host's after-run RSS ranged from 12.5 to 37.7 MiB in
+an earlier set). An Agel server's footprint falls after the turns because
+the collector has by then reclaimed what boot left behind. The catalogue
+refresh from pi.dev is off in the bench (`piCatalogUrl: "off"`), so it
+measures the harnesses, not the network.
 
 Since the 53-extension run (149 ms boot, 26.4 MiB idle, 17.1 ms `GET /` on
 the Rust host): Pi's 36 key providers, their 1347-model catalogue and model

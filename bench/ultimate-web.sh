@@ -43,6 +43,18 @@ tree() { # a pid and all its descendants
 tree_rss() { # KiB
   tree "$1" | xargs ps -o rss= -p 2>/dev/null | awk '{ s += $1 } END { print s + 0 }'
 }
+# macOS's physical footprint (what Activity Monitor shows: resident plus
+# compressed pages), summed over the tree; RSS drops when idle pages are
+# compressed, so it is not steady across runs. 0 where footprint is missing.
+tree_footprint() { # KiB
+  command -v footprint >/dev/null 2>&1 || { echo 0; return; }
+  f=$(mktemp "${TMPDIR:-/tmp}/footprint.XXXXXX")
+  footprint -j "$f" $(tree "$1") >/dev/null 2>&1 || true
+  python3 -c 'import json,sys
+try: d=json.load(open(sys.argv[1])); print(sum(p.get("footprint",0) for p in d.get("processes",[]))//1024)
+except Exception: print(0)' "$f"
+  rm -f "$f"
+}
 tree_cpu() { # ms of user+system CPU, summed over the live tree
   tree "$1" | xargs ps -o time= -p 2>/dev/null | awk -F'[:.]' '{ s += ($1 * 60 + $2) * 1000 + $3 * 10 } END { print s + 0 }'
 }
@@ -59,11 +71,11 @@ client() {
 measure() { # name url pid kind state-dir boot-ms
   name=$1 url=$2 pid=$3 kind=$4 state=$5 boot=$6
   sleep 1
-  idle=$(tree_rss "$pid")
+  idle=$(tree_rss "$pid"); idlefp=$(tree_footprint "$pid")
   stats > /dev/null
   mode text; text=$(client "$url" "$kind" "$turns"); textModel=$(stats)
   mode bash; bash=$(client "$url" "$kind" "$turns" | sed 's/.*"turns"/{"turns"/'); bashModel=$(stats)
-  echo "{\"server\":\"$name\",\"bootMs\":$boot,\"idleRssKiB\":$idle,\"rssAfterKiB\":$(tree_rss "$pid"),\"cpuMs\":$(tree_cpu "$pid"),\"stateKiB\":$(du -sk "$state" | cut -f1),\"text\":$text,\"textModel\":$textModel,\"bash\":$bash,\"bashModel\":$bashModel}"
+  echo "{\"server\":\"$name\",\"bootMs\":$boot,\"idleRssKiB\":$idle,\"rssAfterKiB\":$(tree_rss "$pid"),\"idleFootprintKiB\":$idlefp,\"footprintAfterKiB\":$(tree_footprint "$pid"),\"cpuMs\":$(tree_cpu "$pid"),\"stateKiB\":$(du -sk "$state" | cut -f1),\"text\":$text,\"textModel\":$textModel,\"bash\":$bash,\"bashModel\":$bashModel}"
 }
 
 agel() { # name host
