@@ -150,6 +150,7 @@
 
 (def load-layers (fn ()
   (def *settings* (load-settings))
+  (def *settings-gen* (+ *settings-gen* 1))
   (def *agents* (discover-agents))
   (def *skills* (discover-skills))))
 

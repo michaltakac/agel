@@ -23,13 +23,26 @@
 ; process with proc/spawn and poll it from 'tick instead).
 
 (def *extensions* nil)
+(def *settings-gen* 0)
 ; What the registrations after it belong to, until the next defextension.
 (def *current-ext* nil)
 (def defextension (fn (name description on)
   (def *current-ext* name)
-  (def *extensions* (append (filter (fn (x) (not (= (car x) name))) *extensions*) (list (list name description on))))))
+  (def *extensions* (append (filter (fn (x) (not (= (car x) name))) *extensions*) (list (list name description on))))
+  (def *settings-gen* (+ *settings-gen* 1))))
 ; Turned on or off from the Extensions panel (a choice), else its default.
+;; Asked hundreds of times a page (every registration, every grant), so
+;; answers are kept until the journal moves, settings reload or an
+;; extension registers.
+(def *ext-on-cache* (list -1 -1 -1 (dict)))
 (def ext-on? (fn (name)
+  (if (nil? name) #t
+      (let ((k *ext-on-cache*))
+        (if (if (= (car k) *seq*) (if (= (second k) *settings-gen*) (= (third k) (count *extensions*)) #f) #f)
+            (let ((hit (get-or (fourth k) name 'none)))
+              (if (= hit 'none) (let ((v (ext-on-now? name))) (def *ext-on-cache* (list *seq* *settings-gen* (count *extensions*) (assoc (fourth k) name v))) v) hit))
+            (let ((v (ext-on-now? name))) (def *ext-on-cache* (list *seq* *settings-gen* (count *extensions*) (dict name v))) v))))))
+(def ext-on-now? (fn (name)
   (if (nil? name) #t
   (let ((x (find-first (fn (x) (= (car x) name)) *extensions*)))
     (let ((chosen (choice (cat "ext:" name) nil)))

@@ -420,16 +420,16 @@ onboarding off. Four runs; 20 turns per kind in each.
 
 | Median of 4 runs (range) | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Boot: spawn until `GET /` answers | 322 ms (320–324) | 285 ms (269–364) | 6 856 ms (6 626–8 396) |
-| Memory footprint of the process tree, idle | 24.4 MiB (23.8–24.5) | 22.0 MiB (21.8–22.2) | 490 MiB (487–491) |
-| … after the 40 turns | 19.3 MiB (18.9–38.5) | 16.3 MiB (16.3–35.2) | 491 MiB (489–493) |
-| Resident memory (RSS), idle / after | 35.4 / 45.5 MiB | 32.6 / 44.6 MiB | 691 / 691 MiB |
-| CPU time of the process tree, whole run | 3.3 s (3.3–3.4) | 3.1 s (3.0–3.1) | 7.7 s (7.5–8.0) |
-| Turn with one reply: median / p90 | 71 / 77 ms | 79 / 94 ms | 112 / 128 ms |
-| Turn with one shell call (two model calls): median / p90 | 128 / 142 ms | 125 / 140 ms | 187 / 199 ms |
+| Boot: spawn until `GET /` answers | 327 ms (284–338) | 272 ms (266–276) | 6 801 ms (6 725–7 648) |
+| Memory footprint of the process tree, idle | 24.2 MiB (24.2–24.5) | 21.9 MiB (21.7–22.0) | 491 MiB (487–492) |
+| … after the 40 turns | 19.0 MiB (18.6–19.4) | 16.3 MiB (16.1–16.7) | 490 MiB (488–492) |
+| Resident memory (RSS), idle / after | 35.3 / 44.4 MiB | 32.5 / 43.0 MiB | 688 / 690 MiB |
+| CPU time of the process tree, whole run | 2.3 s (2.2–2.3) | 2.2 s (2.2–2.2) | 7.7 s (7.7–7.9) |
+| Turn with one reply: median / p90 | 77 / 94 ms | 75 / 84 ms | 112 / 127 ms |
+| Turn with one shell call (two model calls): median / p90 | 129 / 143 ms | 126 / 141 ms | 188 / 199 ms |
 | Request to the model, mean bytes per call (text turns) | 13.1 KB | 13.1 KB | 55.8 KB |
 | Page: HTML / with its scripts, styles and icon | 40.1 / 344 KB | 40.0 / 344 KB | 3.9 / 1 486 KB |
-| `GET /` latency, median of 30 | 22.2 ms (22.1–22.4) | 20.2 ms (20.1–20.7) | 3.1 ms (3.1–3.2) |
+| `GET /` latency, median of 30 | 9.1 ms (9.0–9.2) | 8.5 ms (8.5–8.6) | 3.2 ms (3.1–3.3) |
 | State directory after the run | 24 KB | 24 KB | 58 MB |
 
 Both sides run with every extension they ship loaded: 57 on Ultimate in
@@ -438,7 +438,17 @@ original's contents, long diffs were windowed and the five stack skills
 shipped: the request grew from 11.1 to 13.1 KB, almost all of it the new
 skills' descriptions in the system prompt (the original lists its skills
 the same way), and the page by 6 KB of windowing and popover code; boot,
-memory and turns are within the earlier runs' spread. The set before that
+memory and turns are within the earlier runs' spread. A profile of the
+page then found three costs paid on every render: the context header
+built the whole system prompt to print its size (8 ms), whether an
+extension is on was worked out afresh hundreds of times a page (28 µs
+each, through every grant of every tool), and the token rate re-read the
+journal's tail. Each is now kept until the journal moves or settings
+reload (the token rate for a second), which brought `GET /` from 22 to
+9 ms and the CPU of the whole run from 3.3 to 2.3 s. The rest is about
+1 ms per region; the original answers in 3 ms because it serves a 4 KB
+shell and draws the page in the browser, where the port renders it whole
+on the server. The set before that
 was measured after the question kinds, the review team and the tokenizer
 rules: against the previous set (9.0 KB per
 model request, 331 KB of page), the request grew by 2.1 KB (tool

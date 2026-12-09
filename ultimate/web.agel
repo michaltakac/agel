@@ -978,7 +978,12 @@
 
 (def status-chip-class "-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70")
 ;; Output tokens a second over the last 30 s, from the journal's usage records.
+(def *token-rate-cache* (list nil 0))
 (def token-rate (fn ()
+  (let ((key (list *seq* (/ (clock/epoch-ms) 1000))))
+    (if (= (car *token-rate-cache*) key) (second *token-rate-cache*)
+        (let ((v (token-rate-now))) (def *token-rate-cache* (list key v)) v)))))
+(def token-rate-now (fn ()
   (let ((now (clock/epoch-ms)) (evs (activity-events (activity-records))))
     (/ (fold (fn (acc ev) (if (if (= (fourth ev) "usage") (< (- now (car ev)) 30000) #f) (+ acc (or2 (text->int (car (text/split (text-after (fifth ev) " ↓") " "))) 0)) acc)) 0 evs) 30))))
 (def render-statusbar (fn ()

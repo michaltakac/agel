@@ -160,6 +160,7 @@
   (def *journal* path)
   (def *state* (empty-state))
   (def *seq* 0)
+  (def *settings-gen* (+ *settings-gen* 1))
   (let ((text (fs/read path)))
     (if (nil? text) 0
         (let ((whole (if (ends-with? text "\n") text (journal-cut-torn path text))))

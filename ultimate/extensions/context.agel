@@ -3,10 +3,20 @@
 ; one click away.
 (defextension "context" "What the model sees: agent, model, tools and the system prompt, above each conversation." #t)
 
+;; The prompt's size, built again when the journal moves or after five
+;; seconds (a skill or layer file edited on disk): building it costs
+;; milliseconds, and the header is on every page.
+(def *prompt-sizes* (dict))
+(def prompt-size (fn (c)
+  (let ((hit (get-or *prompt-sizes* c nil)) (now (clock/ms)))
+    (if (if hit (if (= (car hit) (list *seq* *settings-gen*)) (< (- now (second hit)) 5000) #f) #f) (third hit)
+        (let ((n (size (system-prompt c))))
+          (def *prompt-sizes* (assoc *prompt-sizes* c (list (list *seq* *settings-gen*) now n)))
+          n)))))
 (def context-header (fn (c)
   (let ((agent (agent-def (conv-field c 'agent))))
     (str (list "<div class=\"context-head\">" (e (get agent "name")) " · " (e (model-label (conv-model-full c)))
-               " · " (count (agent-tools agent)) " tools · system prompt " (kilo (size (system-prompt c))) "B"
+               " · " (count (agent-tools agent)) " tools · system prompt " (kilo (prompt-size c)) "B"
                " · <a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"context\">show</a></div>")))))
 
 (defheader context-header)

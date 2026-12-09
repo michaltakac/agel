@@ -30,7 +30,18 @@
 (def tool-docs (fn (names)
   (unlines (filter some? (map-list (fn (name) (let ((tool (get *tools* name))) (if tool (get tool 'doc) nil))) names)))))
 
+;; Kept per agent until the journal moves or settings reload: the grants
+;; behind it ask every extension whether it is on.
+(def *agent-tools-cache* (list nil (dict)))
 (def agent-tools (fn (agent)
+  (let ((key (list *seq* *settings-gen* (count *tool-order*))) (name (get-or agent "name" "")))
+    (let ((cache (if (= (car *agent-tools-cache*) key) (second *agent-tools-cache*) (dict))))
+      (let ((hit (get-or cache agent nil)))
+        (if hit hit
+            (let ((v (agent-tools-now agent)))
+              (def *agent-tools-cache* (list key (assoc cache agent v)))
+              v)))))))
+(def agent-tools-now (fn (agent)
   (let ((allowed (get-or agent "tools" nil)) (denied (get-or agent "denyTools" nil)))
     (filter (fn (name) (not (member? name denied)))
             (if (empty? allowed) *tool-order*
