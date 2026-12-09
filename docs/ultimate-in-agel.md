@@ -112,6 +112,14 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
   world with the seeds' reflective `eval`: no exit, no replay. Changes to
   state, hooks, top-level calls or the manifest are refused and go through
   `(restart)`. See [self-change.md](self-change.md#live-redefinition).
+  Live, on Claude Sonnet through Claude Code, both seeds' @ultimate took
+  "change your own to-do tool so an empty list reads (nothing to do), apply
+  it without restarting": each edited `ext.agel` in its clone, called
+  `(reload)` and showed `(todo list)` answering `(nothing to do)`, with no
+  swap. The Nim run took 12 s. The Rust run took 632 s: @ultimate first
+  delegated to branches, and only @ultimate holds `reload`. `(reflect
+  "name")` names the clone's directory, since its paths are relative and an
+  agent's `bash` runs in the project.
 - **Host swap with rollback** (`supervisor.agel`, the `rebuild-host` tool):
   the same loop one level down, for the Agel host the core runs on.
   1. An agent edits the host (`crates/agel-core` and `crates/agel-host` for

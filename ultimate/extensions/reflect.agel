@@ -165,6 +165,8 @@
                   (list (if (empty? defs) (str (list "Not defined with (def " name " ...) in this core's files."))
                             (text/join (map-list (fn (d) (str (list "Core, " (car d) ":" (second d) "\n" (clip (third d) 4000)))) defs) "\n\n"))
                         (text/join layers "\n\n")
-                        (if (empty? senders) "" (cat "Used in the core:\n" (text/join (take-lines senders 20) "\n")))))
+                        (if (empty? senders) "" (cat "Used in the core:\n" (text/join (take-lines senders 20) "\n")))
+                        ; paths above are relative: say where they are, or bash cannot find them
+                        (str (list "Core files are under " *clone-dir* "; seed and standard library files under " (lang-source) "."))))
                   "\n\n"))))))))
 (grant "reflect" (list "ultimate"))
