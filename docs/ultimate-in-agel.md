@@ -273,6 +273,7 @@ of them:
 | `dream.sh` | Under the supervisor with a scripted model: the dream automation fires, the ask opens and @ultimate parks its handoff, and the automation does not fire again while the ask is open; Start runs the dream branch; once it is concluded, Fall asleep… has @ultimate prepare the next chapter; Fall asleep restarts into it, where the seed is applied once (memory, to-dos, ids that do not reuse #3) and @ultimate reads the first chapter's dream; the status line names chapter 2; Back to restarts into the first chapter as it was left, and its sleep is recorded as asleep |
 | `showme.sh` | With headless Chrome and a scripted model: a branch starts a preview and asks; the recorder never gets the branch's wording or file names; a route with a missing label fails its replay inside the preview, the second passes, the card offers `Show me · 2 steps`; a stale token is refused; a broken step from the player re-records the route and the card says it changed |
 | `web-swap.sh` | The web server under the supervisor: `(restart)`, self-test, swap, back on the same port, the conversation continues |
+| `run-then-web.sh` | A home a headless `run` made, opened in the browser UI: the server survives its first ticks (run-mode journals have no entry times, which the idle automations read) and the page shows the run's reply |
 | `self-test` | What the supervisor runs on a candidate core |
 
 The scenario runs this sequence:
