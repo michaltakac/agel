@@ -59,7 +59,7 @@ grep -q 'A3 · Ping · in 1s · done' "$j" || fail "list lacks the spent one-sho
 grep -q ' · done · pong' "$j" || fail "runs lacks the run's answer"
 grep -q 'checked' "$work/home/automations/A4/output.log" || fail "the log lacks the script's output"
 grep -q 'Paused A1 · Daily' "$j" || fail "pause"
-page=$(curl -s "$url/?c=4")
+page=$(curl -s "$url/?conversation=4")
 printf '%s' "$page" | grep -q 'Ping · ' || fail "the run conversation does not render"
 curl -s "$url/" | grep -q 'id="sidebar"\|<aside' || fail "the main page broke"
 echo "automations: ok"

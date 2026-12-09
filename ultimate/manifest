@@ -41,6 +41,7 @@ extensions/tester.agel
 extensions/recall.agel
 extensions/watchdog.agel
 extensions/automations.agel
+extensions/plan.agel
 extensions/debug.agel
 extensions/mcp.agel
 extensions/secrets.agel

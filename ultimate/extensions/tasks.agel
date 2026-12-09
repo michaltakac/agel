@@ -10,12 +10,13 @@
 
 (defpanel "tasks" "Tasks" (fn (page)
   (let ((running (sort-by (fn (x) x) (map-keys *inflight*)))
-        (planned (filter (fn (c) (some? (conv-field c 'plan))) (conv-ids))))
+        (planned (filter (fn (c) (if (some? (conv-field c 'plan)) #t (some? (conv-field c 'ledger)))) (conv-ids))))
     (if (if (empty? running) (empty? planned) #f) "<div class=\"muted\">Nothing is running.</div>"
         (str (map-list (fn (c)
                          (let ((op (get *inflight* c)) (plan (conv-field c 'plan)))
                            (str (list "<div class=\"task\"><a" (nav-attrs c) "><b>#" c "</b> " (e (conv-title c)) "</a>"
                                       (if op (str (list "<div class=\"muted\">● " (e (op-label op)) " · " (/ (- (clock/ms) (get op 'started)) 1000) " s</div>")) "")
+                                      (if (conv-field c 'ledger) (str (list "<ul class=\"plan\">" (str (map-list (fn (ep) (str (list "<li class=\"" (if (= (get ep "status") "done") "done" "") "\"><b>" (e (get ep "key")) "</b> " (e (get ep "title")) " · " (e (epic-progress ep)) "</li>"))) (get (conv-field c 'ledger) "epics"))) "</ul>")) "")
                                       (if plan (str (list "<ul class=\"plan\">" (str (map-list (fn (t) (str (list "<li class=\"" (e (text-of (third t))) "\">" (e (text-of (second t))) "</li>"))) (second plan))) "</ul>")) "")
                                       "</div>"))))
                        (dedupe (append running planned))))))))

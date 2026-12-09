@@ -509,13 +509,14 @@
 (def window-text (fn (w) (if (< w 1000000) (say (list (/ w 1000) "k")) (say (list (/ w 1000000) "." (/ (- w (* 1000000 (/ w 1000000))) 100000) "M")))))
 
 (def plan-pill (fn (c)
-  (let ((plan (conv-field c 'plan)))
+  (let ((plan (conv-field c 'plan)) (ledger (with-handler (* p) nil (ledger-pill c))))
+    (if (some? ledger) ledger
     (if (nil? plan) ""
         (let ((tasks (second plan)))
           (str (list "<details class=\"steps\"><summary>▤ " (e (car plan)) " · " (count (filter (fn (t) (= (third t) "done")) tasks)) "/" (count tasks) " done</summary>"
                      "<div class=\"card\"><div class=\"card-body\">"
                      (str (map-list (fn (t) (str (list "<div class=\"todo" (if (= (third t) "done") " done" "") "\"><span class=\"mono muted\">" (e (car t)) "</span><span class=\"t\">" (e (second t)) "</span><span class=\"mono muted\">" (e (third t)) "</span></div>"))) tasks))
-                     "</div></div></details>")))))))
+                     "</div></div></details>"))))))))
 
 (def render-composer (fn (c page)
   (let ((busy (busy? c)) (side (= (get page 'target) "side")))

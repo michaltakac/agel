@@ -171,11 +171,13 @@
 
 (defrecord 'plan (fn (args) (set-conv (car args) 'plan (list (second args) (third args)))))
 
-(deftool "plan" #f "- (plan title ((key task status) ...)): set this conversation's plan; status is todo, doing or done. The user sees it as a pill above the composer."
+(deftool "plan" #f "- (plan op key value ...): the plan ledger. (plan create title \"…\" body \"…\") makes epic E<n>; its body has Request:, Selected approach:, Intent:, Scope in:/Scope out:, a numbered list under Acceptance criteria:, Implementation:, Verification:, Risks:. (plan add epic \"E1\" title \"…\" description \"…\" role \"worker\" deps (\"E1.1\")) adds task E1.<n>. (plan update key \"E1.1\" status \"in_progress\" child 12 verdict \"…\"); epics take body and met (1 2) (the criteria you verified). Task statuses: backlog todo in_progress in_review done blocked canceled; epic statuses: planning in_progress done blocked. (plan note key \"E1.1\" text \"…\"), (plan show [key \"E1\"]). Subagents read their coordinator's plan; only the coordinator edits it. (plan title ((key task status) ...)) still sets a simple checklist."
   (fn (ctx args)
+    (if (if (= (type-of (car args)) 'symbol) #t (member? (text-of (car args)) plan-ops))
+        (plan-op (get ctx 'conv) (text-of (car args)) (kv-args (cdr args) (dict)))
     (let ((tasks (map-list (fn (t) (list (text-of (car t)) (text-of (second t)) (text-of (or2 (third t) "todo")))) (second args))))
       (commit (list 'plan (get ctx 'conv) (arg-text args 0 "plan") tasks))
-      (ok (say (list "Plan set: " (count (filter (fn (t) (= (third t) "done")) tasks)) "/" (count tasks) " done"))))))
+      (ok (say (list "Plan set: " (count (filter (fn (t) (= (third t) "done")) tasks)) "/" (count tasks) " done")))))))
 
 ; ---- the follow-up queue and Stop
 

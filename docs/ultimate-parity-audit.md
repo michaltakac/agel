@@ -6,7 +6,7 @@ Each of the original's 76 extension READMEs was read and every behaviour it desc
 
 Large gaps first:
 
-- **plan**: The plan tool has no epic/task ledger. The original has epics (E1) and tasks (E1.1), create/update/show, timestamped task notes, verdicts, dependencies, acceptance criteria validation, `met`, child-conversation linking and coordinator-only edits.
+- ~~**plan**: no epic/task ledger~~ **closed**: epics, tasks, criteria, notes, verdicts, met, child links, the plan note and the card (`tests/plan.sh`).
 - ~~**watchdog**: no automatic continuation~~ **closed**: continuations after 1, 5, 15 and 30 minutes with sleep awareness, reports with login hints and last step, @ultimate's own failure as a note, the last 20 in status (`tests/watchdog.sh`). The repeated-stall shortcut is not in.
 - **sounds**: The opt-in 'sound of agents' (project activity played as music in chiptune, orchestra or crazy variants, with a demo) is missing.
 - **context**: The context header does not open to a breakdown of the system prompt by section and tool, with token counts, shares and the context injected before the first input (memory brief, tally, compaction summary, fork history). Later context starts get no breakdown of their own.
@@ -283,13 +283,13 @@ Large gaps first:
 
 ## plan
 
-- **large**: The plan tool has no epic/task ledger. The original has epics (E1) and tasks (E1.1), create/update/show, timestamped task notes, verdicts, dependencies, acceptance criteria validation, `met`, child-conversation linking and coordinator-only edits.
+- **closed**: The plan tool has no epic/task ledger. The original has epics (E1) and tasks (E1.1), create/update/show, timestamped task notes, verdicts, dependencies, acceptance criteria validation, `met`, child-conversation linking and coordinator-only edits. Now `extensions/plan.agel`: create/add/update/note/show with the original's checks and error texts, ledgers per coordinator up the owner chain, children read-only.
   - README: "The `plan` tool creates epics (`E1`) and tasks (`E1.1`), updates them, adds timestamped task notes, and reads full plans with `show`."
   - Port: ext.agel:174 `(deftool "plan" ...)` only replaces the conversation's plan with a title and a flat list of (key task status) rows. rg found no hits for epic, acceptance, "met", verdict, notes or child linking in any *.agel file.
-- **medium**: No plan.note listing open epics/tasks before a run's input; branches don't start with an empty plan; children can't read their coordinator's ledger; no task index that retitles child conversations.
+- **closed**: No plan.note listing open epics/tasks before a run's input; branches don't start with an empty plan; children can't read their coordinator's ledger; no task index that retitles child conversations. Now a plan note (a hidden note entry) lists open epics and tasks with deps and child ids when it changed, before the run; linking a child retitles it "E1.1 · title"; children read the coordinator's ledger. Not in: the empty plan for lineage branches (the port has no history forks).
   - README: "a `plan.note` entry (hidden in the transcript) lists non-done epics and their tasks, including dependencies and linked child conversation numbers"
   - Port: rg for plan.note, coordinator ledger or task-to-child index found nothing. The plan is a per-conversation field set by the 'plan record (ext.agel:172) and only rendered by plan-pill in web.agel.
-- **medium**: The plan panel is reduced to a pill with a task list. Missing: the expanding card with epic bodies split into sections, an acceptance-criteria checklist with confirmed/estimated marks, task details (role, dependencies, linked child, notes, branch/landed state), copy-link, and per-epic criteria progress on landing cards and the sidebar.
+- **partial**: The plan panel is reduced to a pill with a task list. Missing: the expanding card with epic bodies split into sections, an acceptance-criteria checklist with confirmed/estimated marks, task details (role, dependencies, linked child, notes, branch/landed state), copy-link, and per-epic criteria progress on landing cards and the sidebar. Now the pill shows the newest open epic (`E2 · 1/4 done`, `+N`, or criteria `3✓ 3/8`), a linked worker's task and `↑ #coordinator`, and the card shows body sections, the criteria checklist, tasks with role, deps, child link, verdict and notes, done epics folded. Not in: criteria estimates, copy-link, landing-card criteria counts, worktree state per task.
   - README: "the landing card shows it as `Criteria 6/8 confirmed · 2 estimated`"
   - Port: web.agel:510-520 plan-pill renders a <details> with 'title · n/m done' and rows of key/task/status only. There is no criteria progress document or landed-note criteria count.
 
