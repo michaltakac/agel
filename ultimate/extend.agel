@@ -114,6 +114,9 @@
 
 (def *entry-buttons* nil)
 (def defentry (fn (render) (def *entry-buttons* (append *entry-buttons* (list (owned render))))))
+;; above an assistant entry, inside it: (fn (c entry) html)
+(def *entry-above* nil)
+(def defabove (fn (render) (def *entry-above* (append *entry-above* (list (owned render))))))
 
 (def *ext-actions* (dict))
 (def defaction (fn (name f) (def *ext-actions* (assoc *ext-actions* name f))))

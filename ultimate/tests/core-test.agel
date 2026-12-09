@@ -152,6 +152,20 @@
              (list (answer-line 1 (car qs) "lint, tests") (answer-line 2 (second qs) "No") (answer-line 3 (third qs) "4")
                    (answer-line 4 (fourth qs) "Postgres") (answer-line 5 (fifth qs) "nothing") (answer-line 4 (fourth qs) "MySQL")))))))
 
+;; The cache-rebuilt line: a call that reads under half the previous prompt
+;; from the cache and writes 5000+ tokens fresh, with its cause.
+(def check-cache-busts (fn ()
+  (let ((c *standing*) (step (fn (input read write) (add-entry *standing* 'assistant (list "step" nil)) (commit (list 'usage *standing* input 10 read write 0)) (- (st 'next-entry) 1))))
+    (step 100 0 20000)
+    (let ((warm (step 120 20000 300)) (cold (step 200 0 21000)))
+      (check "a warm call is no bust" nil (get-or (cache-busts c) warm nil))
+      (check "a cold call is a bust" (list 21200 0 20420 "earlier context changed")
+             (let ((b (get-or (cache-busts c) cold nil))) (if b (list (car b) (second b) (third b) (fifth b)) nil)))
+      (check "the line above the reply" #t (contains? (ext-render (live-fns *entry-above*) (list c (find-first (fn (e) (= (entry-id e) cold)) (conv-field c 'entries)))) "cache rebuilt · 21.2k written · 0 of 20.4k read · earlier context changed"))
+      (choose! (cat "model:" (int->text c)) "anthropic/claude-other")
+      (let ((switched (step 50 0 22000)))
+        (check "a model switch is named" "after a model switch" (fifth (get-or (cache-busts c) switched (list 0 0 0 0 "")))))))))
+
 (def main (fn (args)
   (let ((dir (scratch)))
     (check-question-kinds)
@@ -161,5 +175,6 @@
     (check-edit-rules dir)
     (check-messaging dir)
     (check-transcript-cache)
+    (check-cache-busts)
     (fs/remove dir)
     (check-report "core"))))

@@ -8,26 +8,12 @@
 ; to @ultimate.
 (defextension "row-menu" "The … menu on each sidebar row: rename, conclude, resume, compact, review." #t)
 
-(def row-subtree (fn (c)
-  (cons c (flatten1 (map-list (fn (k) (row-subtree k))
-                    (filter (fn (k) (if (= k c) #f (= (or2 (conv-field k 'owner) (conv-field k 'parent)) c))) (conv-ids)))))))
-;; each checkout in the subtree: (conversation dir branch dirty-count unlanded-count)
-(def row-checkouts (fn (c)
-  (flatten1 (map-list (fn (k) (let ((ws (conv-field k 'workspace)))
-                      (if (if ws (fs/dir? (get ws 'dir)) #f)
-                          (let ((dirty (filter (fn (l) (not (= l ""))) (lines (git-out (get ws 'dir) (list "status" "--porcelain")))))
-                                (ahead (text->int (text/trim (git-out (get ws 'dir) (list "rev-list" "--count" (str (list (or2 (get ws 'target) (get ws 'base)) ".." (get ws 'branch)))))))))
-                            (list (list k (get ws 'dir) (get ws 'branch) (count dirty) (or2 ahead 0))))
-                          nil)))
-            (row-subtree c)))))
-(def row-pending (fn (c) (filter (fn (w) (if (< 0 (nth w 3)) #t (< 0 (nth w 4)))) (row-checkouts c))))
-
 (def *row-pending* nil) ; (conversation checkouts) the open dialog names
+(def row-pending (fn (c) (filter (fn (w) (if (< 0 (nth w 3)) #t (< 0 (nth w 4)))) (tree-checkouts c))))
 (def row-conclude-now! (fn (c page)
   (let ((r (conclude *standing* (list c))))
     (if (not (second r))
-        (begin (each (fn (w) (if (if (= (nth w 3) 0) (= (nth w 4) 0) #f) (git-out *project* (list "worktree" "remove" (second w))) nil)) (row-checkouts c))
-               (if (member? (get page 'view) (row-subtree c)) (set-page page 'view *standing*) nil)
+        (begin (if (member? (get page 'view) (conv-tree c)) (set-page page 'view *standing*) nil)
                (toast! (car r)))
         (toast! (car r))))))
 

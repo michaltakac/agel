@@ -98,4 +98,22 @@ expect "$page" 'data-post="/api/row-resume" data-arg-conversation="3"' "Resume o
 post /api/row-resume '{"conversation": 3}'
 wait_for 'status 3 open' "$j"
 expect "$(curl -s "$url/")" 'data-post="/api/row-conclude" data-arg-conversation="3"' "Conclude again after Resume"
+# ---- input to a concluded branch resumes it
+post /api/row-conclude '{"conversation": 3, "confirm": "1"}'
+[ "$(grep -c 'status 3 concluded' "$j")" -ge 2 ] || { n=0; until [ "$(grep -c 'status 3 concluded' "$j")" -ge 2 ]; do n=$((n+1)); [ $n -lt 200 ] || fail "second conclude"; sleep 0.05; done; }
+post /api/view '{"conversation": "3"}'
+post /api/submit '{"text": "One more thing on B.", "mode": "steer"}'
+n=0; until [ "$(grep -c 'status 3 open' "$j")" -ge 2 ]; do n=$((n+1)); [ $n -lt 200 ] || fail "input did not resume the concluded branch"; sleep 0.05; done
+
+# ---- boot sweep: an orphaned clean checkout goes, the kept one with work stays
+kill "$sse" 2>/dev/null; sse=""
+kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
+git -C "$work/project" worktree add -q -b orphan "$work/home/worktrees/99" main
+[ -d "$work/home/worktrees/99" ] || fail "could not make the orphan"
+AGEL_HOST="$host" "$root/ultimate/ultimate" web --port "$port" --no-open --project "$work/project" \
+  --home "$work/home" --user-dir "$work/user" --provider scripted --script "$here/ext/row-menu-script.agel" > "$work/out" 2>&1 &
+pid=$!
+n=0; until curl -s -o /dev/null "$url/"; do n=$((n + 1)); [ $n -lt 300 ] || fail "server did not restart"; sleep 0.1; done
+[ -d "$work/home/worktrees/99" ] && fail "the orphaned clean checkout was not swept"
+[ -f "$dir/c.txt" ] || fail "the checkout with work was swept"
 echo "row-menu: ok"

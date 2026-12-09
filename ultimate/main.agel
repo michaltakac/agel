@@ -60,7 +60,8 @@
     (ensure-forest)
     (fire 'opened (active-chapter))   ; a new chapter applies its seed here
     (if (st 'swap) (swap-done) nil)
-    (settle-interrupted))))
+    (settle-interrupted)
+    (sweep-checkouts!))))
 
 ; The first boot after a swap: record it, and tell the conversation that
 ; asked (before its next turn) that the build changed.

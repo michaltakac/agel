@@ -67,3 +67,6 @@
 (defaction "instance-stop" (fn (body page)
   (stop-instance! (arg body "url"))))
 (defcommand "Ultimate" "Start a second Ultimate…" "post:/api/panel?tab=instances" "")
+
+; a concluded conversation's previews stop with it
+(on 'conclude (fn (c) (each (fn (i) (if (= (fifth i) c) (stop-instance! (second i)) nil)) *instances*)))

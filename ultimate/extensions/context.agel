@@ -237,3 +237,32 @@
                   (str (list "<pre class=\"context-pre\">" (e (system-prompt c)) "</pre>"))
                   ""))))
 (defcss ".context-pre{max-height:60vh;overflow:auto;white-space:pre-wrap;font:12px/1.5 var(--font-mono)}")
+;; A response that rebuilt the prompt cache gets a quiet amber line above it,
+;; as the original's: what it wrote fresh, what it still read of the prompt
+;; before, and why. A call rebuilt it when it read less than half the previous
+;; call's prompt from the cache and wrote at least 5000 tokens fresh; the
+;; cause is a system prompt change, else a model switch, else an expired
+;; cache (5 minutes idle), else earlier context changed. Compaction rebuilds
+;; on purpose and starts over.
+(def cache-busts (fn (c)
+  (let ((steps (or2 (conv-field c 'usage-steps) nil)) (cut-at (let ((k (conv-field c 'compacted))) (if (= (type-of k) 'list) (car k) (if (= (type-of k) 'int) k -1)))))
+    (car (fold (fn (acc s)
+                 (let ((prev (second acc)) (out (car acc)))
+                   (if (if prev (< 0 (+ (fourth s) (fifth s) (nth s 5))) #f)
+                       (let ((before (+ (fourth prev) (fifth prev) (nth prev 5))) (written (+ (fourth s) (nth s 5))) (gap (- (or2 (second s) 0) (or2 (second prev) 0))))
+                         (if (if (< (* 2 (fifth s)) before) (if (<= 5000 written) (not (if (<= (car prev) cut-at) (< cut-at (car s)) #f)) #f) #f)
+                             (list (assoc out (car s) (list written (fifth s) before gap
+                                                            (if (< (nth prev 6) (nth s 6)) "after the system prompt change"
+                                                                (if (not (= (third prev) (third s))) "after a model switch"
+                                                                    (if (< 300000 gap) (cat "expired after " (cat (fmt-duration gap) " idle")) "earlier context changed")))))
+                                   s)
+                             (list out s)))
+                       (list out (if (< 0 (+ (fourth s) (fifth s) (nth s 5))) s prev)))))
+               (list (dict) nil) steps)))))
+(defabove (fn (c entry)
+  (let ((b (get-or (cache-busts c) (entry-id entry) nil)))
+    (if (nil? b) ""
+        (str (list "<div data-cache-rebuilt=\"" (entry-id entry) "\" class=\"cache-rebuilt\"><span>⛁ cache rebuilt · " (kilo (car b)) " written · " (kilo (second b)) " of " (kilo (third b)) " read · " (e (fifth b)) "</span></div>"))))))
+(defcss ".cache-rebuilt{display:flex;align-items:center;gap:12px;font-family:var(--font-mono,monospace);font-size:11px;color:color-mix(in oklab,var(--color-warning,#d97706) 80%,transparent)}
+.cache-rebuilt::before,.cache-rebuilt::after{content:'';height:1px;flex:1;background:color-mix(in oklab,var(--color-warning,#d97706) 25%,transparent)}
+.cache-rebuilt>span{max-width:85%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}")

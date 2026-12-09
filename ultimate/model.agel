@@ -452,9 +452,13 @@
                           (get-or u "cache_read_input_tokens" 0) (get-or u "cache_creation_input_tokens" 0) cost)))))))
 
 ; A conversation's usage: (input output cache-read cache-write micro-dollars context)
-; where context is the last call's prompt size in tokens.
+; where context is the last call's prompt size in tokens. Each call is also
+; kept as a step (entry time model input cache-read cache-write prompt-versions)
+; for the cache-rebuilt line (extensions/context.agel).
 (defrecord 'usage (fn (args)
   (let ((c (car args)) (n (cdr args)))
+    (let ((e (- (st 'next-entry) 1)))
+      (update-conv c 'usage-steps (fn (s) (append s (list (list e (entry-time e) (choice (cat "model:" (int->text c)) nil) (car n) (third n) (fourth n) (count (ctx-versions c))))))))
     (update-conv c 'usage
                  (fn (u) (let ((u (or2 u (list 0 0 0 0 0 0))))
                            (list (+ (car u) (car n)) (+ (second u) (second n)) (+ (third u) (third n))

@@ -31,6 +31,7 @@
           (root-of (or2 (conv-field c 'owner) (conv-field c 'parent)))))))
 
 (def input (fn (c text)
+  (resume-for-input! c)
   (let ((who (input-sender-line))) (add-entry c 'user (if who (list text who) (list text))))
   (fire 'input c)
   (if (conv-field c 'ready) nil (commit (list 'ready c #t)))
@@ -376,13 +377,56 @@
                   (add-entry (car w) 'note (list c text)))))
           watchers))))
 
+;; A conversation and every conversation under it.
+(def conv-tree (fn (c)
+  (cons c (flatten1 (map-list (fn (k) (conv-tree k))
+                              (filter (fn (k) (if (= k c) #f (= (or2 (conv-field k 'owner) (conv-field k 'parent)) c))) (conv-ids)))))))
+;; each checkout in the tree: (conversation dir branch dirty-count unlanded-count)
+(def checkout-state (fn (k ws)
+  (let ((dirty (filter (fn (l) (not (= l ""))) (lines (git-out (get ws 'dir) (list "status" "--porcelain")))))
+        (ahead (text->int (text/trim (git-out (get ws 'dir) (list "rev-list" "--count" (str (list (or2 (get ws 'target) (get ws 'base)) ".." (get ws 'branch)))))))))
+    (list k (get ws 'dir) (get ws 'branch) (count dirty) (or2 ahead 0)))))
+(def tree-checkouts (fn (c)
+  (flatten1 (map-list (fn (k) (let ((ws (conv-field k 'workspace)))
+                                (if (if ws (fs/dir? (get ws 'dir)) #f) (list (checkout-state k ws)) nil)))
+                      (conv-tree c)))))
+(def clean-landed? (fn (w) (if (= (nth w 3) 0) (= (nth w 4) 0) #f)))
+(def release-checkout! (fn (w) (git-out *project* (list "worktree" "remove" (second w)))))
+
+;; Concluding stops the tree's runs, tells extensions (previews stop), and
+;; removes its clean, landed checkouts; one with work not landed is kept.
 (def conclude (fn (caller ids)
   (let ((problem (find-first (fn (c) (if (not (conv-exists? c)) #t (not (= (conv-field c 'kind) 'branch)))) ids)))
     (if (some? problem) (fail (say (list "#" problem " is not a branch; only branches are concluded")))
         (begin (each (fn (c) (commit (list 'status c 'concluded)) (commit (list 'ready c #f))
-                       (tally (root-of c) (say (list "#" c " concluded by #" caller))))
+                       (tally (root-of c) (say (list "#" c " concluded by #" caller)))
+                       (each (fn (k) (if (= k caller) nil (begin (if (busy? k) (stop! k) nil) (fire 'conclude k)))) (conv-tree c))
+                       (each (fn (w) (if (clean-landed? w) (release-checkout! w) nil)) (tree-checkouts c)))
                      ids)
                (ok (say (list "Concluded " (text/join (map-list (fn (c) (cat "#" (int->text c))) ids) ", ")))))))))
+
+;; Any input that starts a run in a concluded conversation resumes it and its
+;; concluded ancestors.
+(def resume-for-input! (fn (c)
+  (if (nil? c) nil
+      (begin (if (= (conv-field c 'status) 'concluded) (commit (list 'status c 'open)) nil)
+             (let ((up (or2 (conv-field c 'owner) (conv-field c 'parent)))) (if (if up (conv-exists? up) #f) (resume-for-input! up) nil))))))
+
+;; At boot: checkouts under <home>/worktrees whose conversation is gone or
+;; concluded are removed when clean and landed; any with work stay.
+(def sweep-checkouts! (fn ()
+  (let ((root (str (list *home* "/worktrees"))))
+    (if (not (fs/dir? root)) nil
+        (begin
+          (each (fn (name) (let ((id (text->int (text/replace-all name "/" ""))) (dir (str (list root "/" (text/replace-all name "/" "")))))
+                             (if (nil? id) nil
+                                 (let ((ws (if (conv-exists? id) (conv-field id 'workspace) nil)))
+                                   (if (if ws (not (= (conv-field id 'status) 'concluded)) #f) nil
+                                       (let ((w (if ws (checkout-state id ws)
+                                                    (list id dir "" (count (filter (fn (l) (not (= l ""))) (lines (git-out dir (list "status" "--porcelain"))))) 0))))
+                                         (if (clean-landed? w) (release-checkout! w) nil)))))))
+                (fs/list root))
+          (git-out *project* (list "worktree" "prune")))))))
 
 (def resume (fn (caller ids)
   (each (fn (c) (if (conv-exists? c) (commit (list 'status c 'open)) nil)) ids)

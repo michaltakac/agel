@@ -425,6 +425,7 @@
             (asks (str (map-list (fn (call) (tool-card c call (get results (car call)))) (filter (fn (call) (= (call-name call) "ask")) calls))))
             (folded (count (filter (fn (call) (not (= (call-name call) "ask"))) calls))))
         (str (list "<div class=\"entry group flex w-full flex-col is-assistant group/message gap-3\" data-from=\"assistant\"" (attr "id" (say (list "b" (entry-id entry)))) ">"
+                   (ext-render (live-fns *entry-above*) (list c entry))
                    "<section class=\"group/bubble mt-2 w-full min-w-0\" data-ui=\"message-card\">" (message-header c entry name)
                    (if (= text "") "" (str (list "<div data-message-body class=\"min-w-0 pt-1.5 text-[13px] leading-relaxed\"><div class=\"markdown min-w-0\">" (md text) "</div></div>")))
                    "</section>"
