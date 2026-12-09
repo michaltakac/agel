@@ -187,3 +187,111 @@
         (let ((err (export-durable (absolute out))))
           (if err (begin (io/eprint (cat "export-durable: " (cat (car err) "\n"))) 1)
               (begin (io/print (cat (absolute out) "\n")) 0)))))))
+
+; ---- import: the original's database into this home
+;
+;   ultimate/ultimate import-durable <state.sqlite> [--project <dir>] [--home <dir>]
+;
+; The reverse of the export, for a home that has no conversations yet (a
+; restore of the TypeScript Ultimate's backup runs it): the root and the
+; standing @ultimate map onto this home's #1 and #2, every other
+; conversation with turns becomes a subagent of its owner (else of the
+; root), titled from ultimate.metadata, on pi.agent's model. Entries keep
+; their times: pi.user, pi.assistant (its tool calls as ```call blocks),
+; pi.tool-result, board.message (a note) and lineage.note (a notice);
+; other kinds (the original's events, setup notes, system prompts) are not
+; turns and stay behind.
+(def sql-json (fn (db query)
+  (let ((r (proc/run (list "sqlite3" "-json" db query) nil nil 120000)))
+    (if (= (get r 'code) 0) (let ((t (text/trim (get r 'out)))) (if (= t "") nil (json-parse t)))
+        (signal 'durable/sqlite (text/trim (get r 'err)))))))
+
+; a document's content: its base revision, then the "s"/"d" deltas after it
+(def doc-apply (fn (v op)
+  (let ((path (second op)))
+    (if (= (car op) "s") (doc-set v path (third op))
+        (if (= (car op) "d") (doc-del v path) v)))))
+(def doc-set (fn (v path x)
+  (if (empty? path) x
+      (let ((m (if (= (type-of v) 'map) v (dict))) (k (text-of (car path))))
+        (assoc m k (doc-set (get-or m k nil) (cdr path) x))))))
+(def doc-del (fn (v path)
+  (if (not (= (type-of v) 'map)) v
+      (let ((k (text-of (car path))))
+        (if (empty? (cdr path)) (dissoc v k) (assoc v k (doc-del (get-or v k nil) (cdr path))))))))
+(def durable-docs-of (fn (db kinds)
+  ; ((owner kind content) ...), the deltas applied in order
+  (let ((rows (sql-json db (str (list "select d.owner_id as o, d.kind as k, r.kind as rk, r.content as c from documents d join document_revisions r on r.document_id = d.id where d.retired_at is null and d.kind in ("
+                                      (text/join (map-list sql-quote kinds) ", ") ") order by d.id, r.seq")))))
+    (fold (fn (acc row)
+            (let ((key (list (get row "o") (get row "k"))) (c (json-parse (get row "c"))))
+              (assoc acc key (if (= (get row "rk") "base") c (fold doc-apply (get-or acc key nil) c)))))
+          (dict) (or2 rows nil)))))
+(def doc-of (fn (docs owner kind) (get-or docs (list owner kind) nil)))
+
+(def import-durable (fn (db)
+  (let ((docs (durable-docs-of db (list "lineage.roots" "ultimate.standing-agents" "ultimate.metadata" "ultimate.agent-profile" "pi.agent")))
+        (convs (or2 (sql-json db "select id, owner_conversation_id as owner from conversations order by id") nil))
+        (rows (or2 (sql-json db "select conversation_id as c, record from entries where json_extract(record, '$.kind') in ('pi.user', 'pi.assistant', 'pi.tool-result', 'board.message', 'lineage.note') order by id") nil)))
+    (let ((root (or2 (car (get-or (or2 (doc-of docs 1 "lineage.roots") (dict)) "roots" nil)) 1))
+          (standing (get-or (or2 (fold (fn (acc row) (or2 acc (let ((s (doc-of docs (get row "id") "ultimate.standing-agents"))) (if (= (type-of s) 'map) s nil)))) nil convs) (dict)) "ultimate" nil))
+          (with-turns (fold (fn (acc row) (assoc acc (get row "c") #t)) (dict) rows)))
+      (let ((ids (fold (fn (acc row)
+                         (let ((id (get row "id")))
+                           (if (= id root) (assoc acc id *root*)
+                           (if (= id standing) (assoc acc id *standing*)
+                           (if (not (get-or with-turns id #f)) acc
+                               (let ((meta (or2 (doc-of docs id "ultimate.metadata") (dict))) (agent (or2 (doc-of docs id "ultimate.agent-profile") (dict)))
+                                     (cwd (get-or (or2 (doc-of docs id "pi.agent") (dict)) "cwd" nil)))
+                                 (assoc acc id (new-conv 'subagent (get-or agent "definition" (get-or meta "label" "agent"))
+                                                         (or2 (get-or meta "title" nil) (say (list "#" id)))
+                                                         (or2 (get-or acc (get row "owner") nil) *root*) nil nil cwd))))))))
+                       (dict) convs)))
+        (map-list (fn (row) (let ((m (get-or (or2 (doc-of docs (get row "id") "pi.agent") (dict)) "model" nil)) (c (get-or ids (get row "id") nil)))
+                              (if (if c (= (type-of m) 'map) #f) (choose! (cat "model:" (int->text c)) (cat (get m "provider") (cat "/" (get m "modelId")))) nil)))
+                  convs)
+        (fold (fn (n row) (let ((c (get-or ids (get row "c") nil)))
+                            (if (nil? c) n (begin (import-entry c (json-parse (get row "record")) ids) (+ n 1)))))
+              0 rows))))))
+
+(def model-text (fn (content)
+  (if (= (type-of content) 'string) content
+      (text/join (map-list (fn (p) (get-or p "text" "")) (filter (fn (p) (if (= (type-of p) 'map) (= (get-or p "type" "") "text") #f)) (or2 content nil))) ""))))
+(def import-args (fn (name a)
+  (let ((g (fn (k) (get-or a k ""))))
+    (if (not (= (type-of a) 'map)) nil
+    (if (= name "bash") (list (g "command"))
+    (if (= name "read") (list (g "path"))
+    (if (= name "write") (list (g "path") (g "content"))
+    (if (if (= name "edit") (has-key? a "oldText") #f) (list (g "path") (g "oldText") (g "newText"))
+    (if (has-key? a "args") (get a "args")
+        (map-vals a))))))))))
+(def import-entry (fn (c rec ids)
+  (let ((kind (get rec "kind")) (m (car (or2 (get-or rec "model" nil) (list (dict))))) (data (or2 (get-or rec "data" nil) (dict))))
+    (let ((at (or2 (get-or m "timestamp" nil) (clock/epoch-ms))))
+      (if (= kind "pi.user")
+          (commit (list 'entry-at at c 'user (model-text (get-or m "content" "")) (get-or data "sender" nil)))
+      (if (= kind "pi.assistant")
+          (let ((parts (or2 (get-or m "content" nil) nil)))
+            (let ((calls (map-list (fn (p) (list (get p "id") (cons (text-symbol (get p "name")) (import-args (get p "name") (get-or p "arguments" nil)))))
+                                   (filter (fn (p) (if (= (type-of p) 'map) (= (get-or p "type" "") "toolCall") #f)) parts))))
+              (commit (list 'entry-at at c 'assistant
+                            (text/join (filter (fn (t) (not (= t ""))) (cons (text/trim (model-text parts)) (map-list (fn (k) (cat "```call\n" (cat (agel/print (second k)) "\n```"))) calls))) "\n")
+                            (if (empty? calls) nil calls)))))
+      (if (= kind "pi.tool-result")
+          (commit (list 'entry-at at c 'tool (get-or m "toolCallId" "") (get-or m "toolName" "") (model-text (get-or m "content" "")) (= (get-or m "isError" #f) #t)))
+      (if (= kind "board.message")
+          (let ((from (get-or data "from" nil)))
+            (commit (list 'entry-at at c 'note (if (= (type-of from) 'int) (or2 (get-or ids from nil) 0) 0) (get-or data "text" ""))))
+      (if (= kind "lineage.note")
+          (commit (list 'entry-at at c 'system (get-or data "text" "")))
+          nil)))))))))
+
+(def import-durable-main (fn (args)
+  (let ((db (car args)))
+    (if (nil? db) (begin (io/eprint "import-durable: name the database\n") 1)
+    (if (not (fs/exists? (absolute db))) (begin (io/eprint (cat "import-durable: no such file " (cat db "\n"))) 1)
+    (if (some? (find-first (fn (c) (not (empty? (conv-field c 'entries)))) (conv-ids)))
+        (begin (io/eprint "import-durable: this home already has conversations; import into an empty home\n") 1)
+        (let ((n (with-handler (* p) (begin (io/eprint (cat "import-durable: " (cat (text-of (car (cdr p))) "\n"))) -1) (import-durable (absolute db)))))
+          (if (< n 0) 1 (begin (io/print (say (list "imported " n " entries from " (absolute db) "\n"))) 0)))))))))

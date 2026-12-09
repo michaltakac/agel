@@ -1,6 +1,6 @@
 #!/bin/sh
-# Cloud backups against a local Worker (bench/model-endpoint.agel speaks
-# the protocol): two machines back up one project, the second is refused
+# Cloud backups in the original's format against a local Worker
+# (bench/cloud-worker.py speaks the protocol): two machines back up one project, the second is refused
 # on a stale parent and forces; the backup restores into a fresh home with
 # its ultimate/* branches; another snapshot key, a running Ultimate and a
 # tampered chunk are refused; Join checks the token before storing it.
@@ -33,10 +33,11 @@ mkdir -p "$work/project" "$work/user" "$HOME"
  git -c user.name=t -c user.email=t@example.com commit -qm init &&
  git remote add origin git@github.com:Owner/Repo.git && git branch ultimate/work)
 
-$host "$root/ultimate/prelude.agel" "$root/ultimate/json.agel" "$root/ultimate/http.agel" "$root/bench/model-endpoint.agel" -- 0 text > "$work/endpoint.out" 2>&1 &
+# the Worker holds raw sealed bytes, which Agel's sockets can't carry: a Python stand-in
+python3 "$root/bench/cloud-worker.py" > "$work/worker.out" 2>&1 &
 pids="$pids $!"
-wait_for '^endpoint: ' "$work/endpoint.out"
-base=$(sed -n 's|^endpoint: \(http://[^/]*\)/v1|\1|p' "$work/endpoint.out")
+wait_for '^worker: ' "$work/worker.out"
+base=$(sed -n 's|^worker: ||p' "$work/worker.out")
 worker="ws://${base#http://}"
 printf '{"cloud": {"url": "%s", "machine": "mac-a"}}' "$worker" > "$work/user/settings.json"
 export ULTIMATE_CLOUD_TOKEN=cloud-token ULTIMATE_CLOUD_SNAPSHOT_KEY=correct-horse
@@ -80,8 +81,9 @@ expect "$register" '"key":"github.com/owner/repo"' "register key"
 expect "$register" "\"id\":\"$id_a\"" "register latest"
 expect "$register" '"machine":"mac-a"' "register machine"
 p=$(printf 'github.com/owner/repo' | (shasum -a 256 2>/dev/null || sha256sum) | cut -d' ' -f1)
-manifest=$(curl -s -H 'Authorization: Bearer cloud-token' "$base/sync/snapshots/$p/$id_a/manifest")
-case "$manifest" in *createdAt*|*github.com*) fail "the manifest is readable on the Worker" ;; esac
+curl -s -H 'Authorization: Bearer cloud-token' -o "$work/manifest.obj" "$base/sync/snapshots/$p/$id_a/manifest"
+[ -s "$work/manifest.obj" ] || fail "no manifest object"
+if grep -aq 'createdAt\|github.com' "$work/manifest.obj"; then fail "the manifest is readable on the Worker"; fi
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/sync/snapshots/$p/$id_a/manifest")" = 401 ] || fail "objects without the token"
 curl -s -H 'Authorization: Bearer cloud-token' "$base/sync/snapshots/$p/$id_a/bundle-0" | grep -q . || fail "no branches bundle"
 grep -q 'correct-horse\|cloud-token' "$work/a.out" "$work/a-home/journal.agel" && fail "a secret reached the log or journal"
@@ -156,9 +158,9 @@ aside=$(sed -n 's/^The previous state is in //p' "$work/again.out")
 # ---- another snapshot key, and a tampered chunk
 if ULTIMATE_CLOUD_SNAPSHOT_KEY=wrong AGEL_HOST="$host" "$root/ultimate/ultimate" restore --project "$work/project" --user-dir "$work/user" --home "$work/d-home" --dry-run > "$work/wrong.out" 2>&1; then fail "another key restored"; fi
 grep -q 'integrity check failed' "$work/wrong.out" || fail "wrong key said: $(cat "$work/wrong.out")"
-obj=$(curl -s -H 'Authorization: Bearer cloud-token' "$base/sync/snapshots/$p/$id_b/db-0")
-swapped=$(printf '%s' "$obj" | perl -pe 's/^(.{40})(.)/$1 . ($2 eq "A" ? "B" : "A")/e')
-curl -s -X PUT -H 'Authorization: Bearer cloud-token' --data-binary "$swapped" "$base/sync/snapshots/$p/$id_b/db-0" > /dev/null
+curl -s -H 'Authorization: Bearer cloud-token' -o "$work/db-0.obj" "$base/sync/snapshots/$p/$id_b/db-0"
+perl -e 'local $/; open F, "<", $ARGV[0] or die; binmode F; my $d = <F>; substr($d, 20, 1) = chr(ord(substr($d, 20, 1)) ^ 1); open O, ">", $ARGV[0] or die; binmode O; print O $d' "$work/db-0.obj"
+curl -s -X PUT -H 'Authorization: Bearer cloud-token' --data-binary @"$work/db-0.obj" "$base/sync/snapshots/$p/$id_b/db-0" > /dev/null
 if AGEL_HOST="$host" "$root/ultimate/ultimate" restore --project "$work/project" --user-dir "$work/user" --home "$work/d-home" --dry-run > "$work/tamper.out" 2>&1; then fail "a tampered chunk restored"; fi
 grep -q 'integrity check failed' "$work/tamper.out" || fail "tamper said: $(cat "$work/tamper.out")"
 # a chunk from another backup in its place is refused too

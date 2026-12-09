@@ -18,25 +18,30 @@
 ;        when parent is not the project's latest
 ;   GET /sync/register                        {projects machines}
 ;
-; Back up now uploads a snapshot (the home's journal and files as tar.gz,
-; and the ultimate/* branches as a git bundle when there are any) in chunks
-; of at most 16 MiB, then a sealed manifest, then commits it on this home's
-; parent (<home>/cloud-backup.json {key parent last}). 409: another machine
-; backed up after our parent; the parent stays and the status line offers
-; Back up anyway (force). A 409 whose latest is this very backup counts as
-; done; one whose latest this machine made on our recorded parent (a lost
-; reply) becomes the parent and the commit is retried once.
+; Back up now uploads a snapshot in the original's format: the database
+; (the original's state.sqlite, written by extensions/durable.agel), the
+; ultimate/* branches as a git bundle when there are any, and this port's
+; journal and files (a tar) as an extra "journal" part the original
+; ignores; each zstd-compressed and cut into chunks of at most 16 MiB; then
+; the sealed manifest {id key createdAt machine root database journal
+; bundle}; then the commit on this home's parent (<home>/cloud-backup.json
+; {key parent last}). 409: another machine backed up after our parent; the
+; parent stays and the status line offers Back up anyway (force). A 409
+; whose latest is this very backup counts as done; one whose latest this
+; machine made on our recorded parent (a lost reply) becomes the parent and
+; the commit is retried once.
 ;
-; Sealing: per snapshot, HKDF-SHA256 over the snapshot key, salted with the
-; project key, gives an AES-256-CTR key and an HMAC-SHA256 key (perl's core
-; Digest::SHA and openssl). Each object is base64 of iv ‖ ciphertext ‖ tag,
-; the tag over "id|part|index|last" ‖ iv ‖ ciphertext, so altered, reordered,
-; swapped or dropped chunks, another secret and another project all fail.
-; Objects are base64 text where the original's are raw bytes. The payload
-; is this port's journal (what restore installs) and, when sqlite3 is
-; there, the original's database (database.sqlite, the "sqlite" part:
-; extensions/durable.agel): restore --sqlite <file> writes only that, for
-; the TypeScript Ultimate to open as its state.sqlite.
+; Sealing, as the original's: per snapshot, HKDF-SHA256 (salt: the project
+; key; info "ultimate-snapshot:<id>") over the snapshot key gives an
+; AES-256-GCM key; each object is raw nonce ‖ ciphertext ‖ tag, the AAD
+; "<id>:<part>:<index>:last|more", so altered, reordered, swapped or dropped
+; chunks, another secret and another project all fail. openssl does the
+; AES; GHASH is in extensions/cloud-gcm.pl (core perl). So the TypeScript
+; Ultimate restores these backups, and this port restores its: a backup
+; without a journal is the original's, and its database is imported
+; (import-durable). Backups in this port's earlier format (base64, AES-CTR
+; and HMAC) still restore. restore --sqlite <file> writes only the
+; database.
 ;
 ; Restore, with this project's Ultimate stopped:
 ;   ultimate/ultimate restore [name|key] [--snapshot <id>] [--project <dir>] [--home <dir>] [--yes] [--dry-run] [--sqlite <file>]
@@ -125,67 +130,59 @@ esac
 ; Args: dir url token p id key machine root home project. Prints the
 ; manifest's JSON on its last line.
 (def upload-script "set -eu
-dir=$1 url=$2 p=$4 id=$5 key=$6 machine=$7 root=$8 home=$9; shift 9; project=$1 now=$2
+dir=$1 url=$2 p=$4 id=$5 key=$6 machine=$7 root=$8 home=$9; shift 9; project=$1 now=$2 gcm=$3
 IFS= read -r CLOUD_SECRET || true
-keys=$(printf '%s\\n' \"$CLOUD_SECRET\" | sh \"$dir/seal.sh\" keys \"$id\" \"$key\"); ek=${keys% *}; mk=${keys#* }
-out=\"$dir/out\"; rm -rf \"$out\"; mkdir -p \"$out\"; puts=''
+k=$(printf '%s\\n' \"$CLOUD_SECRET\" | CLOUD_SALT=$key perl \"$gcm\" key \"ultimate-snapshot:$id\")
+out=\"$dir/out\"; rm -rf \"$out\"; mkdir -p \"$out\"
 sha() { openssl dgst -sha256 < \"$1\" | awk '{print $NF}'; }
-seal() { # name aad file: seal into $out/<name> (base64 of iv|ct|tag, as seal.sh enc)
-  openssl rand 16 > \"$out/iv\"
-  iv=$(od -An -tx1 \"$out/iv\" | tr -d ' \\n')
-  openssl enc -aes-256-ctr -K \"$ek\" -iv \"$iv\" -in \"$3\" -out \"$out/ct\"
-  { printf '%s' \"$2\"; cat \"$out/iv\" \"$out/ct\"; } | openssl dgst -sha256 -mac HMAC -macopt hexkey:\"$mk\" -binary > \"$out/tag\"
-  cat \"$out/iv\" \"$out/ct\" \"$out/tag\" | openssl base64 -A > \"$out/$1\"
-  rm -f \"$out/iv\" \"$out/ct\" \"$out/tag\"
-}
-part() { # kind file raw -> sha256 bytes chunks uploaded raw (raw: before compression)
+part() { # kind file -> {sha256 bytes chunks uploaded}: zstd, 16 MiB chunks, each sealed
   h=$(sha \"$2\"); bytes=$(wc -c < \"$2\" | tr -d ' ')
-  if [ \"$bytes\" -le 16777216 ]; then   # one chunk: no split
-    seal \"$1-0\" \"$id|$1|0|true\" \"$2\"
-    printf '{\"sha256\":\"%s\",\"bytes\":%s,\"chunks\":1,\"uploaded\":%s,\"raw\":%s}' \"$h\" \"$bytes\" \"$(wc -c < \"$out/$1-0\" | tr -d ' ')\" \"${3:-$bytes}\"
-    return
-  fi
-  rm -rf \"$dir/chunks\"; mkdir -p \"$dir/chunks\"; split -b 16777216 \"$2\" \"$dir/chunks/c.\"
-  [ -n \"$(ls \"$dir/chunks\")\" ] || : > \"$dir/chunks/c.aa\"
+  rm -rf \"$dir/chunks\"; mkdir -p \"$dir/chunks\"
+  zstd -q -c \"$2\" > \"$dir/chunks/all.zst\"
+  (cd \"$dir/chunks\" && split -b 16777216 all.zst c. && rm all.zst)
   n=$(ls \"$dir/chunks\" | wc -l | tr -d ' '); i=0; up=0
   for c in $(ls \"$dir/chunks\" | sort); do
-    last=false; [ $((i + 1)) -eq \"$n\" ] && last=true
-    seal \"$1-$i\" \"$id|$1|$i|$last\" \"$dir/chunks/$c\"
+    last=more; [ $((i + 1)) -eq \"$n\" ] && last=last
+    perl \"$gcm\" enc \"$k\" \"$id:$1:$i:$last\" \"$dir/chunks/$c\" \"$out/$1-$i\"
     up=$((up + $(wc -c < \"$out/$1-$i\" | tr -d ' '))); i=$((i + 1))
   done
-  printf '{\"sha256\":\"%s\",\"bytes\":%s,\"chunks\":%s,\"uploaded\":%s,\"raw\":%s}' \"$h\" \"$bytes\" \"$n\" \"$up\" \"${3:-$bytes}\"
+  rm -rf \"$dir/chunks\"
+  printf '{\"sha256\":\"%s\",\"bytes\":%s,\"chunks\":%s,\"uploaded\":%s}' \"$h\" \"$bytes\" \"$n\" \"$up\"
 }
-rm -f \"$dir/db.tar\" \"$dir/db.tar.gz\"
-tar -cf \"$dir/db.tar\" -C \"$home\" --exclude ./cloud --exclude ./cloud-backup.json --exclude ./storage.lock --exclude ./chapters --exclude ./chapters.json --exclude ./pending-chapter.json .
-raw=$(wc -c < \"$dir/db.tar\" | tr -d ' '); gzip -n \"$dir/db.tar\"
-db=$(part db \"$dir/db.tar.gz\" \"$raw\")
-puts=$(ls \"$out\" | grep '^db-' | sort -t- -k2 -n | tr '\\n' ' ')
-sqlite=''
-if [ -f \"$dir/database.sqlite\" ]; then   # gzipped, as the journal is
-  sraw=$(wc -c < \"$dir/database.sqlite\" | tr -d ' '); rm -f \"$dir/database.sqlite.gz\"; gzip -n \"$dir/database.sqlite\"
-  sqlite=\",\\\"sqlite\\\":$(part sqlite \"$dir/database.sqlite.gz\" \"$sraw\")\"
-  puts=\"$puts $(ls \"$out\" | grep '^sqlite-' | sort -t- -k2 -n | tr '\\n' ' ')\"
-fi
+[ -f \"$dir/database.sqlite\" ] || { echo 'the database export is missing' >&2; exit 1; }
+db=$(part db \"$dir/database.sqlite\")
+rm -f \"$dir/journal.tar\"
+tar -cf \"$dir/journal.tar\" -C \"$home\" --exclude ./cloud --exclude ./cloud-backup.json --exclude ./storage.lock --exclude ./chapters --exclude ./chapters.json --exclude ./pending-chapter.json .
+journal=$(part journal \"$dir/journal.tar\")
 bundle=''
 if [ -n \"$(git -C \"$project\" for-each-ref --count=1 refs/heads/ultimate 2>/dev/null)\" ]; then
   git -C \"$project\" bundle create --quiet \"$dir/branches.bundle\" --branches='ultimate/*'
   bundle=\",\\\"bundle\\\":$(part bundle \"$dir/branches.bundle\")\"
-  puts=\"$puts $(ls \"$out\" | grep '^bundle-' | sort -t- -k2 -n | tr '\\n' ' ')\"
 fi
-manifest=\"{\\\"id\\\":\\\"$id\\\",\\\"key\\\":\\\"$key\\\",\\\"createdAt\\\":$now,\\\"machine\\\":\\\"$machine\\\",\\\"root\\\":\\\"$root\\\",\\\"database\\\":$db$sqlite$bundle}\"
+manifest=\"{\\\"id\\\":\\\"$id\\\",\\\"key\\\":\\\"$key\\\",\\\"createdAt\\\":$now,\\\"machine\\\":\\\"$machine\\\",\\\"root\\\":\\\"$root\\\",\\\"database\\\":$db,\\\"journal\\\":$journal$bundle}\"
 printf '%s' \"$manifest\" > \"$dir/manifest.json\"
-seal manifest \"$id|manifest|0|true\" \"$dir/manifest.json\"
-# every object through one curl (one connection), the manifest last
+perl \"$gcm\" enc \"$k\" \"$id:manifest:0:last\" \"$dir/manifest.json\" \"$out/manifest\"
+# every object through one curl (one connection), raw bytes, the manifest last
+puts=$(ls \"$out\" | grep -v '^manifest$' | tr '\\n' ' ')
 set --
 for o in $puts manifest; do
   [ $# -eq 0 ] || set -- \"$@\" --next
-  set -- \"$@\" -sS --retry 2 -o /dev/null -w '%{http_code}\\n' -X PUT -H @\"$dir/auth\" -H 'Content-Type: text/plain' --data-binary @\"$out/$o\" \"$url/sync/snapshots/$p/$id/$o\"
+  set -- \"$@\" -sS --retry 2 -o /dev/null -w '%{http_code}\\n' -X PUT -H @\"$dir/auth\" -H 'Content-Type: application/octet-stream' --data-binary @\"$out/$o\" \"$url/sync/snapshots/$p/$id/$o\"
 done
 codes=$(curl \"$@\")
 for c in $codes; do case \"$c\" in 2??) ;; *) echo \"PUT answered $c\" >&2; exit 1 ;; esac; done
-rm -rf \"$dir/chunks\" \"$out\" \"$dir/db.tar.gz\" \"$dir/branches.bundle\" \"$dir/database.sqlite\" \"$dir/database.sqlite.gz\"
+rm -rf \"$dir/chunks\" \"$out\" \"$dir/journal.tar\" \"$dir/branches.bundle\" \"$dir/database.sqlite\"
 printf '\\n%s\\n' \"$manifest\"
 ")
+; the project's path with symlinks resolved, as the original records and
+; compares it (macOS's /var is /private/var)
+(def *project-root* nil)
+(def project-root (fn ()
+  (if (nil? *project-root*)
+      (def *project-root* (let ((r (proc/run (list "pwd" "-P") *project* nil 3000))) (if (= (get r 'code) 0) (text/trim (get r 'out)) *project*)))
+      nil)
+  *project-root*))
+(def gcm-script (fn () (path-join *clone-dir* "extensions/cloud-gcm.pl")))
 (def cloud-dir (fn (home)
   (let ((d (path-join home "cloud")))
     (fs/mkdir d)
@@ -230,15 +227,16 @@ printf '\\n%s\\n' \"$manifest\"
           (cloud-set 'error nil)
           (commit (list 'cloud-backup 'started started key))
           (auth-header dir (cloud-token))
-          ; the original's database too (sqlite3 missing: the backup goes without it)
-          (with-handler (* p) nil (export-durable (path-join dir "database.sqlite")))
-          (start-job (list "sh" (path-join dir "upload.sh") dir url "-" p id key (machine-name) *project* (backup-home) *project* (int->text (clock/epoch-ms)))
+          ; the payload's database is the original's (extensions/durable.agel)
+          (let ((export-err (export-durable (path-join dir "database.sqlite"))))
+            (if export-err (cloud-failed started (cat "the database export failed: " (car export-err)) done)
+          (start-job (list "sh" (path-join dir "upload.sh") dir url "-" p id key (machine-name) (project-root) (backup-home) *project* (int->text (clock/epoch-ms)) (gcm-script))
                      nil (cat (cloud-secret) "\n")
                      (fn (out err code)
                        (if (not (= code 0)) (cloud-failed started (cat "upload returned " (cat (int->text code) (cat ": " (clip err 300)))) done)
                            (let ((m (json-or-nil (last (lines (text/trim out))))))
                              (if (nil? m) (cloud-failed started (cat "no manifest: " (clip out 200)) done)
-                                 (cloud-commit m key p url force started done (let ((f (read-backup (backup-home) key))) (if f (get-or f "parent" nil) nil)) #f)))))))))))))))))
+                                 (cloud-commit m key p url force started done (let ((f (read-backup (backup-home) key))) (if f (get-or f "parent" nil) nil)) #f)))))))))))))))))))
 (def cloud-failed (fn (started message done)
   (cloud-set 'state 'idle)
   (cloud-set 'error message)
@@ -248,8 +246,8 @@ printf '\\n%s\\n' \"$manifest\"
 (def part-raw (fn (p) (if (nil? p) 0 (get-or p "raw" (get-or p "bytes" 0)))))
 (def manifest-last (fn (m)
   (dict "id" (get m "id") "at" (get m "createdAt") "machine" (get m "machine")
-        "bytes" (+ (part-raw (get m "database")) (+ (part-raw (get-or m "sqlite" nil)) (part-raw (get-or m "bundle" nil))))
-        "uploaded" (+ (get (get m "database") "uploaded") (+ (get-or (get-or m "sqlite" (dict)) "uploaded" 0) (get-or (get-or m "bundle" (dict)) "uploaded" 0))))))
+        "bytes" (+ (part-raw (get m "database")) (+ (part-raw (get-or m "journal" nil)) (part-raw (get-or m "bundle" nil))))
+        "uploaded" (+ (get-or (get m "database") "uploaded" 0) (+ (get-or (get-or m "journal" (dict)) "uploaded" 0) (get-or (get-or m "bundle" (dict)) "uploaded" 0))))))
 ; the tailnet name, looked up at most once a minute
 (def *tailnet* (list 0 nil))
 (def tailnet-address (fn ()
@@ -383,35 +381,66 @@ printf '\\n%s\\n' \"$manifest\"
                             (restore-snapshot base token sec pkey id))))))))))))))))
 (def restore-snapshot (fn (base token sec key id)
   (let ((dir (cloud-dir (path-join (dir-of *home*) (cat ".restore-" (basename *home*))))) (p (sha256-hex key)))
-    (let ((url (fn (name) (str (list base "/sync/snapshots/" p "/" id "/" name)))))
-      (let ((keys (text/split (text/trim (get (proc/run (list "sh" (path-join dir "seal.sh") "keys" id key) nil (cat sec "\n") 10000) 'out)) " ")))
-        (let ((open (fn (name aad out)
-                      (let ((status (curl-to-file (url name) token (path-join dir "obj"))))
-                        (if (not (= status 200)) (cat "GET " (cat name (cat " returned " (int->text status))))
-                            (let ((r (proc/run (list "sh" (path-join dir "seal.sh") "dec" (car keys) (second keys) aad (path-join dir "obj") out) nil nil 300000)))
-                              (if (= (get r 'code) 0) nil (if (= (get r 'code) 3) "integrity check failed" (clip (get r 'err) 200)))))))))
-          (let ((err (open "manifest" (cat id "|manifest|0|true") (path-join dir "manifest.json"))))
-            (if err (restore-fail (cat "manifest: " err))
-                (let ((m (json-or-nil (fs/read (path-join dir "manifest.json")))))
-                  (if (if (nil? m) #t (if (not (= (get m "id") id)) #t (not (= (get m "key") key)))) (restore-fail (cat "snapshot " (cat id " belongs to another project")))
-                  (if (if (get-or m "root" nil) (not (= (get m "root") *project*)) #f)
-                      (restore-fail (str (list "the backup was taken at " (get m "root") "; restore it at that path (conversations name absolute paths)")))
-                      (if (option "--sqlite") (restore-sqlite open dir id m (absolute (option "--sqlite")))
-                      (let ((db-err (restore-part open dir id "db" (get m "database") (path-join dir "db.tar.gz")))
-                            (bundle-err (if (get-or m "bundle" nil) (restore-part open dir id "bundle" (get m "bundle") (path-join dir "branches.bundle")) nil)))
-                        (if (or2 db-err bundle-err) (restore-fail (or2 db-err bundle-err))
-                            (if (option "--dry-run") (begin (say-line (str (list "verified " id " from " (get m "machine") ": " (get (get m "database") "bytes") " bytes; nothing written (--dry-run)"))) 0)
-                                (install-restore dir m key))))))))))))))))
-; --sqlite <file>: only the original's database, written to file; the
-; home is not touched. The TypeScript Ultimate opens it as its state.sqlite.
-(def restore-sqlite (fn (open dir id m out)
-  (let ((part (get-or m "sqlite" nil)))
-    (if (nil? part) (restore-fail "this backup has no database.sqlite (it was taken without sqlite3, or before the export)")
-        (let ((err (restore-part open dir id "sqlite" part (cat out ".gz"))))
-          (if err (restore-fail err)
-              (let ((r (proc/run (list "gzip" "-df" (cat out ".gz")) nil nil 60000)))
-                (if (not (= (get r 'code) 0)) (restore-fail (cat "gunzip: " (text/trim (get r 'err))))
-                    (begin (say-line (cat "restore: the original's database is at " out)) 0)))))))))
+    (proc/run (list "rm" "-f" (path-join dir "journal.tar") (path-join dir "db.tar.gz") (path-join dir "branches.bundle")) nil nil 5000)
+    (let ((url (fn (name) (str (list base "/sync/snapshots/" p "/" id "/" name))))
+          (k (text/trim (get (proc/run (list "env" (cat "CLOUD_SALT=" key) "perl" (gcm-script) "key" (cat "ultimate-snapshot:" id)) nil (cat sec "\n") 10000) 'out)))
+          (keys (text/split (text/trim (get (proc/run (list "sh" (path-join dir "seal.sh") "keys" id key) nil (cat sec "\n") 10000) 'out)) " ")))
+      (let ((fetch (fn (name) (let ((status (curl-to-file (url name) token (path-join dir "obj"))))
+                                (if (= status 200) nil (cat "GET " (cat name (cat " returned " (int->text status))))))))
+            (verdict (fn (r) (if (= (get r 'code) 0) nil (if (= (get r 'code) 3) "integrity check failed" (clip (get r 'err) 200))))))
+        ; the original's format: raw nonce|ciphertext|tag, AES-256-GCM
+        (let ((gcm (fn (name aad out) (or2 (fetch name) (verdict (proc/run (list "perl" (gcm-script) "dec" k aad (path-join dir "obj") out) nil nil 300000)))))
+              ; Ultimate in Agel's earlier format: base64 of iv|ct|tag, AES-CTR and HMAC
+              (legacy (fn (name aad out) (or2 (fetch name) (verdict (proc/run (list "sh" (path-join dir "seal.sh") "dec" (car keys) (second keys) aad (path-join dir "obj") out) nil nil 300000))))))
+          (let ((m-file (path-join dir "manifest.json")))
+            (let ((format (if (nil? (gcm "manifest" (cat id ":manifest:0:last") m-file)) 'gcm
+                              (if (nil? (legacy "manifest" (cat id "|manifest|0|true") m-file)) 'legacy nil))))
+              (if (nil? format) (restore-fail (cat "manifest: " (or2 (fetch "manifest") "integrity check failed")))
+                  (let ((m (json-or-nil (fs/read m-file))))
+                    (if (if (nil? m) #t (if (not (= (get m "id") id)) #t (not (= (get m "key") key)))) (restore-fail (cat "snapshot " (cat id " belongs to another project")))
+                    (if (if (get-or m "root" nil) (not (member? (get m "root") (list (project-root) *project*))) #f)
+                        (restore-fail (str (list "the backup was taken at " (get m "root") "; restore it at that path (conversations name absolute paths)")))
+                    (if (= format 'legacy) (restore-legacy legacy dir id m key)
+                    (if (option "--sqlite")
+                        (let ((err (restore-gcm-part gcm dir id "db" (get m "database") (absolute (option "--sqlite")))))
+                          (if err (restore-fail err) (begin (say-line (cat "restore: the original's database is at " (absolute (option "--sqlite")))) 0)))
+                    (if (nil? (get-or m "journal" nil))
+                        ; the TypeScript Ultimate's backup: its database, imported into a fresh home
+                        (let ((db-err (restore-gcm-part gcm dir id "db" (get m "database") (path-join dir "database.sqlite")))
+                              (bundle-err (if (get-or m "bundle" nil) (restore-gcm-part gcm dir id "bundle" (get m "bundle") (path-join dir "branches.bundle")) nil)))
+                          (if (or2 db-err bundle-err) (restore-fail (or2 db-err bundle-err))
+                              (if (option "--dry-run") (begin (say-line (str (list "verified " id " from " (get m "machine") " (the TypeScript Ultimate): " (get (get m "database") "bytes") " bytes; nothing written (--dry-run)"))) 0)
+                                  (install-restore dir m key))))
+                        (let ((j-err (restore-gcm-part gcm dir id "journal" (get m "journal") (path-join dir "journal.tar")))
+                              (bundle-err (if (get-or m "bundle" nil) (restore-gcm-part gcm dir id "bundle" (get m "bundle") (path-join dir "branches.bundle")) nil))
+                              (db-err (restore-gcm-part gcm dir id "db" (get m "database") (path-join dir "database.sqlite"))))
+                          (if (or2 j-err (or2 bundle-err db-err)) (restore-fail (or2 j-err (or2 bundle-err db-err)))
+                              (if (option "--dry-run") (begin (say-line (str (list "verified " id " from " (get m "machine") ": " (+ (get (get m "journal") "bytes") (get (get m "database") "bytes")) " bytes; nothing written (--dry-run)"))) 0)
+                                  (install-restore dir m key)))))))))))))))))))
+; one part in the original's format: each chunk opened, the zstd stream
+; decompressed, and the result checked against the manifest's sha256 and size
+(def restore-gcm-part (fn (gcm dir id kind part out)
+  (let ((z (cat out ".zst")) (n (get part "chunks")))
+    (fs/write z "")
+    (let ((err (find-first some? (map-list (fn (i)
+                                             (let ((e (gcm (str (list kind "-" i)) (str (list id ":" kind ":" i ":" (if (= (+ i 1) n) "last" "more"))) (path-join dir "chunk"))))
+                                               (if e e (begin (proc/run (list "sh" "-c" (str (list "cat " (sh-quote (path-join dir "chunk")) " >> " (sh-quote z)))) nil nil 60000) nil))))
+                                           (range 0 n)))))
+      (if err (cat kind (cat ": " err))
+          (let ((r (proc/run (list "zstd" "-q" "-d" "-f" z "-o" out) nil nil 300000)))
+            (proc/run (list "rm" "-f" z) nil nil 5000)
+            (if (not (= (get r 'code) 0)) (cat kind (cat ": zstd: " (text/trim (get r 'err))))
+                (let ((sha (car (text/split (text/trim (get (proc/run (list "sh" "-c" (str (list "(shasum -a 256 2>/dev/null || sha256sum) < " (sh-quote out)))) nil nil 60000) 'out)) " ")))
+                      (bytes (text->int (text/trim (get (proc/run (list "sh" "-c" (str (list "wc -c < " (sh-quote out)))) nil nil 5000) 'out)))))
+                  (if (if (= sha (get part "sha256")) (= bytes (get part "bytes")) #f) nil
+                      (cat kind ": integrity check failed (the parts do not match the manifest)"))))))))))
+; a backup in Ultimate in Agel's earlier format (journal as db.tar.gz)
+(def restore-legacy (fn (legacy dir id m key)
+  (let ((db-err (restore-part legacy dir id "db" (get m "database") (path-join dir "db.tar.gz")))
+        (bundle-err (if (get-or m "bundle" nil) (restore-part legacy dir id "bundle" (get m "bundle") (path-join dir "branches.bundle")) nil)))
+    (if (or2 db-err bundle-err) (restore-fail (or2 db-err bundle-err))
+        (if (option "--dry-run") (begin (say-line (str (list "verified " id " from " (get m "machine") ": " (get (get m "database") "bytes") " bytes; nothing written (--dry-run)"))) 0)
+            (install-restore dir m key))))))
 (def restore-part (fn (open dir id kind part out)
   (fs/write out "")
   (let ((n (get part "chunks")))
@@ -438,10 +467,15 @@ printf '\\n%s\\n' \"$manifest\"
       (let ((aside (str (list (or2 (env/get "HOME") "/tmp") "/.ultimate-agel/backups/restore-" (clock/epoch-ms) "/" (basename target)))))
         (fs/write (path-join dir "reset.json") (json-emit (dict "id" (get m "id") "aside" aside)))
         (proc/run (list "sh" "-c" (str (list "set -e; mkdir -p " (sh-quote aside) "; if [ -d " (sh-quote target) " ]; then (cd " (sh-quote target) " && for f in * .[!.]*; do [ -e \"$f\" ] && [ \"$f\" != chapters ] && [ \"$f\" != chapters.json ] && mv \"$f\" " (sh-quote aside) "/ ; done; true); fi; mkdir -p " (sh-quote target)
-                                             "; tar -xzf " (sh-quote (path-join dir "db.tar.gz")) " -C " (sh-quote target)))) nil nil 300000)
+                                             "; if [ -f " (sh-quote (path-join dir "journal.tar")) " ]; then tar -xf " (sh-quote (path-join dir "journal.tar")) " -C " (sh-quote target) "; elif [ -f " (sh-quote (path-join dir "db.tar.gz")) " ]; then tar -xzf " (sh-quote (path-join dir "db.tar.gz")) " -C " (sh-quote target) "; fi"))) nil nil 300000)
         (if (= chapter first-chapter) nil
             (let ((m2 (read-chapters)))
               (write-chapters (dict "active" chapter "chapters" (if (member? chapter (chapter-names)) (get m2 "chapters") (append (get m2 "chapters") (list (dict "name" chapter "createdAt" (clock/epoch-ms)))))))))
+        (if (if (fs/exists? (path-join dir "journal.tar")) #f (not (fs/exists? (path-join dir "db.tar.gz"))))
+            (let ((r (proc/run (list "sh" (path-join *clone-dir* "ultimate") "import-durable" (path-join dir "database.sqlite")
+                                     "--project" *project* "--home" target "--quiet") nil nil 600000)))
+              (if (= (get r 'code) 0) (say-line (text/trim (get r 'out))) (io/eprint (cat "restore: import: " (cat (text/trim (get r 'err)) "\n")))))
+            nil)
         (let ((moved (if (fs/exists? (path-join dir "branches.bundle")) (restore-branches (path-join dir "branches.bundle") (get m "id")) nil)))
           (write-backup target key (get m "id") (manifest-last m))
           (proc/run (list "rm" "-rf" dir) nil nil 60000)

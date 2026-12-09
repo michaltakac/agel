@@ -2,7 +2,8 @@
 # Ultimate in Agel's conversations in the original's database: each host
 # runs two turns (one with a shell call) against the scripted endpoint,
 # exports its home as pi-durable SQLite (ultimate export-durable), and
-# the export is checked with sqlite3. With REF set, the TypeScript Ultimate
+# the export is checked with sqlite3, then imported into an empty home
+# (ultimate import-durable) with the same turns. With REF set, the TypeScript Ultimate
 # then opens the export as its own state.sqlite and takes a third turn on
 # @ultimate: its request to the model must carry the two turns Agel ran
 # and the shell call's result, and its database must hold its answer.
@@ -100,6 +101,16 @@ host() { # name host
     fail "$name: no assistant entry makes call $call"
   ids=$(q "$db" "select (select count(*) from record_ids) = (select count(*) from conversations) + (select count(*) from documents) + (select count(*) from entries)")
   [ "$ids" = 1 ] || fail "$name: record_ids does not cover every record"
+  # and back: imported into an empty home, the same turns
+  AGEL_HOST="$h" "$root/ultimate/ultimate" import-durable "$db" --project "$d/project" --home "$d/home2" --user-dir "$d/user" --quiet > "$d/import.out" 2>&1 ||
+    { cat "$d/import.out" >&2; fail "$name: import failed"; }
+  for role in user:$users assistant:$assistants tool:$results; do
+    got=$(grep -c " entry-at [0-9]* [0-9]* ${role%%:*} " "$d/home2/journal.agel" || true)
+    [ "$got" = "${role#*:}" ] || fail "$name: imported $got ${role%%:*} entries, exported ${role#*:}"
+  done
+  grep -q '(("[^"]*" (bash "true")))' "$d/home2/journal.agel" || fail "$name: the imported call"
+  AGEL_HOST="$h" "$root/ultimate/ultimate" replay --project "$d/project" --home "$d/home2" --user-dir "$d/user" --quiet > "$d/replay.out" 2>&1 ||
+    { cat "$d/replay.out" >&2; fail "$name: the imported journal does not replay"; }
   more=""
   if [ -n "${REF:-}" ]; then more=",$(reference "$name" "$d" "$db")"; fi
   echo "{\"server\":\"$name\",\"exportMs\":$took,\"bytes\":$(wc -c < "$db" | tr -d ' '),\"users\":$users,\"assistants\":$assistants,\"toolResults\":$results$more}"
