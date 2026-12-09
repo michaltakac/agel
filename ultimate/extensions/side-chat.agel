@@ -1,0 +1,153 @@
+; side-chat: a temporary fork to think a tangent through (the original's).
+;
+; The fork runs on the read-only side-chat definition (agents/side-chat.md):
+; it can read and run quick checks but not edit files. It starts from the
+; source's last completed input and answer, and catches up on the source's
+; later activity before each turn (a folded "caught up" line). It hands work
+; off with side_chat_handoff: to the source, to a branch by number or to a
+; standing agent by @name; `end` closes it after that turn. The window's X
+; ends it now, and it ends after 20 quiet minutes; if anything was decided or
+; left open beyond what was handed off, a summary goes back to the source as
+; a note (it does not wake it). The next turn starts a new fork that carries
+; the summary forward.
+(defextension "side-chat" "A temporary read-only fork to think a tangent through, with handoffs and a summary when it ends." #t)
+
+(def side-quiet-ms 1200000)
+
+;; 'sides: source → open fork. 'side-info: fork → (source seen-entries handed ended)
+(defrecord 'side-info (fn (args) (put-in 'side-info (car args) (second args))))
+(defrecord 'side-ended (fn (args) (begin (put-in 'sides (car args) nil) (put-in 'side-last (car args) (list (second args) (third args))))))
+(def side-info (fn (s) (or2 (get (map-of 'side-info) s) (list nil 0 0 nil))))
+(def side-set! (fn (s i v) (let ((info (side-info s))) (commit (list 'side-info s (map-list (fn (k) (if (= k i) v (nth info k))) (range 0 4)))))))
+(def side-source (fn (s) (car (side-info s))))
+(def side-fork? (fn (c) (some? (side-source c))))
+
+;; The source's last completed input and answer.
+(def last-exchange (fn (c)
+  (let ((es (reverse (entries-of c))))
+    (let ((answer (find-first (fn (en) (if (= (entry-role en) 'assistant) (empty? (second (entry-payload en))) #f)) es)))
+      (if (nil? answer) ""
+          (let ((before (find-first (fn (en) (if (= (entry-role en) 'user) (< (entry-id en) (entry-id answer)) #f)) es)))
+            (str (list (if before (cat "[user]\n" (cut (text-of (car (entry-payload before))) 6000)) "")
+                       "\n\n[assistant]\n" (cut (strip-calls (car (entry-payload answer))) 8000)))))))))
+
+(def side-render (fn (en) (let ((t (render-entry en))) (if (< 1500 (size t)) (cat (cut t 1500) " …") t))))
+;; What the source did since the fork last looked: its entries, clipped.
+(def side-digest (fn (c seen)
+  (let ((new (filter (fn (en) (< seen (entry-id en))) (entries-of c))))
+    (if (empty? new) nil (cut (unlines (map-list side-render (take-last new 40))) 12000)))))
+(def side-last-id (fn (c) (let ((es (entries-of c))) (if (empty? es) 0 (entry-id (last es))))))
+
+(def open-side! (fn (c)
+  (if (some? (side-of c)) (side-of c)
+       (let ((s (new-conv 'side "side-chat" (cat "Side chat · " (conv-field c 'title)) c c nil (conv-cwd c))))
+         (commit (list 'side c s))
+         (commit (list 'side-info s (list c (side-last-id c) 0 nil)))
+         s))))
+
+(def side-submit! (fn (c text)
+  (let ((fresh (nil? (side-of c))) (prev (get (map-of 'side-last) c)))
+    (let ((s (open-side! c)))
+      (let ((digest (if fresh nil (side-digest c (second (side-info s))))))
+        (side-set! s 1 (side-last-id c))
+        (input s (str (list
+          (if fresh
+              (str (list "<source id=\"" c "\" agent=\"" (or2 (conv-field c 'agent) "ultimate") "\" title=\"" (conv-field c 'title) "\">\n" (last-exchange c) "\n</source>\n"
+                         (if prev (str (list "<previous_side_chat>\n" (second prev) "\n</previous_side_chat>\n")) "")
+                         "\n"))
+              "")
+          (if digest (str (list "<caught_up source=\"" c "\">\n" digest "\n</caught_up>\n\n")) "")
+          "[typed] " text))))))))
+
+;; The user's words in a fork turn, without the context around them.
+(def side-user-text (fn (t)
+  (let ((at (text/find t "[typed] " 0))) (if at (text-slice t (+ at 8) (size t))
+      (let ((at2 (text/find t "</conversation>" 0))) (if at2 (text/trim (text-after-line (text-slice t (+ at2 15) (size t)))) t))))))
+
+; ---- handoff
+
+(def handoff-target (fn (s to)
+  (let ((src (side-source s)))
+    (if (if (nil? to) #t (= (text/trim (text-of to)) "")) src
+        (let ((t (message-target to)))
+          (if (= (type-of t) 'list) nil (if (= t 'user) nil (if (if t (conv-exists? t) #f) t nil))))))))
+
+(deftool "side_chat_handoff" #f "- (side_chat_handoff brief [to] [end]): send the agreed outcome as a brief to the source, or to a branch (#123) or standing agent (@name) as `to`; end #t closes the side chat after this turn. Only when the user asks to hand off."
+  (fn (ctx args)
+    (let ((s (get ctx 'conv)) (brief (arg-text args 0 "side_chat_handoff")))
+      (if (not (side-fork? s)) (fail "side_chat_handoff works only in a side chat")
+          (let ((to (handoff-target s (if (< 1 (count args)) (let ((v (second args))) (if (= (type-of v) 'symbol) nil v)) nil)))
+                (end (if (< 1 (count args)) (member? #t (cdr args)) #f)))
+            (if (nil? to) (fail (say (list "no conversation or standing agent " (text-of (second args)))))
+                (begin
+                  (with-sender (say (list "[Handoff from the side chat #" s "]")) (fn () (submit! to (str (list brief "\n\n(From side chat #" s ".)")) "followUp")))
+                  (side-set! s 2 (count (entries-of s)))
+                  (if end (side-set! s 3 "handoff") nil)
+                  (ok (say (list "Sent to #" to (if end "; the side chat ends after this turn." ".")))))))))))
+(grant "side_chat_handoff" '("side-chat"))
+
+; ---- ending
+
+;; End a fork: if it talked since its last handoff, it writes a summary
+;; first (a last turn), which goes back to its source as a note.
+(def end-side! (fn (s why)
+  (let ((src (side-source s)))
+    (if (if (nil? src) #t (not (= (side-of src) s))) nil
+        (if (if (< (third (side-info s)) (count (entries-of s))) (not (= why "handoff")) #f)
+            (begin (side-set! s 3 (cat "summary:" why))
+                   (input s "[side-chat.end] The side chat is ending. If something was decided or left open beyond what was already handed off, write it as a short summary for the source; otherwise answer exactly NOTHING."))
+            (commit (list 'side-ended src s (if (= why "handoff") "Ended after a handoff." "Ended."))))))))
+
+(on 'turn-end (fn (c)
+  (if (side-fork? c)
+      (let ((state (fourth (side-info c))) (src (side-source c)))
+        (if (= state "handoff") (commit (list 'side-ended src c "Ended after a handoff."))
+            (if (if (= (type-of state) 'string) (starts-with? state "summary:") #f)
+                (let ((summary (text/trim (or2 (final-answer c) ""))))
+                  (if (if (= summary "") #t (= summary "NOTHING")) nil
+                      (add-entry src 'note (list c (cat "Side chat summary: " summary))))
+                  (commit (list 'side-ended src c (if (= summary "NOTHING") "Ended." summary))))
+                nil)))
+      nil)))
+
+(on 'tick (fn (now)
+  (each (fn (src)
+          (let ((s (side-of src)))
+            (if (if s (if (not (busy? s)) (nil? (fourth (side-info s))) #f) #f)
+                (let ((es (entries-of s)))
+                  (if (if (empty? es) #f (< side-quiet-ms (- (clock/epoch-ms) (entry-time (entry-id (last es)))))) (end-side! s "quiet") nil))
+                nil)))
+        (map-keys (map-of 'sides)))))
+
+(defaction "side-end" (fn (body page)
+  (let ((c (text->int (text-of (or2 (arg body "conversation") "")))))
+    (let ((s (if c (side-of c) nil))) (if s (end-side! s "closed") nil)))))
+
+; ---- the transcript: caught-up lines fold, the user's words show
+
+(defcss ".side-caught{font-family:var(--font-mono);font-size:11px;color:var(--muted-foreground);margin:6px 0}.side-caught summary{cursor:pointer}.side-caught pre{white-space:pre-wrap;max-height:16rem;overflow:auto}
+.side-head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted-foreground);margin-bottom:6px}.side-head .btn{margin-left:auto}")
+
+(def render-plain-side (fn (c)
+  (let ((s (if c (side-of c) nil)) (prev (if c (get (map-of 'side-last) c) nil)))
+    (if (nil? s)
+        (str (list "<p class=\"muted\">Press <kbd>Tab</kbd> in the composer to start a side chat about this conversation. It starts from its last exchange, catches up on what it does, can read and run quick checks but not edit, and hands work off when you ask.</p>"
+                   (if prev (str (list "<div class=\"muted\" style=\"font-size:12px\">The last side chat #" (car prev) " ended: " (e (cut (second prev) 400)) "</div>")) "")))
+        (str (list "<div class=\"side-head\"><span>Side chat #" s " · from #" c "</span><button class=\"btn ghost\" data-post=\"/api/side-end\"" (attr "data-arg-conversation" c) " aria-label=\"End the side chat\">✕</button></div>"
+                   "<div class=\"md\" style=\"font-size:13px\">"
+                   (str (map-list (fn (b)
+                                    (let ((en (third b)))
+                                      (if (= (entry-role en) 'user)
+                                          (let ((t (text-of (car (entry-payload en)))))
+                                            (if (starts-with? t "[side-chat.end]") ""
+                                                (str (list (let ((at (text/find t "<caught_up" 0)))
+                                                             (if at (let ((end (or2 (text/find t "</caught_up>" at) (size t))))
+                                                                      (str (list "<details class=\"side-caught\"><summary>caught up</summary><pre>" (e (text-slice t (+ (or2 (text/find t ">" at) at) 1) end)) "</pre></details>")))
+                                                                 ""))
+                                                           "<div class=\"bubble\" style=\"margin:8px 0\">" (e (side-user-text t)) "</div>"))))
+                                          (if (= (entry-role en) 'assistant)
+                                              (str (list "<div style=\"margin:8px 0\">" (md (strip-calls (car (entry-payload en)))) "</div>"))
+                                              ""))))
+                                  (conv-blocks s)))
+                   (if (busy? s) "<div class=\"live\"><span class=\"pulse\"></span><span class=\"shimmer\">thinking…</span></div>" "")
+                   "</div>"))))))

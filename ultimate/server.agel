@@ -199,7 +199,7 @@
     (fields page (list 'view (if (if c (conv-exists? c) #f) c (or2 (get page 'view) *standing*))
                        'surface (if s s (if c "agent" (or2 (get page 'surface) "agent")))
                        'item (get-or q "item" nil)
-                       'panel (or2 (get page 'panel) "todos")
+                       'panel (or2 (get-or q "panel" nil) (or2 (get page 'panel) "todos"))
                        'target (or2 (get page 'target) "normal")
                        'dialog (if (has-key? page 'dialog) (get page 'dialog) (default-dialog)))))))
 

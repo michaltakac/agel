@@ -968,16 +968,6 @@
 (def render-side (fn (c)
   (let ((q (if (if c (ext-on? "talk") #f) (find-first (fn (call) (if (= (second (talk-of call)) c) (nil? (answer-of call)) #f)) (map-keys (map-of 'side-questions))) nil)))
     (if q (talk-thread q) (render-plain-side c)))))
-(def render-plain-side (fn (c)
-  (let ((s (if c (side-of c) nil)))
-    (if (nil? s) "<p class=\"muted\">Press <kbd>Tab</kbd> in the composer to start a side chat about this conversation. It sees the recent transcript and does not take over the work.</p>"
-        (str (list "<div class=\"md\" style=\"font-size:13px\">"
-                   (str (map-list (fn (b) (if (= (entry-role (third b)) 'user) (str (list "<div class=\"bubble\" style=\"margin:8px 0\">" (e (side-user-text (car (entry-payload (third b))))) "</div>"))
-                                              (if (= (entry-role (third b)) 'assistant) (str (list "<div style=\"margin:8px 0\">" (md (strip-calls (car (entry-payload (third b))))) "</div>")) "")))
-                                  (conv-blocks s)))
-                   (if (busy? s) "<div class=\"live\"><span class=\"pulse\"></span><span class=\"shimmer\">thinking…</span></div>" "")
-                   "</div><button class=\"btn\" data-post=\"/api/side-back\"" (attr "data-arg-conversation" c) ">Send the last answer back to #" c "</button>"))))))
-(def side-user-text (fn (t) (let ((at (text/find t "</conversation>" 0))) (if at (text/trim (text-after-line (text-slice t (+ at 15) (size t)))) t))))
 
 (def render-activity (fn ()
   (let ((recent (take-last (fold (fn (acc c) (append acc (map-list (fn (en) (list c en)) (take-last (entries-of c) 5)))) nil (conv-ids)) 400)))

@@ -26,6 +26,7 @@ extensions/goal.agel
 extensions/info.agel
 extensions/tasks.agel
 extensions/context.agel
+extensions/side-chat.agel
 extensions/status.agel
 extensions/setup.agel
 extensions/health.agel

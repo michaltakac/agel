@@ -276,19 +276,7 @@
 (def side-of (fn (c) (get (map-of 'sides) c)))
 (defrecord 'side (fn (args) (put-in 'sides (car args) (second args))))
 
-(def open-side! (fn (c)
-  (or2 (side-of c)
-       (let ((s (new-conv 'side "ultimate" (cat "Side chat · " (conv-field c 'title)) c c nil (conv-cwd c))))
-         (commit (list 'side c s))
-         s))))
 
-(def side-submit! (fn (c text)
-  (let ((s (open-side! c)))
-    (input s (if (empty? (conv-field s 'entries))
-                 (str (list "<conversation id=\"" c "\">\n" (let ((t (fourth (rendered c)))) (text-slice t (char-start t (max2 0 (- (size t) 20000))) (size t)))
-                            "\n</conversation>\n\nThis is a side chat beside conversation #" c
-                            ". Talk the tangent through with the user; do not take over its work.\n\n" text))
-                 text)))))
 
 (def side-send-back! (fn (c)
   (let ((s (side-of c)))
