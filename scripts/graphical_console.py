@@ -107,7 +107,8 @@ class Machine:
             self.qmp_file = self.qmp.makefile("rb")
             json.loads(self.qmp_file.readline())
             self.command("qmp_capabilities")
-            self.boot = self.until_prompt().decode("utf-8", errors="replace")
+            # an emulated boot on a slow runner can be quiet for a while
+            self.boot = self.until_prompt(90).decode("utf-8", errors="replace")
             self.ready = True
         except BaseException:
             self.close()
@@ -126,13 +127,18 @@ class Machine:
     def until_prompt(self, seconds=30):
         result = bytearray()
         deadline = time.monotonic() + seconds
-        while not result.endswith(b"live-desktop> "):
-            if time.monotonic() > deadline or len(result) > 65536:
-                raise TimeoutError("Agel did not return its prompt")
-            byte = self.serial.recv(1)
-            if not byte:
-                raise RuntimeError("Agel stopped")
-            result.extend(byte)
+        try:
+            while not result.endswith(b"live-desktop> "):
+                if time.monotonic() > deadline or len(result) > 65536:
+                    raise TimeoutError("Agel did not return its prompt")
+                # each read may wait as long as the whole deadline allows
+                self.serial.settimeout(max(15, deadline - time.monotonic()))
+                byte = self.serial.recv(1)
+                if not byte:
+                    raise RuntimeError("Agel stopped")
+                result.extend(byte)
+        finally:
+            self.serial.settimeout(15)
         return bytes(result)
 
     def submit(self, source, seconds=30):

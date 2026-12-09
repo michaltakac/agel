@@ -170,20 +170,26 @@ mod tests {
             "ok 4"
         );
         peer.join().unwrap();
-        assert_eq!(
-            carrier.exchange("AGEL-BYTES/1 read-ready").unwrap(),
-            "ok ready"
-        );
+        // The peer's bytes and its close reach this side of the socket
+        // when the kernel delivers them; until then readiness is idle.
+        let settled = |carrier: &mut Carrier| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let reply = carrier.exchange("AGEL-BYTES/1 read-ready").unwrap();
+                if reply != "ok idle" || std::time::Instant::now() > deadline {
+                    return reply;
+                }
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        assert_eq!(settled(&mut carrier), "ok ready");
         let mut returned = Vec::new();
         while returned.len() < 4 {
             let reply = carrier.exchange("AGEL-BYTES/1 read 4").unwrap();
             returned.extend(unhex(reply.strip_prefix("ok ").unwrap()).unwrap());
         }
         assert_eq!(returned, [0, 255, 10, 128]);
-        assert_eq!(
-            carrier.exchange("AGEL-BYTES/1 read-ready").unwrap(),
-            "ok eof"
-        );
+        assert_eq!(settled(&mut carrier), "ok eof");
         assert_eq!(carrier.exchange("AGEL-BYTES/1 read 4").unwrap(), "ok ");
         assert!(carrier.exchange("AGEL-BYTES/1 read 1025").is_err());
         assert!(carrier.exchange("AGEL-BYTES/1 write ff0").is_err());
