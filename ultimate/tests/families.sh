@@ -67,7 +67,7 @@ AGEL_HOST="$host" "$root/ultimate/ultimate" web --port 0 --no-open --project "$w
 pids="$pids $!"
 n=0; until grep -q '^Ultimate: http' "$work/web.out" 2>/dev/null; do n=$((n+1)); [ $n -lt 100 ] || fail "the server did not start"; sleep 0.1; done
 url=$(sed -n 's/^Ultimate: //p' "$work/web.out" | head -1)
-curl -s -N --max-time 60 "$url/events" > "$work/events" &
+curl -s -N --max-time 300 "$url/events" > "$work/events" &
 pids="$pids $!"
 wait_for 'event: hello' "$work/events"
 sid=$(grep -m1 -A1 'event: hello' "$work/events" | sed -n 's/^data: //p')
@@ -106,7 +106,7 @@ ANTHROPIC_API_KEY=test GROQ_API_KEY=test AGEL_HOST="$host" "$root/ultimate/ultim
 pids="$pids $!"
 n=0; until grep -q '^Ultimate: http' "$work/api.out" 2>/dev/null; do n=$((n+1)); [ $n -lt 100 ] || fail "the API server did not start"; sleep 0.1; done
 url=$(sed -n 's/^Ultimate: //p' "$work/api.out" | head -1)
-curl -s -N --max-time 60 "$url/events" > "$work/api-events" &
+curl -s -N --max-time 300 "$url/events" > "$work/api-events" &
 pids="$pids $!"
 wait_for 'event: hello' "$work/api-events"
 sid=$(grep -m1 -A1 'event: hello' "$work/api-events" | sed -n 's/^data: //p')

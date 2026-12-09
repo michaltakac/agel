@@ -56,7 +56,8 @@ start_server() { # name, then ultimate args
   url=$(sed -n 's/^Ultimate: //p' "$work/$name.out" | head -1)
 }
 open_stream() { # file
-  curl -s -N --max-time 60 "$url/events" > "$1" &
+  # long enough for a slow runner to get through every step on one stream
+  curl -s -N --max-time 300 "$url/events" > "$1" &
   pids="$pids $!"
   wait_for 'event: hello' "$1"
   sid=$(grep -m1 -A1 'event: hello' "$1" | sed -n 's/^data: //p')

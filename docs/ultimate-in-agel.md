@@ -254,27 +254,37 @@ onboarding off. One run each; 20 turns per kind.
 
 | | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Boot: spawn until `GET /` answers | 149 ms | 151 ms | 7 484 ms |
-| Resident memory of the process tree, idle | 26.4 MiB | 24.5 MiB | 547 MiB |
-| … after the 40 turns | 38.5 MiB | 65.2 MiB | 606 MiB |
-| CPU time of the process tree, whole run | 2.57 s | 2.45 s | 8.50 s |
-| Turn with one reply: median / p90 | 75 / 85 ms | 71 / 74 ms | 115 / 119 ms |
-| Turn with one shell call (two model calls): median / p90 | 126 / 136 ms | 121 / 131 ms | 191 / 199 ms |
-| Request to the model, mean bytes per call (text turns) | 7.3 KB | 7.3 KB | 55.8 KB |
-| Page: HTML / with its scripts, styles and icon | 12.3 / 62.6 KB | 12.3 / 62.6 KB | 3.9 / 1 486 KB |
-| `GET /` latency, median of 30 | 17.1 ms | 15.4 ms | 3.2 ms |
+| Boot: spawn until `GET /` answers | 203 ms | 201 ms | 7 954 ms |
+| Resident memory of the process tree, idle | 31.1 MiB | 27.9 MiB | 560 MiB |
+| … after the 40 turns | 40.0 MiB | 36.6 MiB | 613 MiB |
+| CPU time of the process tree, whole run | 2.69 s | 2.44 s | 8.54 s |
+| Turn with one reply: median / p90 | 67 / 73 ms | 71 / 86 ms | 110 / 118 ms |
+| Turn with one shell call (two model calls): median / p90 | 122 / 129 ms | 122 / 128 ms | 192 / 203 ms |
+| Request to the model, mean bytes per call (text turns) | 7.8 KB | 7.8 KB | 55.8 KB |
+| Page: HTML / with its scripts, styles and icon | 12.7 / 64.3 KB | 12.7 / 64.3 KB | 3.9 / 1 486 KB |
+| `GET /` latency, median of 30 | 16.1 ms | 14.9 ms | 3.3 ms |
 | State directory after the run | 24 KB | 24 KB | 58 MB |
 
-Both sides run with every extension they ship loaded: 53 on Ultimate in
-Agel, the reference's own set. With 40 extensions, an earlier run measured
-48 ms turns, 5.2 KB per call and 10.8 ms for `GET /` (Rust host); the
-13 since (cloud, ShowMe, dream and chapters among them) add hooks, page
-regions and prompt text. The same bench on the commit before this one gave
-75 ms turns, so the last changes cost nothing measurable. Before the extensions, Ultimate in Agel
+Both sides run with every extension they ship loaded: 57 on Ultimate in
+Agel, the reference's own set. The memory after the turns is from a second
+run of the Agel servers: in the run with the reference, the two readings
+came out at 71.3 and 12.5 MiB, which the second run did not repeat. The
+catalogue refresh from pi.dev is off in the bench (`piCatalogUrl: "off"`),
+so it measures the harnesses, not the network.
+
+Since the 53-extension run (149 ms boot, 26.4 MiB idle, 17.1 ms `GET /` on
+the Rust host): Pi's 36 key providers, their 1347-model catalogue and model
+families add about 55 ms of boot and 5 MiB. Two fixes in the same change
+pay for part of that: registering a provider no longer re-sorts every
+model group (5 ms each, 195 ms for 36 providers), and the model chip looks
+a label up in its own provider instead of building every provider's list
+(4 ms, twice a page), which brought `GET /` under the earlier 17 ms.
+With 40 extensions, an earlier run measured
+48 ms turns, 5.2 KB per call and 10.8 ms for `GET /` (Rust host). Before the extensions, Ultimate in Agel
 booted in 70 ms with 6.0 MiB idle (Rust host), sent 4.0 KB per call and
-served `GET /` in 4.8 ms. The 40 extension files add about 18 MiB of
-parsed code and closures, the page gained the panels, status items and
-composer buttons, and the prompt gained the extensions' tools and text.
+served `GET /` in 4.8 ms. The extension files add parsed code and
+closures, the page gained the panels, status items and composer buttons,
+and the prompt gained the extensions' tools and text.
 
 Notes on reading these:
 

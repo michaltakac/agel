@@ -6856,7 +6856,12 @@ pub fn run() -> ! {
         failed("compositor entry is outside user-executable text");
     }
     let (mut compositor, device_address) = machine
-        .create_display_world(entry, DISPLAY_TICKS, framebuffer.physical, framebuffer.bytes)
+        .create_display_world(
+            entry,
+            DISPLAY_TICKS,
+            framebuffer.physical,
+            framebuffer.bytes,
+        )
         .unwrap_or_else(|reason| failed(reason));
     configure(
         &mut compositor,
@@ -6949,7 +6954,12 @@ pub fn run() -> ! {
         _ => failed("display fault escaped containment"),
     }
     let (mut replacement, replacement_address) = machine
-        .create_display_world(entry, DISPLAY_TICKS, framebuffer.physical, framebuffer.bytes)
+        .create_display_world(
+            entry,
+            DISPLAY_TICKS,
+            framebuffer.physical,
+            framebuffer.bytes,
+        )
         .unwrap_or_else(|reason| failed(reason));
     configure(
         &mut replacement,

@@ -69,7 +69,8 @@ measure() { # name url pid kind state-dir boot-ms
 agel() { # name host
   name=$1 host=$2
   d="$work/$name"; project "$d/project"; mkdir -p "$d/user"
-  printf '{"openai": {"baseUrl": "%s"}}\n' "$endpoint" > "$d/user/settings.json"
+  # no catalogue refresh from pi.dev: the bench measures the harness, not the network
+  printf '{"openai": {"baseUrl": "%s"}, "piCatalogUrl": "off"}\n' "$endpoint" > "$d/user/settings.json"
   t0=$(ms)
   AGEL_HOST="$host" "$root/ultimate/ultimate" web --port 0 --no-open --provider openai --project "$d/project" \
     --home "$d/home" --user-dir "$d/user" > "$d/server.out" 2>&1 &

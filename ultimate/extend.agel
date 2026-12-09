@@ -319,9 +319,17 @@
 
 ; The model catalogue (see model-options in ext.agel).
 (def *model-groups* nil)
+; Groups stay in *model-order*, the rest in registration order: a new group
+; goes after the last one that sorts at or before it (a full sort on every
+; registration cost 5 ms each with Pi's 36 providers).
 (def defmodels (fn (provider label models status)
-  (def *model-groups* (sort-by (fn (g) (or2 (index-of (car g) *model-order*) 99))
-                               (append (filter (fn (g) (not (= (car g) provider))) *model-groups*) (list (list provider label models status)))))))
+  (def *model-groups* (group-insert (list provider label models status) (group-rank provider)
+                                    (filter (fn (g) (not (= (car g) provider))) *model-groups*)))))
+(def group-rank (fn (p) (or2 (index-of p *model-order*) 99)))
+(def group-insert (fn (g rank gs)
+  (let ((before (take-while-rank rank gs)))
+    (append before (cons g (drop gs (count before)))))))
+(def take-while-rank (fn (rank gs) (if (empty? gs) nil (if (<= (group-rank (car (car gs))) rank) (cons (car gs) (take-while-rank rank (cdr gs))) nil))))
 (def *model-order* (list "claude-code" "codex" "copilot" "acp" "anthropic" "bedrock" "vertex" "openai"))
 
 ; State an extension keeps in memory (not in the journal) reaches open pages

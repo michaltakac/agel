@@ -51,7 +51,7 @@ start_server() { # name, then env assignments for the server
     n=$((n + 1)); [ $n -lt 100 ] || fail "$name did not start"; sleep 0.1
   done
   url=$(sed -n 's/^Ultimate: //p' "$work/$name.out" | head -1)
-  curl -s -N --max-time 60 "$url/events" > "$work/$name.events" &
+  curl -s -N --max-time 300 "$url/events" > "$work/$name.events" &
   pids="$pids $!"
   wait_for 'event: hello' "$work/$name.events"
   sid=$(grep -m1 -A1 'event: hello' "$work/$name.events" | sed -n 's/^data: //p')

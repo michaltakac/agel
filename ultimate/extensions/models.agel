@@ -7,9 +7,13 @@
 (def effort-options (fn ()
   (list (list "" "Default effort") (list "low" "Low") (list "medium" "Medium") (list "high" "High") (list "xhigh" "Extra high") (list "max" "Max"))))
 
+; Looked up in the model's own provider (building every provider's list
+; cost 4 ms a page with Pi's providers).
 (def model-label (fn (m)
-  (let ((o (let ((short (model-value (model-provider m) (model-id m)))) (find-first (fn (o) (if (= (car o) m) #t (= (car o) short))) (model-options)))))
-    (if (= m "") "default" (if o (car (text/split (second o) " ·")) (model-id m))))))
+  (if (= m "") "default"
+      (let ((g (model-group (model-provider m))) (id (model-id m)))
+        (let ((o (if g (find-first (fn (x) (= (car x) id)) ((third g))) nil)))
+          (if o (car (text/split (second o) " ·")) id))))))
 ; A select of every provider's models, grouped, each group with its login.
 (def model-select (fn (name chosen first)
   (str (list "<select" (attr "name" name) ">"
