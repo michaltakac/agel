@@ -1,26 +1,319 @@
-; sounds: a short soft tone when @ultimate needs you, answers, or lands
-; work. Synthesised in the page (WebAudio); nothing is downloaded.
-(defextension "sounds" "A soft sound when @ultimate needs you, answers, or lands work." #t)
+; sounds: short soft sounds when @ultimate needs you, answers, fails or lands
+; work; an opt-in narrator that says what each one is about; and an opt-in
+; sound of agents that plays the project's activity as music (the original's).
+;
+; Notifications come only from the primary standing agent: Needs input (any
+; ask to you, from @ultimate or a branch), Finished (its answer to your typed
+; input), Failed (its run ended in an error) and Landed (a submission landed,
+; from any branch). Each has an id; of several open tabs the first that may
+; play claims it (a Web Lock and local storage), and what arrives while the
+; tab is hidden, its stream is down, or within 3 s of it showing again or
+; reconnecting is taken as heard.
+;
+; The narrator (off by default) gathers cues for 1.5 s and speaks one line per
+; kind, questions first: "Ultimate has a question.", "<branch> needs your
+; answer.", "Ultimate stopped with an error.", "Landed: <title>." (several:
+; "Two branches landed: a and b."), and with Announce new branches
+; "Started: <title>."; Finished keeps its sound alone. Titles are cut to
+; eight words. It speaks with read-aloud's Speech voice (OpenAI or Gemini
+; through /api/speak), else the browser voice; with "sounds": {"voice":
+; "local", "command": [...]} in settings the command gets the line on stdin
+; and writes 24 kHz mono PCM16 (raw or WAV) to stdout; a failure falls back
+; to the browser voice, never to OpenAI. "voice": "off" keeps it in the browser.
+;
+; The sound of agents (off by default) turns happenings into notes: a
+; conversation starts or stops, a tool call by kind and role, a commit, a
+; landing, a failure. Idle is silence. Three variants in D major over
+; I-vi-IV-V, quantized to sixteenths with a cap per step, each role walking
+; its own motif: Chiptune (150 bpm), Orchestra (96) and Crazy (128). A demo
+; plays about 40 s of a scripted feature through the same mapping.
+(defextension "sounds" "Soft sounds when @ultimate needs you, answers or lands work; a narrator; the sound of agents." #t)
 
-(def sound! (fn (kind) (if (choice "sounds-muted" #f) nil (broadcast "sound" kind))))
-(on 'turn-end (fn (c) (if (= c *standing*) (sound! "answer") nil)))
+(def sound-on? (fn (kind) (if (choice "sounds-muted" #f) #f (= (choice (cat "sounds-off-" kind) "") ""))))
+(def *sound-n* 0)
+(def sound-event! (fn (kind subject)
+  (def *sound-n* (+ *sound-n* 1))
+  (broadcast "sound" (json-emit (dict "id" (say (list *boot-ms* "-" *sound-n*)) "kind" kind "subject" (or2 subject ""))))))
+(def *boot-ms* (clock/epoch-ms))
+(def happening! (fn (kind role tool) (broadcast "agents" (json-emit (dict "kind" kind "role" (or2 role "") "tool" (or2 tool ""))))))
+
+; ---- who is who
+(def sound-role (fn (c)
+  (if (= c *standing*) "ultimate"
+      (let ((a (text-of (or2 (conv-field c 'agent) ""))))
+        (if (= a "coordinator") "coordinator"
+        (if (member? a (list "worker" "designer")) "worker"
+        (if (member? a (list "scout" "dream-pass" "dream")) "scout"
+        (if (= a "lander") "lander"
+        (if (starts-with? a "reviewer") "reviewer" "other")))))))))
+(def sound-tool (fn (name)
+  (if (member? name (list "bash" "shell" "test" "codemode")) "bash"
+  (if (member? name (list "edit" "write" "apply_patch")) "edit"
+  (if (member? name (list "read" "memory" "plan" "search" "grep" "glob" "todo")) "read"
+  (if (member? name (list "browser" "screenshot" "web_search" "web_fetch" "fetch" "ui")) "browser" "other"))))))
+(def sound-subject (fn (c) (if (= c *standing*) "" (let ((t (conv-field c 'title))) (if t (text-of t) "")))))
+(def internal-input? (fn (text) (starts-with? (text/trim text) "[")))
+
+; ---- what happens
+(def *sound-busy* (dict))
+(on 'input (fn (c)
+  (if (has-key? *sound-busy* c) nil
+      (begin (def *sound-busy* (assoc *sound-busy* c #t)) (happening! "start" (sound-role c) nil)))))
+(on 'turn-end (fn (c)
+  (def *sound-busy* (dissoc *sound-busy* c))
+  (happening! "stop" (sound-role c) nil)
+  (if (= c *standing*)
+      (let ((last-user (find-first (fn (e) (= (entry-role e) 'user)) (conv-field c 'entries))))
+        (if (if last-user (not (internal-input? (text-of (or2 (car (entry-payload last-user)) "")))) #f)
+            (if (sound-on? "finished") (sound-event! "finished" nil) nil) nil))
+      nil)))
+(on 'conv (fn (c)
+  (if (if (conv-exists? c) (= (conv-field c 'kind) 'branch) #f)
+      (sound-event! "started" (sound-subject c)) nil)))
 (on 'commit (fn (record)
-  (if (if (= (car record) 'landing) (= (third record) 'landed) #f) (sound! "landed")
+  (if (= (car record) 'landing)
+      (let ((sub (get (st 'subs) (second record))))
+        (if (= (third record) 'landed)
+            (begin (happening! "landed" nil nil)
+                   (if (sound-on? "landed") (sound-event! "landed" (if sub (sound-subject (get sub 'conv)) "")) nil))
+            (happening! "failed" nil nil)))
       (let ((parts (entry-parts record)))
-        (if (if parts (= (second parts) 'assistant) #f)
-            (if (any? (fn (call) (= (call-name call) "ask")) (second (third parts))) (sound! "question") nil)
-            nil)))))
+        (if (nil? parts) nil
+            (let ((c (car parts)) (role (second parts)) (payload (third parts)))
+              (if (= role 'assistant)
+                  (each (fn (call)
+                          (let ((name (call-name call)))
+                            (happening! "tool" (sound-role c) (sound-tool name))
+                            (if (if (= name "bash") (contains? (agel/print call) "git commit") #f) (happening! "commit" nil nil) nil)
+                            (if (if (= name "ask") (sound-on? "input") #f) (sound-event! "input" (sound-subject c)) nil)))
+                        (or2 (second payload) nil))
+                  (if (if (= role 'system) (starts-with? (text-of (or2 (car payload) "")) "The model failed:") #f)
+                      (begin (happening! "failed" nil nil)
+                             (if (if (= c *standing*) (sound-on? "failed") #f) (sound-event! "failed" nil) nil))
+                      nil))))))))
+
+; ---- the narrator's local voice: the line on stdin, PCM16 (raw or WAV) out
+
+(def sounds-setting (fn (key) (let ((s (get *settings* "sounds"))) (if (= (type-of s) 'map) (get-or s key nil) nil))))
+(def *narrations* (dict))
+(def *narration-n* 0)
+(defpostroute "/api/narrate" (fn (request)
+  (let ((b (with-handler (* p) nil (json-parse (get request 'body)))) (cmd (sounds-setting "command")))
+    (if (not (= (type-of b) 'map)) (json-response 400 (dict "error" "Send {text}."))
+    (if (not (if (= (sounds-setting "voice") "local") (if (= (type-of cmd) 'list) (not (empty? cmd)) #f) #f))
+        (json-response 400 (dict "error" "No local voice: set \"sounds\": {\"voice\": \"local\", \"command\": [...]}."))
+        (begin
+          (def *narration-n* (+ *narration-n* 1))
+          (let ((id *narration-n*) (dir (path-join *home* (say (list "narration/n-" *narration-n*)))))
+            (proc/run (list "mkdir" "-p" dir) nil nil 5000)
+            (fs/write (path-join dir "line.txt") (cut (text-of (get-or b "text" "")) 300))
+            (let ((h (start-job (list "sh" "-c" (str (list (text/join (map-list (fn (a) (sh-quote (text-of a))) cmd) " ")
+                                                         " < line.txt > out.pcm 2> err.txt; code=$?; if [ $code = 0 ]; then base64 < out.pcm | tr -d '\\n'; else cut -c1-300 err.txt >&2; exit $code; fi")))
+                                dir nil
+                                (fn (out err code)
+                                  (def *narrations* (assoc *narrations* id
+                                                           (if (if (= code 0) (not (= (text/trim out) "")) #f)
+                                                               (if (< 3840000 (size out)) (list 'failed "The local voice wrote more than 60 s of audio.") (list 'done (text/trim out)))
+                                                               (list 'failed (cat "The local voice failed: " (cut (text/trim err) 300))))))
+                                  (proc/run (list "rm" "-rf" dir) nil nil 5000)))))
+              (def *narrations* (assoc *narrations* id (list 'running (clock/epoch-ms) h)))
+              (json-response 200 (dict "id" id))))))))))
+(defroute "/api/narrate" (fn (request)
+  (let ((id (text->int (text-of (get-or (get request 'query) "id" "0")))))
+    (let ((t (get *narrations* id)))
+      (if (nil? t) (json-response 404 (dict "error" "No such line."))
+          (if (= (car t) 'running)
+              (if (< 20000 (- (clock/epoch-ms) (second t)))
+                  (begin (if (third t) (proc/kill (third t)) nil) (def *narrations* (dissoc *narrations* id)) (json-response 200 (dict "error" "No audio in 20 s.")))
+                  (json-response 200 (dict "pending" #t)))
+              (begin (def *narrations* (dissoc *narrations* id))
+                     (if (= (car t) 'done) (json-response 200 (dict "pcm" (second t))) (json-response 200 (dict "error" (second t)))))))))))
+
+(defroute "/api/sounds" (fn (request)
+  (json-response 200 (dict "muted" (if (choice "sounds-muted" #f) #t #f) "volume" (choice "sounds-volume" "60")
+                           "narrator" (not (= (choice "sounds-narrator" "") "")) "branches" (not (= (choice "sounds-branches" "") ""))
+                           "agents" (choice "sounds-agents" "") "voice" (or2 (sounds-setting "voice") "speech")
+                           "speech" (choice "speech-voice" "system")
+                           "off" (filter (fn (k) (not (= (choice (cat "sounds-off-" k) "") ""))) (list "input" "finished" "failed" "landed"))))))
+
 (defaction "sounds-toggle" (fn (body page) (choose! "sounds-muted" (not (choice "sounds-muted" #f)))))
 (defcommand "Ultimate" "Sounds: mute or unmute" "post:/api/sounds-toggle" "")
-(defclient "Ultimate.on('sound', (kind) => {
-  try {
-    const ctx = Ultimate.audio || (Ultimate.audio = new AudioContext());
-    const notes = { answer: [660, 880], question: [880, 660, 880], landed: [523, 659, 784] }[kind] || [660];
-    notes.forEach((f, i) => {
-      const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + i * 0.12;
-      o.type = 'sine'; o.frequency.value = f; g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.08, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
-      o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.3);
-    });
-  } catch (_) {}
-});")
+(defcommand "Ultimate" "Play the sound of agents demo" "action:sounds-demo" "")
+(defstatus (fn () (str (list "<button type=\"button\" class=\"sounds-status\" data-action=\"sounds-open\" title=\"Sounds\">"
+                             (if (choice "sounds-muted" #f) "sounds off" "sounds") "</button>"))))
+
+(defclient "(() => {
+  const S = Ultimate.sounds = { cfg: null, ctx: null, out: null, quietUntil: Date.now() + 3000, band: null, step: 0, queue: [], motif: {}, crush: 0, demo: [] };
+  const post = (u, b) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then((r) => r.json());
+  const load = async () => { const c = await fetch('/api/sounds').then((r) => r.json()); c.off = c.off || []; return (S.cfg = c); };
+  const choose = (key, value) => post('/api/choose', { key, value });
+  load();
+  // ---- heard: hidden, offline, or just back
+  const quiet = () => document.hidden || document.documentElement.dataset.live === undefined || Date.now() < S.quietUntil;
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) S.quietUntil = Date.now() + 3000; });
+  new MutationObserver(() => { if (document.documentElement.dataset.live !== undefined) S.quietUntil = Date.now() + 3000; }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-live'] });
+  let interacted = false; const wake = () => { interacted = true; S.ctx?.resume(); document.querySelector('#sounds-pop .sp-wake')?.remove(); };
+  addEventListener('pointerdown', wake, true); addEventListener('keydown', wake, true);
+  // ---- the engine (WebAudio; nothing downloaded)
+  const audio = () => { if (S.ctx) return S.ctx; const c = (S.ctx = new AudioContext()); const lim = c.createDynamicsCompressor(); lim.threshold.value = -6; lim.ratio.value = 12;
+    S.out = c.createGain(); S.out.gain.value = vol(); const room = c.createConvolver(); const len = c.sampleRate * 0.5, ir = c.createBuffer(2, len, c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3); }
+    room.buffer = ir; S.wet = c.createGain(); S.wet.gain.value = 0.18; S.wet.connect(room).connect(lim); S.out.connect(lim); S.out.connect(S.wet); lim.connect(c.destination);
+    S.crusher = c.createWaveShaper(); S.crusher.connect(S.out); setCrush(0); return c; };
+  const vol = () => (S.cfg ? +S.cfg.volume : 60) / 100 * 0.9;
+  const hz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+  const env = (g, t, a, peak, d) => { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + a + d); };
+  const osc = (type, m, t, dur, peak, dest, opts = {}) => { const c = audio(), o = c.createOscillator(), g = c.createGain();
+    if (type === 'pulse') { const n = 32, re = new Float32Array(n), im = new Float32Array(n); const duty = opts.duty || 0.25; for (let k = 1; k < n; k++) im[k] = (2 / (k * Math.PI)) * Math.sin(k * Math.PI * duty); o.setPeriodicWave(c.createPeriodicWave(re, im)); }
+    else o.type = type;
+    o.frequency.setValueAtTime(hz(m), t); if (opts.slide) o.frequency.exponentialRampToValueAtTime(hz(m + opts.slide), t + dur);
+    if (opts.vibrato) { const l = c.createOscillator(), lg = c.createGain(); l.frequency.value = 5; lg.gain.value = hz(m) * 0.01; l.connect(lg).connect(o.frequency); l.start(t); l.stop(t + dur + 0.1); }
+    let node = o; if (opts.filter) { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = opts.q || 1; f.frequency.setValueAtTime(opts.filter, t); if (opts.sweep) f.frequency.exponentialRampToValueAtTime(opts.sweep, t + dur); o.connect(f); node = f; }
+    node.connect(g); g.connect(dest || S.out); env(g, t, opts.attack || 0.005, peak, dur); o.start(t); o.stop(t + dur + 0.05); };
+  const noise = (t, dur, peak, type, freq, dest) => { const c = audio(), len = Math.ceil(c.sampleRate * (dur + 0.05)), b = c.createBuffer(1, len, c.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1; const s = c.createBufferSource(); s.buffer = b; const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq; const g = c.createGain();
+    s.connect(f).connect(g).connect(dest || S.out); env(g, t, 0.002, peak, dur); s.start(t); };
+  const kalimba = (m, t, v = 0.25) => { osc('sine', m, t, 0.5, v); osc('sine', m + 24, t, 0.12, v * 0.25); osc('triangle', m + 12, t, 0.2, v * 0.15); };
+  // the notifications: one motif in G (D-G up for a question; D-B-G home for finished)
+  const D4 = 62, G4 = 67, B4 = 71, D5 = 74, G3 = 55, Bb4 = 70;
+  const cue = { input: [[D4, 0], [G4, 0.13]], finished: [[D5, 0], [B4, 0.12], [G4, 0.24]], landed: [[D5, 0], [B4, 0.12], [G4, 0.24], [G3, 0.24], [91, 0.3, 0.04]], failed: [[D5, 0], [Bb4, 0.16]], started: [[G4, 0], [D5, 0.1]] };
+  const play = (kind) => { const c = audio(); if (c.state !== 'running') return; const t = c.currentTime + 0.02; (cue[kind] || cue.finished).forEach(([m, dt, v]) => kalimba(m, t + dt, v)); };
+  // ---- the bands
+  const bands = { chiptune: 150, orchestra: 96, crazy: 128 };
+  const chords = [[62, 66, 69], [59, 62, 66], [55, 59, 62], [57, 61, 64]];   // D Bm G A
+  const motifs = { ultimate: [0, 1, 2, 1], coordinator: [0, 2, 1, 0], worker: [0, 1, 0, 2], scout: [2, 1, 2, 0], reviewer: [1, 0, 1, 2], lander: [0, 2, 0, 2], other: [0, 1, 2, 0] };
+  const setCrush = (amt) => { S.crush = amt; const steps = Math.max(2, Math.round(64 / (1 + amt * 6))), n = 1024, curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; curve[i] = Math.round(x * steps) / steps; } S.crusher.curve = curve; };
+  const next = (role, chord) => { const m = motifs[role] || motifs.other; const k = (S.motif[role] = ((S.motif[role] ?? -1) + 1) % m.length); return chord[m[k]]; };
+  const voice = (h, t, chord) => { const v = S.cfg?.agents; const role = h.role || 'other'; const root = chord[0];
+    if (v === 'chiptune') {
+      if (h.kind === 'tool') { const n = next(role, chord) + 12;
+        if (h.tool === 'edit') { osc('pulse', n + 12, t, 0.05, 0.08, null, { duty: 0.125 }); osc('pulse', n + 17, t + 0.06, 0.12, 0.08, null, { duty: 0.125 }); }
+        else if (h.tool === 'bash') { osc('triangle', root - 12, t, 0.08, 0.2); noise(t, 0.03, 0.08, 'highpass', 4000); }
+        else osc('pulse', n, t, 0.06, 0.04, null, { duty: 0.5 }); }
+      else if (h.kind === 'commit') { osc('pulse', 83, t, 0.08, 0.1, null, { duty: 0.25 }); osc('pulse', 88, t + 0.08, 0.35, 0.1, null, { duty: 0.25 }); }
+      else if (h.kind === 'start') [0, 4, 7, 12, 16, 19].forEach((d, i) => osc('pulse', root + 12 + d, t + i * 0.05, 0.06, 0.07, null, { duty: 0.25 }));
+      else if (h.kind === 'stop') osc('triangle', root - 12, t, 0.2, 0.15);
+      else if (h.kind === 'failed') { osc('pulse', 50, t, 0.3, 0.1, null, { duty: 0.5, slide: 6 }); noise(t, 0.1, 0.1, 'lowpass', 600); }
+    } else if (v === 'orchestra') {
+      const inst = { ultimate: ['sawtooth', 0, 0.08, 1800, 0.06], coordinator: ['sawtooth', -12, 0.08, 900, 0.07], worker: ['triangle', 12, 0.003, 4000, 0.09],
+        scout: ['sine', 12, 0.04, 6000, 0.08], reviewer: ['sine', 12, 0.002, 8000, 0.1], lander: ['sawtooth', 0, 0.03, 1400, 0.07], other: ['triangle', 0, 0.01, 3000, 0.06] }[role] || ['triangle', 0, 0.01, 3000, 0.06];
+      const [type, oct, att, cut, peak] = inst;
+      if (h.kind === 'tool') { const n = next(role, chord) + oct; const dur = h.tool === 'edit' ? 0.5 : h.tool === 'bash' ? 0.12 : 0.25;
+        osc(type, n, t, dur, peak, null, { attack: att, filter: cut, vibrato: role === 'scout' }); if (role === 'reviewer') osc('sine', n + 24, t, 0.08, peak * 0.3); }
+      else if (h.kind === 'start') chord.forEach((n, i) => osc(type, n + oct, t + i * 0.07, 0.6, peak * 0.8, null, { attack: 0.05, filter: cut }));
+      else if (h.kind === 'stop') [...chord].reverse().forEach((n, i) => osc(type, n + oct - 12, t + i * 0.07, 0.6, peak * 0.7, null, { attack: 0.05, filter: cut }));
+      else if (h.kind === 'commit') { osc('triangle', 73, t, 0.18, 0.08); osc('triangle', 74, t + 0.18, 0.5, 0.09); }
+      else if (h.kind === 'failed') [59, 62, 65, 68].forEach((n) => osc('sawtooth', n, t, 0.9, 0.05, null, { attack: 0.05, filter: 1200 }));
+    } else if (v === 'crazy') {
+      const d = S.crusher; setCrush(Math.min(1, S.crush + (h.kind === 'tool' ? 0.06 : 0)));
+      if (h.kind === 'tool') {
+        if (h.tool === 'bash') noise(t, 0.12, 0.25, 'bandpass', 1800, d);
+        else if (h.tool === 'edit') osc('sawtooth', root - 12 + [0, 12, 0, 7][S.step % 4], t, 0.14, 0.12, d, { filter: 300, sweep: 2600, q: 12 });
+        else if (h.tool === 'browser') osc('sine', 96, t, 0.12, 0.12, d, { slide: -36 });
+        else noise(t, 0.03, 0.08, 'highpass', 8000, d); }
+      else if (h.kind === 'start') { osc('sine', 40, t, 0.25, 0.4, d, { slide: -12 }); }
+      else if (h.kind === 'stop') noise(t, 0.2, 0.1, 'highpass', 5000, d);
+      else if (h.kind === 'commit') osc('square', root + 12, t, 0.2, 0.08, d, { filter: 2000 });
+      else if (h.kind === 'failed') { setCrush(1); noise(t, 0.4, 0.3, 'lowpass', 900, d); osc('sawtooth', 38, t, 0.4, 0.2, d, { slide: -5 }); }
+    }
+    if (h.kind === 'landed' && !(S.cfg && !S.cfg.muted && !S.cfg.off.includes('landed'))) cue.landed.forEach(([m, dt, vv]) => kalimba(m, t + dt, vv));
+  };
+  const tick = () => { if (!S.band) return; const c = S.ctx; const spb = 60 / bands[S.band] / 4;
+    while (S.nextAt < c.currentTime + 0.1) { const t = S.nextAt; const chord = chords[Math.floor(S.step / 16) % 4];
+      for (const h of S.queue.splice(0, 3)) voice(h, t, chord);
+      if (S.band === 'crazy' && S.crush > 0) setCrush(Math.max(0, S.crush - 0.01));
+      if (S.demo.length) while (S.demo.length && S.demo[0][0] <= S.step - S.demoStart) S.queue.push(S.demo.shift()[1]);
+      S.step++; S.nextAt += spb; } };
+  const startBand = () => { const v = S.cfg?.agents; if (!v || S.band === v) return; const c = audio(); S.band = v; S.step = 0; S.nextAt = c.currentTime + 0.05; clearInterval(S.timer); S.timer = setInterval(tick, 25); };
+  const stopBand = () => { S.band = null; clearInterval(S.timer); S.queue = []; S.demo = []; };
+  Ultimate.on('agents', (raw) => { if (!S.cfg?.agents || quiet()) return; const h = JSON.parse(raw); startBand(); if (S.queue.length < 24) S.queue.push(h); });
+  // the demo: about 40 s of a scripted feature (in sixteenths)
+  const demoScript = () => { const out = [], at = (s, h) => out.push([s, h]); let s = 0;
+    at(s, { kind: 'start', role: 'coordinator' }); for (let i = 0; i < 6; i++) at(s += 3, { kind: 'tool', role: 'coordinator', tool: 'read' });
+    at(s += 4, { kind: 'start', role: 'scout' }); for (let i = 0; i < 8; i++) at(s += 2, { kind: 'tool', role: 'scout', tool: i % 3 ? 'read' : 'browser' }); at(s += 2, { kind: 'stop', role: 'scout' });
+    at(s += 4, { kind: 'start', role: 'worker' }); at(s, { kind: 'start', role: 'worker' });
+    for (let i = 0; i < 28; i++) at(s += 2, { kind: 'tool', role: 'worker', tool: ['read', 'edit', 'edit', 'bash'][i % 4] });
+    at(s += 2, { kind: 'commit' }); at(s += 6, { kind: 'failed' });
+    for (let i = 0; i < 10; i++) at(s += 2, { kind: 'tool', role: 'worker', tool: i % 2 ? 'bash' : 'edit' }); at(s += 2, { kind: 'commit' }); at(s += 2, { kind: 'stop', role: 'worker' });
+    at(s += 4, { kind: 'start', role: 'reviewer' }); for (let i = 0; i < 10; i++) at(s += 3, { kind: 'tool', role: 'reviewer', tool: 'read' }); at(s += 2, { kind: 'stop', role: 'reviewer' });
+    at(s += 4, { kind: 'start', role: 'lander' }); for (let i = 0; i < 4; i++) at(s += 3, { kind: 'tool', role: 'lander', tool: 'bash' });
+    at(s += 4, { kind: 'landed' }); at(s += 2, { kind: 'stop', role: 'lander' }); at(s += 4, { kind: 'stop', role: 'coordinator' }); return out; };
+  Ultimate.actions['sounds-demo'] = async () => { await load(); if (!S.cfg.agents) { S.cfg.agents = 'chiptune'; choose('sounds-agents', 'chiptune'); }
+    audio().resume(); startBand(); S.demoStart = S.step; S.demo = demoScript(); };
+  // ---- notifications, claimed by one tab, and the narrator
+  const claim = async (id) => { const key = 'ultimate-sound:' + id;
+    const take = () => { if (localStorage.getItem(key)) return false; localStorage.setItem(key, String(Date.now())); return true; };
+    const ok = navigator.locks ? await navigator.locks.request(key, { ifAvailable: true }, (l) => (l ? take() : false)) : take();
+    Object.keys(localStorage).filter((k) => k.startsWith('ultimate-sound:') && Date.now() - +localStorage.getItem(k) > 600000).forEach((k) => localStorage.removeItem(k)); return ok; };
+  const spoken = (t) => { const line = (t || '').split('\\n')[0].trim().replace(/[.:]+$/, ''); if (!line) return ''; const p = line.split(/\\s+/); return p.length > 8 ? p.slice(0, 8).join(' ') + '…' : line; };
+  const words = ['Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'], count = (n, noun) => (words[n - 2] || n) + ' ' + noun;
+  const list = (ns) => (ns.length < 3 ? ns.join(' and ') : ns.slice(0, -1).join(', ') + ', and ' + ns.at(-1));
+  const say = { input: (cs) => (cs.length > 1 ? count(cs.length, 'questions') + ' for you.' : cs[0].subject ? cs[0].subject + ' needs your answer.' : 'Ultimate has a question.'),
+    failed: () => 'Ultimate stopped with an error.',
+    landed: (cs) => { const ns = cs.map((c) => c.subject).filter(Boolean); if (cs.length === 1) return ns.length ? 'Landed: ' + ns[0] + '.' : 'Work landed.';
+      return cs.length > 3 || ns.length < cs.length ? count(cs.length, 'branches') + ' landed.' : count(cs.length, 'branches') + ' landed: ' + list(ns) + '.'; },
+    started: (cs) => (cs.length === 1 && cs[0].subject ? 'Started: ' + cs[0].subject + '.' : count(cs.length, 'new branches') + ' started.') };
+  Ultimate.narrationLines = (cues) => ['input', 'failed', 'landed', 'started', 'finished'].flatMap((k) => { const of = cues.filter((c) => c.kind === k); return of.length ? [{ kind: k, text: say[k] ? say[k](of) : '' }] : []; });
+  let gathered = [], gatherTimer = null, speaking = Promise.resolve(); const cache = new Map();
+  const pcmUrl = (b64) => { const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); let pcm = raw;
+    if (raw.length > 12 && String.fromCharCode(...raw.slice(0, 4)) === 'RIFF' && String.fromCharCode(...raw.slice(8, 12)) === 'WAVE') {
+      const dv = new DataView(raw.buffer); let p = 12, fmt = null; pcm = null;
+      while (p + 8 <= raw.length) { const id = String.fromCharCode(...raw.slice(p, p + 4)), n = dv.getUint32(p + 4, true); if (p + 8 + n > raw.length) throw new Error('truncated WAV');
+        if (id === 'fmt ') fmt = [dv.getUint16(p + 8, true), dv.getUint16(p + 10, true), dv.getUint32(p + 12, true), dv.getUint16(p + 22, true)];
+        if (id === 'data') pcm = raw.slice(p + 8, p + 8 + n); p += 8 + n + (n % 2); }
+      if (!fmt || fmt[0] !== 1 || fmt[1] !== 1 || fmt[2] !== 24000 || fmt[3] !== 16 || !pcm) throw new Error('not 24 kHz mono PCM16'); }
+    const h = new DataView(new ArrayBuffer(44)), w = (o, s) => [...s].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
+    w(0, 'RIFF'); h.setUint32(4, 36 + pcm.length, true); w(8, 'WAVE'); w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true); h.setUint32(24, 24000, true); h.setUint32(28, 48000, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, pcm.length, true);
+    return URL.createObjectURL(new Blob([h.buffer, pcm], { type: 'audio/wav' })); };
+  const fetchVoice = async (text) => { const c = S.cfg; if (c.voice === 'off') return null; const key = c.voice + ':' + c.speech + ':' + text; if (cache.has(key)) return cache.get(key);
+    let r; const deadline = Date.now() + 20000;
+    if (c.voice === 'local') r = await post('/api/narrate', { text });
+    else if (c.speech === 'openai' || c.speech === 'gemini') { const sp = await fetch('/api/speech').then((x) => x.json()); r = await post('/api/speak', { text, voice: c.speech === 'openai' ? sp.openaiVoice : sp.geminiVoice }); }
+    else return null;
+    if (r.error) throw new Error(r.error); const base = c.voice === 'local' ? '/api/narrate?id=' : '/api/speak?id=';
+    for (;;) { await new Promise((ok) => setTimeout(ok, 250)); if (Date.now() > deadline) throw new Error('No audio in 20 s.');
+      const s = await fetch(base + r.id).then((x) => x.json()); if (s.pending) continue; if (s.error) throw new Error(s.error);
+      const url = pcmUrl(s.pcm); cache.set(key, url); if (cache.size > 50) cache.delete(cache.keys().next().value); return url; } };
+  const speakLine = (text) => (speaking = speaking.then(async () => {
+    try { const url = await fetchVoice(text); if (url) { const a = new Audio(url); a.volume = Math.min(1, vol() + 0.1); await new Promise((ok) => { a.onended = ok; a.onerror = ok; a.play().catch(ok); }); return; } } catch (e) { console.warn('narrator:', e.message); }
+    await new Promise((ok) => { if (!window.speechSynthesis) return ok(); const u = new SpeechSynthesisUtterance(text); u.onend = ok; u.onerror = ok; speechSynthesis.speak(u); }); }));
+  const flush = () => { gatherTimer = null; const cues = gathered; gathered = []; for (const l of Ultimate.narrationLines(cues)) if (l.text) speakLine(l.text); };
+  Ultimate.on('sound', async (raw) => { const ev = JSON.parse(raw); if (!S.cfg) await load(); const c = S.cfg; if (c.muted) return;
+    const narrate = c.narrator && document.documentElement.dataset.live !== undefined && Date.now() > S.quietUntil - 3000 + 1000 && (ev.kind !== 'started' || c.branches);
+    const sound = ev.kind !== 'started' && !c.off.includes(ev.kind) && !quiet() && interacted;
+    if (!sound && !narrate) return; if (!(await claim(ev.id))) return;
+    if (sound) play(ev.kind);
+    if (narrate && ev.kind !== 'finished') { gathered.push({ kind: ev.kind, subject: spoken(ev.subject) }); if (!gatherTimer) gatherTimer = setTimeout(flush, 1500); } });
+  // ---- the popover from the status bar
+  Ultimate.actions['sounds-open'] = async (el) => { let o = document.getElementById('sounds-pop'); if (o) { o.remove(); return; } await load(); const c = S.cfg;
+    o = document.createElement('div'); o.id = 'sounds-pop';
+    const row = (k, label) => '<div class=\"sp-n\"><label><input type=\"checkbox\" data-k=\"off-' + k + '\"' + (c.off.includes(k) ? '' : ' checked') + '> ' + label + '</label><button type=\"button\" data-play=\"' + k + '\" aria-label=\"Play ' + label + '\">▶</button></div>';
+    o.innerHTML = '<label class=\"sp-head\"><input type=\"checkbox\" data-k=\"on\"' + (c.muted ? '' : ' checked') + '> <b>Sounds</b></label>'
+      + '<label class=\"sp-vol\">Volume <input type=\"range\" min=\"0\" max=\"100\" data-k=\"volume\" value=\"' + c.volume + '\"></label>'
+      + row('input', 'Needs input') + row('finished', 'Finished') + row('failed', 'Failed') + row('landed', 'Landed')
+      + '<hr><label><input type=\"checkbox\" data-k=\"narrator\"' + (c.narrator ? ' checked' : '') + '> Narrator</label>'
+      + '<label class=\"sp-sub\"><input type=\"checkbox\" data-k=\"branches\"' + (c.branches ? ' checked' : '') + '> Announce new branches</label>'
+      + '<hr><label><input type=\"checkbox\" data-k=\"agents\"' + (c.agents ? ' checked' : '') + '> Sound of agents</label>'
+      + '<div class=\"sp-sub sp-variants\">' + ['chiptune', 'orchestra', 'crazy'].map((v) => '<label><input type=\"radio\" name=\"sp-variant\" value=\"' + v + '\"' + ((c.agents || 'chiptune') === v ? ' checked' : '') + '> ' + v[0].toUpperCase() + v.slice(1) + '</label>').join('') + '</div>'
+      + '<button type=\"button\" class=\"sp-demo\" data-demo>Start demo</button>' + (c.agents && !interacted ? '<div class=\"sp-wake\">Click anywhere to start audio</div>' : '');
+    document.body.appendChild(o); const r = el.getBoundingClientRect(); o.style.bottom = (innerHeight - r.top + 6) + 'px'; o.style.right = Math.max(8, innerWidth - r.right) + 'px';
+    o.addEventListener('click', (e) => { const p = e.target.closest('[data-play]'); if (p) { audio().resume().then(() => play(p.dataset.play)); } if (e.target.closest('[data-demo]')) Ultimate.actions['sounds-demo'](); });
+    o.addEventListener('input', (e) => { const t = e.target, k = t.dataset.k;
+      if (k === 'on') { c.muted = !t.checked; post('/api/sounds-toggle', {}); }
+      else if (k === 'volume') { c.volume = t.value; choose('sounds-volume', t.value); if (S.out) S.out.gain.value = vol(); }
+      else if (k && k.startsWith('off-')) { const n = k.slice(4); c.off = t.checked ? c.off.filter((x) => x !== n) : [...c.off, n]; choose('sounds-off-' + n, t.checked ? '' : 'off'); }
+      else if (k === 'narrator' || k === 'branches') { c[k] = t.checked; choose('sounds-' + k, t.checked ? 'on' : ''); }
+      else if (k === 'agents') { const v = t.checked ? (o.querySelector('[name=sp-variant]:checked')?.value || 'chiptune') : ''; c.agents = v; choose('sounds-agents', v); if (!v) stopBand(); }
+      else if (t.name === 'sp-variant' && c.agents) { c.agents = t.value; choose('sounds-agents', t.value); stopBand(); startBand(); } });
+    setTimeout(() => document.addEventListener('click', function off(e) { if (!o.contains(e.target) && !e.target.closest('[data-action=sounds-open]')) { o.remove(); document.removeEventListener('click', off); } }), 0); };
+})();")
+
+(defcss ".sounds-status{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:0}.sounds-status:hover{color:var(--foreground)}
+#sounds-pop{position:fixed;z-index:50;display:flex;flex-direction:column;gap:7px;width:16rem;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--popover,var(--card));box-shadow:0 6px 20px rgba(0,0,0,.2);font-size:12px;color:var(--foreground)}
+#sounds-pop label{display:flex;align-items:center;gap:6px}#sounds-pop hr{border:0;border-top:1px solid var(--border);margin:2px 0}
+#sounds-pop .sp-n{display:flex;align-items:center;justify-content:space-between}#sounds-pop .sp-n button{border:0;background:transparent;color:var(--muted-foreground);cursor:pointer;font-size:10px}
+#sounds-pop .sp-sub{padding-left:18px;color:var(--muted-foreground)}#sounds-pop .sp-variants{display:flex;gap:10px}
+#sounds-pop .sp-vol{color:var(--muted-foreground)}#sounds-pop .sp-vol input{flex:1}
+#sounds-pop .sp-demo{align-self:flex-start;border:1px solid var(--border);background:transparent;color:var(--foreground);border-radius:6px;padding:3px 8px;cursor:pointer;font:inherit}
+#sounds-pop .sp-wake{color:var(--muted-foreground);font-style:italic}")

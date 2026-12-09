@@ -1,0 +1,6 @@
+; Replies for tests/sounds.sh (the scripted provider).
+(ultimate
+  "Here is the answer."
+  "```call\n(read \"a.txt\")\n```"
+  "Read it."
+  "@error-always")
