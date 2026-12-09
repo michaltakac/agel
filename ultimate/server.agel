@@ -59,6 +59,7 @@
             (def *listener* l)
             (def *url* (say (list "http://127.0.0.1:" (net/port l))))
             (io/print (say (list "Ultimate: " *url* "\n")))
+            (fs/write (path-join *home* "storage.lock") *url*)   ; restore refuses while this answers
             (fire 'boot *url*)
             (open-window (say (list "http://ultimate.localhost:" (net/port l))))
             (web-loop 0 (clock/ms))))))))
@@ -98,6 +99,7 @@
             (web-loop (if tick now last-tick) (if (< 15000 (- now last-beat)) now last-beat))))))))
 
 (def close-everything (fn ()
+  (with-handler (* p) nil (fs/remove (path-join *home* "storage.lock")))
   (each (fn (h) (net/close h)) (map-keys *conns*))
   (net/close *listener*)))
 
@@ -155,13 +157,20 @@
         (map-keys *held*))))
 ; POST routes extensions add (MCP endpoints and the like): path -> (fn (request) answer).
 (def *ext-post-routes* (dict))
+; (defquerypage key f): "/?key=…" is f's whole page (ShowMe's walkthrough), not the app.
+(def *query-pages* nil)
+(def defquerypage (fn (key f) (def *query-pages* (append *query-pages* (list (list key *current-ext* f))))))
+(def query-page (fn (request)
+  (let ((q (get-or request 'query (dict))))
+    (let ((hit (find-first (fn (x) (if (has-key? q (car x)) (ext-on? (second x)) #f)) *query-pages*)))
+      (if hit ((third hit) request) nil)))))
 (def defpostroute (fn (path f) (def *ext-post-routes* (assoc *ext-post-routes* path f))))
 
 (def route (fn (h request)
   (let ((method (get request 'method)) (path (get request 'path)))
     (if (not (admitted? request)) (json-response 403 (dict "error" "Forbidden"))
     (if (has-key? *static* path) (let ((s (get *static* path))) (response 200 (car s) (second s) "Cache-Control: max-age=3600\r\n"))
-    (if (= path "/") (html-response (render-page (page-from-query (start-page request) (get request 'query))))
+    (if (= path "/") (or2 (query-page request) (html-response (render-page (page-from-query (start-page request) (get request 'query)))))
     (if (= path "/events") (open-stream h request)
     (if (= path "/api/state") (json-response 200 (state-summary))
     (if (if (= method "GET") (has-key? *ext-routes* path) #f) ((get *ext-routes* path) request)

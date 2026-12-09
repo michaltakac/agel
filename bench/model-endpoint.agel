@@ -131,8 +131,31 @@
   (str (list "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse))))
 (def login-path? (fn (p) (any? (fn (x) (ends-with? p x)) (list "/systemone" "/codex/responses" "/wham/usage" "/deviceauth/usercode" "/deviceauth/token" "/oauth/token" "/login/device/code" "/login/oauth/access_token" "/copilot_internal/v2/token"))))
 
+; A cloud Worker (the protocol of ultimate/extensions/cloud.agel): sealed
+; objects in memory, each project's latest backup with the parent rule.
+(def *sync-objects* (dict))
+(def *sync-projects* (dict))
+(def sync-answer (fn (h request)
+  (let ((path (get request 'path)) (method (get request 'method)))
+    (if (not (= (or2 (header request "authorization") "") "Bearer cloud-token")) (net/send h (json-response 401 (dict "error" "unauthorized")))
+    (if (= path "/sync/register")
+        (net/send h (json-response 200 (dict "projects" (map-list (fn (k) (get *sync-projects* k)) (map-keys *sync-projects*)) "machines" (list))))
+    (if (starts-with? path "/sync/snapshots/")
+        (if (= method "PUT") (begin (def *sync-objects* (assoc *sync-objects* path (get request 'body))) (net/send h (json-response 200 (dict))))
+            (let ((o (get-or *sync-objects* path nil))) (if o (net/send h (text-response 200 o)) (net/send h (json-response 404 (dict "error" "no such object"))))))
+    (if (starts-with? path "/sync/backups/")
+        (let ((parts (text/split (text-after path "/sync/backups/") "/")) (b (with-handler (* p) (dict) (json-parse (get request 'body)))))
+          (let ((p (car parts)) (id (second parts)))
+            (let ((latest (get-or (get-or *sync-projects* p (dict)) "latest" nil)))
+              (if (if latest (if (get-or b "force" #f) #f (not (= (get latest "id") (get-or b "parent" nil)))) #f)
+                  (net/send h (json-response 409 (dict "error" (str (list (get latest "machine") " backed up this project after your last backup")) "latest" latest)))
+                  (let ((new (dict "id" id "machine" (get b "machine") "at" (get b "createdAt") "bytes" (get b "bytes") "uploaded" (get b "uploaded") "parent" (get-or b "parent" nil))))
+                    (def *sync-projects* (assoc *sync-projects* p (dict "hash" p "key" (get b "key") "name" (get b "name") "latest" new)))
+                    (net/send h (json-response 200 (dict "latest" new))))))))
+        (net/send h (json-response 404 (dict))))))))))
 (def answer (fn (h request)
   (def *served* (+ *served* 1))
+  (if (starts-with? (get request 'path) "/sync/") (sync-answer h request)
   (let ((body (with-handler (* p) (dict) (json-parse (get request 'body)))))
     ; a Web Push service: records each push's headers; /push/gone is a dropped subscription
     (if (starts-with? (get request 'path) "/push/")
@@ -152,9 +175,8 @@
           (def *calls* (+ *calls* 1))
           (def *request-bytes* (+ *request-bytes* (size (get request 'body))))
           (net/send h (str (list "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
-                                 "Content-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse)))))))))))
+                                 "Content-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse))))))))))))
   (net/close h)))
-
 (def *bufs* (dict))
 (def serve (fn (l)
   (let ((ready (io/wait (cons l (map-keys *bufs*)) nil)))

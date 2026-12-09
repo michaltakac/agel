@@ -84,6 +84,12 @@
     (if (nil? line) nil (begin (def *cdp* (assoc *cdp* 'answers (dissoc (get *cdp* 'answers) id))) line)))))
 
 (def js-wait-el "const $w = async (s) => { const t = Date.now(); for (;;) { const el = document.querySelector(s); if (el) return el; if (Date.now() - t > 30000) throw new Error('nothing matches ' + s + ' after 30 s'); await new Promise((r) => setTimeout(r, 50)); } };")
+; Controls by what a person sees: kind, label and row text. The browser
+; tool's snapshot and act steps and ShowMe's runner share it, so a route
+; saved from a snapshot is one the replay can find. find matches the exact
+; label, then the label with numbers ignored when the kind matches, then
+; the kind on the same row; a given row must match in every case.
+(def ui-js "window.__ui = window.__ui || (() => { const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; }; const label = (el) => (el.getAttribute('aria-label') || el.getAttribute('title') || el.placeholder || el.innerText || el.value || el.name || '').trim().replace(/\\s+/g, ' ').slice(0, 80); const kind = (el) => el.getAttribute('role') || (el.tagName === 'INPUT' ? 'input:' + (el.type || 'text') : el.tagName.toLowerCase()); const row = (el) => { const r = el.parentElement && el.parentElement.closest('.entry,.ext-row,li,tr,.card,.option,.question,.row,[role=row],[role=listitem]'); return r ? r.innerText.trim().replace(/\\s+/g, ' ').slice(0, 80) : ''; }; const controls = () => [...document.querySelectorAll('button,a[href],input,select,textarea,summary,[data-post],[data-nav],[role=button],[role=tab],[role=menuitem],[contenteditable=true]')].filter(visible); const norm = (t) => t.replace(/[0-9]+/g, '#'); const find = (spec) => { const cs = controls(); const rowOk = (el) => !spec.row || row(el).includes(spec.row); let m = cs.filter((el) => label(el) === spec.label && (!spec.kind || kind(el) === spec.kind) && rowOk(el)); if (!m.length && spec.kind) m = cs.filter((el) => kind(el) === spec.kind && norm(label(el)) === norm(spec.label) && rowOk(el)); if (!m.length && spec.kind && spec.row) m = cs.filter((el) => kind(el) === spec.kind && rowOk(el)); return m[0] || null; }; const line = (el) => kind(el) + ' \"' + label(el) + '\"' + (row(el) ? ' · row \"' + row(el).slice(0, 50) + '\"' : '') + (el.disabled ? ' (disabled)' : '') + (el.checked ? ' (checked)' : ''); const act = (el, action, value) => { el.scrollIntoView({ block: 'center' }); if (action === 'fill') { el.focus(); if (el.isContentEditable) el.innerText = value || ''; else el.value = value || ''; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); } else if (action === 'select') { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); } else if (action === 'press') { el.focus(); for (const type of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, { key: value || 'Enter', bubbles: true })); if ((value || 'Enter') === 'Enter' && el.form) el.form.requestSubmit(); } else el.click(); }; return { visible, label, kind, row, controls, find, line, act }; })();")
 (def step-js (fn (step)
   (let ((op (text-of (car step))) (a (if (second step) (json-emit (text-of (second step))) "\"\"")) (b (if (third step) (json-emit (text-of (third step))) "\"\"")))
     (str (list "(async () => { " js-wait-el " "
@@ -91,9 +97,11 @@
                (if (= op "fill") (str (list "const el = await $w(" a "); el.focus(); el.value = " b "; el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); return 'filled';"))
                (if (= op "press") (str (list "const el = document.activeElement || document.body; for (const type of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, {key: " a ", bubbles: true})); if (" a " === 'Enter' && el.form) el.form.requestSubmit(); return 'pressed ' + " a ";"))
                (if (= op "wait") (str (list "await $w(" a "); return 'found ' + " a ";"))
+               (if (= op "snapshot") (str (list ui-js " return document.title + ' ' + location.search + '\\n' + __ui.controls().map(__ui.line).join('\\n');"))
+               (if (= op "act") (str (list ui-js " const spec = JSON.parse(" (json-emit (text-of (or2 (fourth step) "{}"))) "); spec.label = " a "; const t = Date.now(); let el; while (!(el = __ui.find(spec))) { if (Date.now() - t > 10000) throw new Error('no control labelled ' + " a "); await new Promise((r) => setTimeout(r, 50)); } __ui.act(el, spec.action || 'click', " b "); return (spec.action || 'click') + ' ' + __ui.line(el);"))
                (if (= op "eval") (str (list "const v = await (0, eval)(" a "); return v === undefined ? 'undefined' : (typeof v === 'string' ? v : JSON.stringify(v));"))
                (if (= op "until") (str (list "const t = Date.now(); for (;;) { if (await (0, eval)(" a ")) return 'true'; if (Date.now() - t > 30000) throw new Error('still false after 30 s: ' + " a "); await new Promise((r) => setTimeout(r, 50)); }"))
-                   (str (list "throw new Error('unknown step ' + " (json-emit op) ");")))))))) " })()")))))
+                   (str (list "throw new Error('unknown step ' + " (json-emit op) ");")))))))))) " })()")))))
 (def js-loaded "(async () => { const t = Date.now(); while (!(document.readyState === 'complete' && location.href !== 'about:blank')) { if (Date.now() - t > 30000) throw new Error('the page did not load in 30 s'); await new Promise((r) => setTimeout(r, 50)); } return document.title; })()")
 (def eval-params (fn (js) (dict "expression" js "awaitPromise" #t "returnByValue" #t)))
 (def eval-outcome (fn (line)
@@ -105,7 +113,7 @@
 
 (def browser-url (fn (u) (if (if (starts-with? u "/") #t (starts-with? u "?")) (cat *url* (if (starts-with? u "?") (cat "/" u) u)) u)))
 
-(deftool "browser" #f "- (browser url step...): drive a fresh headless page. Steps: (\"click\" sel) (\"fill\" sel text) (\"press\" key) (\"wait\" sel) (\"eval\" js) (\"until\" js) (\"viewport\" w h) (\"noshot\"). Answers each step and a screenshot."
+(deftool "browser" #f "- (browser url step...): drive a fresh headless page. Steps: (\"snapshot\") lists the controls by kind, label and row; (\"act\" label [value] [json]) acts on one by its label (json: {\"action\": \"click|fill|press|select\", \"kind\": …, \"row\": …}); (\"click\" sel) (\"fill\" sel text) (\"press\" key) (\"wait\" sel) (\"eval\" js) (\"until\" js) (\"viewport\" w h) (\"noshot\"). Answers each step and a screenshot."
   (fn (ctx args)
     (let ((url (browser-url (arg-text args 0 "browser")))
           (raw (map-list (fn (s) (if (= (type-of s) 'list) (if (= (car s) 'list) (cdr s) s) (list s))) (cdr args))))

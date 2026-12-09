@@ -19,13 +19,13 @@
 (def parse-options (fn (args opts)
   (if (empty? args) opts
       (let ((flag (car args)))
-        (if (member? flag '("--trust" "--stats" "--quiet" "--no-open"))
+        (if (member? flag '("--trust" "--stats" "--quiet" "--no-open" "--yes" "--dry-run"))
             (parse-options (cdr args) (assoc opts flag #t))
             (if (= flag "--input")
                 (parse-options (drop args 2) (assoc opts "--input" (append (get-or opts "--input" nil) (list (second args)))))
                 (if (starts-with? flag "--")
                     (parse-options (drop args 2) (assoc opts flag (second args)))
-                    (parse-options (cdr args) (assoc opts 'command flag)))))))))
+                    (parse-options (cdr args) (if (get-or opts 'command nil) (assoc opts 'args (append (get-or opts 'args nil) (list flag))) (assoc opts 'command flag))))))))))
 
 (def option (fn (name) (get *options* name)))
 
@@ -158,6 +158,12 @@
   (def *options* (parse-options args (dict)))
   (let ((mode (or2 (option 'command) "serve")))
     (if (= mode "self-test") (self-test)
+    (if (= mode "restore")
+        (begin
+          (def *project* (absolute (or2 (option "--project") ".")))
+          (def *home* (absolute (or2 (option "--home") (default-home))))
+          (def *user-dir* (or2 (option "--user-dir") (let ((home (env/get "HOME"))) (if home (cat home "/.ultimate") nil))))
+          (finish (cloud-restore (get-or *options* 'args nil))))
         (begin
           (boot)
           (if (= mode "replay")
@@ -167,4 +173,4 @@
                   (begin
                     (if (= (run-all) 'swap) (finish 75)
                         (finish (run-inputs (get-or *options* "--input" nil) 0))))
-                  (begin (run-all) (finish (serve-loop)))))))))))
+                  (begin (run-all) (finish (serve-loop))))))))))))

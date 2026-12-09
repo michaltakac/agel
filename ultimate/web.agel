@@ -166,7 +166,13 @@
 
 (def tail-text (fn (t n) (if (< n (size t)) (cat "…" (text-slice t (char-start t (- (size t) n)) (size t))) t)))
 
+; (defcardrow (fn (c call-id) html)): a row under a question card (ShowMe's walkthrough).
+(def *card-rows* nil)
+(def defcardrow (fn (f) (def *card-rows* (append *card-rows* (list (owned f))))))
+(def card-rows (fn (c id) (ext-render (live-fns *card-rows*) (list c id))))
 (def question-card (fn (c call result)
+  (cat (question-card-body c call result) (card-rows c (car call)))))
+(def question-card-body (fn (c call result)
   (let ((qs (with-handler (* p) nil (ask-questions (cdr (second call))))) (id (car call)))
     (if (some? result)
         (str (list "<div class=\"answered\"><div class=\"h\">↳ You answered</div>" (md (third result)) "</div>"))
@@ -597,7 +603,7 @@
   (if (nil? *palette-html*) (def *palette-html* (build-palette)) nil)
   *palette-html*))
 (def build-palette (fn ()
-  (str (list "<div class=\"overlay\" id=\"palette\" hidden><div class=\"palette\"><input placeholder=\"Run a command…\" data-filter=\"#palette-list\">"
+  (str (list "<div class=\"overlay\" id=\"palette\" data-showme-dismiss hidden><div class=\"palette\"><input placeholder=\"Run a command…\" data-filter=\"#palette-list\">"
              "<div class=\"list\" id=\"palette-list\">"
              (str (map-list (fn (g) (str (list "<div class=\"group\">" (e (car g)) "</div>"
                                                (str (map-list (fn (cmd) (str (list "<button class=\"item\"" (attr "data-run" (second cmd)) ">" (e (car cmd))
@@ -633,7 +639,7 @@
 (def render-getready (fn ()
   (let ((groups (filter (fn (g) (not (= (car g) "scripted"))) *model-groups*)))
     (let ((ready (find-first (fn (g) (car ((fourth g)))) groups)))
-      (str (list "<div class=\"overlay\"><form class=\"dialog\" data-form=\"/api/getready\"><button type=\"button\" class=\"close\" data-post=\"/api/dialog\" data-arg-name=\"\">✕</button>"
+      (str (list "<div class=\"overlay\" data-showme-dismiss><form class=\"dialog\" data-form=\"/api/getready\"><button type=\"button\" class=\"close\" data-post=\"/api/dialog\" data-arg-name=\"\">✕</button>"
                  "<div class=\"wordmark\">ULTIMATE</div><h2>Get ready</h2><div class=\"muted\">Two steps and Ultimate can start working in this folder.</div>"
                  "<div class=\"steps-box\"><div class=\"row\"><span class=\"" (if ready "ok" "warn") "\">" (if ready "✓" "!") "</span><span class=\"t\">Connect a model provider"
                  "<small>Use a subscription you have (Claude, ChatGPT, GitHub Copilot), an API key or a local model.</small></span></div>"

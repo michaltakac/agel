@@ -33,7 +33,10 @@
   (if (nil? name) #t
   (let ((x (find-first (fn (x) (= (car x) name)) *extensions*)))
     (let ((chosen (choice (cat "ext:" name) nil)))
-      (if (some? chosen) chosen (if x (third x) #t)))))))
+      (if (some? chosen) chosen
+          (let ((listed (fn (k) (let ((ex (get-or (if (= (type-of *settings*) 'map) *settings* (dict)) "extensions" nil)))
+                                  (if (= (type-of ex) 'map) (member? name (or2 (get-or ex k nil) nil)) #f)))))
+            (if (listed "enable") #t (if (listed "disable") #f (if x (third x) #t))))))))))
 ; Registrations carry their extension; one turned off drops out.
 (def owned (fn (f) (list *current-ext* f)))
 (def live-fns (fn (entries) (map-list second (filter (fn (x) (ext-on? (car x))) entries))))
@@ -146,8 +149,13 @@
   (let ((h (proc/spawn argv cwd stdin)))
     (def *jobs* (cons (dict 'h h 'out "" 'err "" 'done done) *jobs*))
     h)))
+; A done callback may start the next job (a backup's commit after its
+; upload): jobs started while polling join the ones still running.
 (def poll-jobs (fn ()
-  (def *jobs* (filter some? (map-list poll-job *jobs*)))))
+  (let ((current *jobs*))
+    (def *jobs* nil)
+    (let ((kept (filter some? (map-list poll-job current))))
+      (def *jobs* (append kept *jobs*))))))
 (def poll-job (fn (j)
   (let ((chunk (proc/read (get j 'h))))
     (let ((j2 (fields j (list 'out (cat (get j 'out) (get chunk 'out)) 'err (cat (get j 'err) (get chunk 'err))))))

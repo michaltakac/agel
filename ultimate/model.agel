@@ -133,7 +133,17 @@
                                                (conv-field id 'turns) 0))
                                   (conv-ids)))))
         (let ((reply (nth (get *script* key) given)))
-          (if (nil? reply) "(the script has no more replies)" reply)))))))
+          (if (nil? reply) "(the script has no more replies)"
+              (if (= reply "@follow") (follow-last-call c) reply))))))))
+; "@follow" in a script: the reply makes the call block the last tool result
+; names (as a model following showme_save's answer to verify does).
+(def follow-last-call (fn (c)
+  (let ((e (find-first (fn (e) (= (entry-role e) 'tool)) (conv-field c 'entries))))
+    (let ((t (if e (text-of (third (entry-payload e))) "")))
+      (let ((a (text/find t "```call" 0)))
+        (if (nil? a) "(nothing to follow)"
+            (let ((b (text/find t "```" (+ a 7))))
+              (cat "Following.\n" (text-slice t a (if b (+ b 3) (size t)))))))))))
 
 ; claude-code streams JSON lines: partial text deltas as they arrive, and
 ; one result line with the reply, usage and cost at the end. The partial

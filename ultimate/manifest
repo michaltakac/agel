@@ -64,4 +64,6 @@ extensions/documents.agel
 extensions/ui-log.agel
 extensions/page-agent.agel
 extensions/push.agel
+extensions/cloud.agel
+extensions/showme.agel
 main.agel

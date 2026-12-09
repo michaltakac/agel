@@ -19,5 +19,7 @@ AGEL_HOST="$host" sh "$here/recovery.sh"
 AGEL_HOST="$host" sh "$here/swap.sh"
 AGEL_HOST="$host" sh "$here/web.sh"
 AGEL_HOST="$host" sh "$here/ext.sh"
+AGEL_HOST="$host" sh "$here/cloud.sh"
+AGEL_HOST="$host" sh "$here/showme.sh"
 AGEL_HOST="$host" sh "$here/web-swap.sh"
 AGEL_HOST="$host" "$root/ultimate/ultimate" self-test
