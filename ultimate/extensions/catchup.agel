@@ -1,0 +1,64 @@
+; catchup: when an idle branch gets input, a note about new target commits
+; that touch files it changed goes in before it, as the original's lineage
+; catch-up: "N new commits on main overlap your checkout", each with its
+; conversation trailer and paths, and an isolated branch's behind count.
+; Other commits bring no note; nothing new means no note. A branch's
+; changed files are its checkout's diff from the target plus untracked
+; files, or, in the shared checkout, the files its edit and write calls
+; touched. The baseline (target sha, time) is set when the branch is made
+; and advanced at each input that reaches it idle.
+(defextension "catchup" "A note on resume about new target commits that overlap the branch's files." #t)
+
+(defrecord 'lineage-seen (fn (args) (set-conv (car args) 'seen-main (list (second args) (third args)))))
+(def target-sha (fn () (text/trim (git-out *project* (list "rev-parse" "--verify" "--quiet" (cat "refs/heads/" (lander-target)))))))
+(def see-target! (fn (c) (let ((sha (target-sha))) (if (= sha "") nil (commit (list 'lineage-seen c sha (clock/epoch-ms)))))))
+
+(def touched-paths (fn (c)
+  (dedupe (flatten1 (map-list (fn (e) (if (= (entry-role e) 'assistant)
+                                          (flatten1 (map-list (fn (call) (let ((form (second call))) (if (member? (text-of (car form)) (list "edit" "write")) (list (text-of (second form))) nil)))
+                                                              (second (entry-payload e))))
+                                          nil))
+                              (conv-field c 'entries))))))
+(def changed-paths (fn (c)
+  (let ((ws (conv-field c 'workspace)))
+    (if (if ws (fs/dir? (get ws 'dir)) #f)
+        (dedupe (append (lines (git-out (get ws 'dir) (list "diff" "--name-only" (str (list (or2 (get ws 'target) (get ws 'base)) "...HEAD")))))
+                        (lines (git-out (get ws 'dir) (list "ls-files" "--others" "--exclude-standard")))))
+        (touched-paths c)))))
+
+;; ((sha subject conversation paths) ...) of the commits in since..sha that touch paths
+(def overlapping-commits (fn (c since sha paths)
+  (if (empty? paths) nil
+      (let ((out (git-out *project* (append (list "log" "--first-parent" "--max-count=30" "--format=@@C@@%H@@F@@%s@@F@@%(trailers:key=Ultimate-Conversation,valueonly)@@F@@"
+                                                  "--name-only" "--no-renames" "--diff-merges=first-parent" "--invert-grep" (str (list "--grep=^Ultimate-Conversation: " c "$"))
+                                                  (str (list since ".." sha)) "--")
+                                            (map-list (fn (p) (cat ":(top,literal)" p)) (take paths 200))))))
+        (filter (fn (x) (some? x))
+                (map-list (fn (rec) (let ((f (text/split rec "@@F@@")))
+                                      (if (< (count f) 4) nil
+                                          (list (car f) (second f) (text/trim (third f)) (filter (fn (l) (not (= l ""))) (lines (text/trim (fourth f))))))))
+                          (filter (fn (r) (not (= (text/trim r) ""))) (text/split out "@@C@@"))))))))
+
+(def catchup-text (fn (c since sha)
+  (let ((overlaps (overlapping-commits c since sha (changed-paths c)))
+        (ws (conv-field c 'workspace)) (target (lander-target)))
+    (let ((behind (if (if ws (fs/dir? (get ws 'dir)) #f) (or2 (text->int (text/trim (git-out (get ws 'dir) (list "rev-list" "--first-parent" "--count" (str (list "HEAD.." sha)))))) 0) 0)))
+      (if (if (empty? overlaps) (= behind 0) #f) nil
+          (str (list (if (empty? overlaps) ""
+                         (str (list (count overlaps) (if (= (count overlaps) 30) "+" "") " new commits on " target " overlap your checkout:\n\n"
+                                    (unlines (map-list (fn (o) (str (list "- `" (text-slice (car o) 0 7) "` " (second o)
+                                                                          (let ((n (text->int (third o)))) (if (if n (conv-exists? n) #f) (str (list " · #" n " " (conv-title n))) (if n (str (list " · #" n)) "")))
+                                                                          " — " (text/join (map-list (fn (p) (str (list "`" p "`"))) (fourth o)) ", "))))
+                                                       overlaps))
+                                    (if (= behind 0) "" "\n\n"))))
+                     (if (= behind 0) "" (str (list "Your workspace is " behind " commits behind " target "; merge it before continuing."))))))))))
+
+(on 'conv (fn (c) (if (= (conv-field c 'kind) 'branch) (see-target! c) nil)))
+(on 'before-input (fn (c)
+  (if (if (= (conv-field c 'kind) 'branch) (not (busy? c)) #f)
+      (let ((since (conv-field c 'seen-main)) (sha (target-sha)))
+        (if (if since (if (= sha "") #f (not (= (car since) sha))) #f)
+            (let ((note (catchup-text c (car since) sha))) (if note (add-entry c 'system (list note)) nil))
+            nil)
+        (if (if since (= (car since) sha) #f) nil (see-target! c)))
+      nil)))

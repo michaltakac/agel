@@ -32,6 +32,7 @@
 
 (def input (fn (c text)
   (resume-for-input! c)
+  (fire 'before-input c)
   (let ((who (input-sender-line))) (add-entry c 'user (if who (list text who) (list text))))
   (fire 'input c)
   (if (conv-field c 'ready) nil (commit (list 'ready c #t)))
