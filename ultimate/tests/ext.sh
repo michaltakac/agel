@@ -33,7 +33,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 # Never the real logins: Claude Code's, the Codex CLI's and Pi's stay out.
 export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi"
 mkdir -p "$work/project" "$work/user" "$HOME"
-(cd "$work/project" && git init -q -b main && echo hi > a.txt && git add -A &&
+(cd "$work/project" && git init -q -b main && echo hi > a.txt && printf 'echo suite-passed\n' > suite-test.sh && git add -A &&
   git -c user.name=Agel -c user.email=agel@example.invalid commit -qm init)
 
 fail() { echo "ext: FAIL: $*"; for f in "$work"/*.out; do echo "--- $f"; tail -40 "$f"; done; exit 1; }
@@ -161,8 +161,8 @@ wait_for 'three two one' "$work/one-home/journal.agel"
 wait_for 'Use the echo server for the check' "$work/one-home/journal.agel"
 wait_for '┌' "$work/one.events"
 wait_for 'goal-end' "$work/one-home/journal.agel"
-wait_for 'test run 1 passed' "$work/one-home/journal.agel"
-wait_for 'Plain answer' "$work/one-home/journal.agel"
+wait_for 'Test run 1 passed' "$work/one-home/journal.agel"
+wait_for 'Committed.' "$work/one-home/journal.agel"
 # sender: who wrote each message, for the model
 post_as /api/submit '{"text": "Hi from my phone", "mode": "steer"}'
 wait_for 'Sender: Ada Lovelace <ada@example.com> · phone safari on ios · ' "$work/one-home/journal.agel"

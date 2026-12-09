@@ -2,7 +2,7 @@
 ; diagram, an MCP call, a background test, then plain answers.
 (ultimate
   "On it.\n```call\n(decide \"Use the echo server for the check\")\n(mcp \"echo\" \"echo\" \"{\\\"text\\\": \\\"one two three\\\"}\")\n```"
-  "The flow:\n\n```mermaid\ngraph TD\n  A[Start] --> B[Check]\n  B -- ok --> C[Done]\n```\n```call\n(test \"echo suite-passed\")\n(goal-done \"Checked the echo server.\")\n```"
+  "The flow:\n\n```mermaid\ngraph TD\n  A[Start] --> B[Check]\n  B -- ok --> C[Done]\n```\n```call\n(test \"sh suite-test.sh\")\n(goal-done \"Checked the echo server.\")\n```"
   "Noted the test result.\n```call\n(bash \"git -c user.name=T -c user.email=t@example.invalid commit -q --allow-empty -m trailer-check && git log -1 --format=%B\")\n```"
   "Committed."
   "Plain answer.")

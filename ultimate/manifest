@@ -39,7 +39,6 @@ extensions/dictation.agel
 extensions/share.agel
 extensions/shortcuts.agel
 extensions/compaction.agel
-extensions/tester.agel
 extensions/recall.agel
 extensions/watchdog.agel
 extensions/automations.agel
@@ -71,6 +70,7 @@ extensions/video.agel
 extensions/keep-warm.agel
 extensions/screen-recorder.agel
 extensions/commit-trailer.agel
+extensions/tester.agel
 extensions/sender.agel
 extensions/viewers.agel
 extensions/documents.agel

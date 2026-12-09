@@ -1,21 +1,199 @@
-; tester: runs an agent's tests as a background run. The call returns at
-; once; the result arrives as the conversation's next input, so steers and
-; follow-ups are not blocked while a long suite runs.
-(defextension "tester" "Background test runs whose result arrives as the next input." #t)
+; tester: an agent's tests as a durable background run (the original's).
+;
+; (test command [wait]) takes one test command, optionally behind timeout/env
+; wrappers or VAR=x assignments, with no &&, ;, pipes, redirects or
+; substitutions; anything else is refused with what to do instead. The run
+; is kept in the journal: its output goes to <home>/tester/<run>.log, a
+; restart (the web server) reruns it, and each waiting conversation gets the
+; result as its next input exactly once (concluded ones get nothing): passed
+; or failed, the exit code, the log path, up to 20 failing test lines and
+; the log's last lines. With wait the call blocks until the run ends or the
+; user steers. A run that prints nothing for 10 minutes is stopped and fails
+; (tester.idleTimeout in seconds in .ultimate/settings.json). An identical
+; request while a run goes joins it; a pass with the same key (the working
+; tree's snapshot, the command, the toolchain) is reused without a run.
+; bash refuses test commands unless the call gives a reason, and keeps each
+; override.
+(defextension "tester" "Durable background test runs whose result arrives as the next input; reuse of passes; bash refuses tests." #t)
 
-(def *test-runs* (dict))   ; id -> (conv command started)
+; ---- which commands are tests
+
+(def test-words '("test" "tests" "vitest" "jest" "pytest" "mocha" "ava" "tap"))
+(def test-runners '(("pnpm" "test") ("npm" "test") ("yarn" "test") ("bun" "test") ("cargo" "test") ("go" "test") ("nimble" "test") ("make" "test") ("make" "check") ("deno" "test") ("mix" "test")))
+(def shell-meta '("&&" "||" ";" "|" ">" "<" "$(" "`"))
+
+(def strip-wrappers (fn (words)
+  (if (empty? words) nil
+      (let ((w (car words)))
+        (if (if (contains? w "=") (not (starts-with? w "-")) #f) (strip-wrappers (cdr words))
+            (if (= w "env") (strip-wrappers (cdr words))
+                (if (= w "timeout") (strip-wrappers (if (empty? (cdr words)) nil (cdr (cdr words))))
+                    words)))))))
+(def test-script? (fn (w) (let ((b (lower-ascii (basename w)))) (if (contains? b "test") (if (ends-with? b ".sh") #t (if (ends-with? b ".ts") #t (if (ends-with? b ".js") #t (ends-with? b ".py")))) #f))))
+(def test-words? (fn (words)
+  (if (empty? words) #f
+      (let ((a (car words)) (b (if (empty? (cdr words)) "" (second words))))
+        (if (member? (list a b) test-runners) #t
+        (if (if (member? a '("pnpm" "npm" "yarn" "bun")) (if (= b "run") (starts-with? (if (< 2 (count words)) (third words) "") "test") (starts-with? b "test:")) #f) #t
+        (if (member? a '("vitest" "jest" "pytest" "mocha")) #t
+        (if (if (= a "node") (if (= b "--test") #t (test-script? b)) #f) #t
+        (if (if (member? a '("python" "python3")) (if (= b "-m") (member? (if (< 2 (count words)) (third words) "") '("pytest" "unittest")) (test-script? b)) #f) #t
+        (if (if (member? a '("sh" "bash")) (test-script? b) #f) #t
+        (if (test-script? a) #t #f)))))))))))
+(def command-words (fn (cmd) (filter (fn (w) (not (= w ""))) (text/split (text/trim cmd) " "))))
+(def test-command? (fn (cmd) (test-words? (strip-wrappers (command-words cmd)))))
+(def compound? (fn (cmd) (any? (fn (m) (contains? cmd m)) shell-meta)))
+;; Does a bash command run tests somewhere in it?
+(def runs-tests? (fn (cmd)
+  (any? (fn (part) (test-command? part))
+        (text/split (text/replace-all (text/replace-all (text/replace-all cmd "&&" ";") "||" ";") "|" ";") ";"))))
+
+(def test-refusal (fn (cmd)
+  (if (= (text/trim cmd) "") "test needs a command, e.g. (test \"npm test\")"
+  (if (compound? cmd) (if (runs-tests? cmd) "test takes one test command alone: no &&, ;, pipes, redirects or substitutions. Run the setup with bash first, then the test command alone with test (use the package manager's --dir or -C for another package)."
+                          "test takes one test command alone: no &&, ;, pipes, redirects or substitutions.")
+  (if (test-command? cmd) nil
+      (say (list "test runs test commands only (npm test, vitest, node --test, pytest, cargo test, sh tests/x.sh, ...), not " cmd ". Use bash for anything else.")))))))
+
+; ---- records
+
+;; 'test-runs: id -> (command cwd key started conv-list restarts)
+(defrecord 'test-run (fn (args) (put-in 'test-runs (car args) (list (second args) (third args) (fourth args) (fifth args) (list (nth args 5)) 0))))
+(defrecord 'test-join (fn (args) (let ((r (get (map-of 'test-runs) (car args)))) (if r (put-in 'test-runs (car args) (list (car r) (second r) (third r) (fourth r) (append (fifth r) (list (second args))) (nth r 5))) nil))))
+(defrecord 'test-restart (fn (args) (let ((r (get (map-of 'test-runs) (car args)))) (if r (put-in 'test-runs (car args) (list (car r) (second r) (third r) (fourth r) (fifth r) (+ 1 (nth r 5)))) nil))))
+(defrecord 'test-done (fn (args) (begin (put-in 'test-runs (car args) nil) (put-in 'test-results (car args) (list (second args) (third args))))))
+(defrecord 'test-cache (fn (args) (put-in 'test-cache (car args) (second args))))
+(defrecord 'test-override (fn (args) (set-st 'test-overrides (take-last (append (or2 (st 'test-overrides) nil) (list (car args))) 200))))
+
+(def test-dir (fn () (path-join *home* "tester")))
+(def test-log (fn (id) (path-join (test-dir) (say (list "run-" id ".log")))))
+(def idle-limit-ms (fn () (* 1000 (get-or *settings* "tester.idleTimeout" 600))))
+(def open-runs (fn () (filter (fn (id) (some? (get (map-of 'test-runs) id))) (map-keys (map-of 'test-runs)))))
+
+;; The working tree's snapshot (tracked, changed and untracked files through
+;; a temporary index), the command and the toolchain versions.
+(def tree-snapshot (fn (cwd)
+  (let ((r (proc/run (list "sh" "-c" "i=$(mktemp -u); trap 'rm -f \"$i\"' EXIT; GIT_INDEX_FILE=\"$i\" git add -A . >/dev/null 2>&1 && GIT_INDEX_FILE=\"$i\" git write-tree") cwd nil 60000)))
+    (if (= (get r 'code) 0) (text/trim (get r 'out)) nil))))
+(def toolchain (fn (cwd) (let ((r (proc/run (list "sh" "-c" "node --version 2>/dev/null || true") cwd nil 5000))) (text/trim (text-of (or2 (get r 'out) ""))))))
+(def test-key (fn (cwd cmd) (let ((tree (tree-snapshot cwd))) (if (nil? tree) nil (say (list tree " " (text/trim cmd) " " (toolchain cwd)))))))
+
+; ---- results
+
+(def failing-lines (fn (out)
+  (take (filter (fn (l) (let ((t (lower-ascii l)))
+                          (if (contains? t "fail") #t (if (contains? t "✗") #t (if (contains? t "✕") #t (if (starts-with? (text/trim t) "not ok") #t (contains? t "error:")))))))
+                (lines out))
+        20)))
+(def result-text (fn (id cmd code out ms note)
+  (str (list "[tester.result] Test run " id (if (= code 0) " passed" " failed") " in " (/ ms 1000) " s (exit " code ")\n$ " cmd
+             "\nLog: " (test-log id)
+             (if (= note "") "" (cat "\n" note))
+             (let ((fails (if (= code 0) nil (failing-lines out)))) (if (empty? fails) "" (cat "\nFailing:\n" (unlines fails))))
+             "\nLast lines:\n" (tail-text out 3000)))))
+
+(def deliver-result! (fn (id convs text)
+  (each (fn (c)
+          (if (if (conv-exists? c) (not (= (conv-field c 'status) 'concluded)) #f)
+              (with-sender "[tester]" (fn () (submit! c text (if (busy? c) "steer" "followUp"))))
+              nil))
+        (dedupe convs))))
+
+; ---- running
+
+(def *test-live* (dict))   ; id -> (handle out-size last-change-ms)
+(def launch-run! (fn (id)
+  (let ((r (get (map-of 'test-runs) id)))
+    (fs/mkdir (test-dir))
+    (let ((h (start-open-job (list "sh" "-c" (car r)) (second r)
+                             (fn (h out) (let ((live (get *test-live* id))) (if (if live (not (= (second live) (size out))) #f) (def *test-live* (assoc *test-live* id (list h (size out) (clock/epoch-ms)))) nil)))
+                             (fn (out err code) (finish-run! id (cat out err) code)))))
+      (def *test-live* (assoc *test-live* id (list h 0 (clock/epoch-ms))))))))
+
+(def finish-run! (fn (id out code)
+  (let ((r (get (map-of 'test-runs) id)) (live (get *test-live* id)))
+    (def *test-live* (dissoc *test-live* id))
+    (if (nil? r) nil
+        (let ((idle (if live (= (third live) -1) #f)))
+          (let ((written (with-handler (* p) #f (begin (fs/write (test-log id) out) #t)))
+                (code2 (if idle 124 code)))
+            (let ((code3 (if written code2 (if (= code2 0) 1 code2)))
+                  (after (if (= code2 0) (test-key (second r) (car r)) nil)))
+              (let ((note (str (list (if idle (say (list "Stopped: it printed nothing for " (/ (idle-limit-ms) 60000) " minutes (set tester.idleTimeout).")) "")
+                                     (if written "" " The log could not be written, so the run counts as failed.")
+                                     (if (< 0 (nth r 5)) " A restart ran the command again." "")
+                                     (if (= code3 0) (if (if after (= after (third r)) #f) "" " Not cached: files changed during the run.") "")))))
+                (let ((text (result-text id (car r) code3 out (- (clock/epoch-ms) (fourth r)) (text/trim note))))
+                  (if (if (= code3 0) (if after (= after (third r)) #f) #f) (commit (list 'test-cache (third r) (list id (car r)))) nil)
+                  (commit (list 'test-done id code3 text))
+                  (deliver-result! id (fifth r) text))))))))))
+
+(on 'tick (fn (now)
+  (each (fn (id) (let ((live (get *test-live* id)))
+                   (if (if live (if (< 0 (third live)) (< (idle-limit-ms) (- now (third live))) #f) #f)
+                       (begin (def *test-live* (assoc *test-live* id (list (car live) (second live) -1))) (proc/kill (car live)))
+                       nil)))
+        (map-keys *test-live*))))
+
+;; After a restart: runs that never finished run again.
+(on 'boot (fn (url)
+  (each (fn (id) (if (has-key? *test-live* id) nil (begin (commit (list 'test-restart id)) (launch-run! id)))) (open-runs))))
+
 (def *test-next* 0)
-(deftool "test" #f "- (test command): run a test command in the background; you get the result as a later input, so finish your turn or keep working meanwhile."
+(def next-run-id (fn () (+ 1 (fold (fn (m k) (if (< m k) k m)) 0 (append (map-keys (map-of 'test-runs)) (map-keys (map-of 'test-results)))))))
+
+(def start-test! (fn (c cwd cmd)
+  (let ((key (test-key cwd cmd)))
+    (let ((cached (if key (get (map-of 'test-cache) key) nil))
+          (joined (if key (find-first (fn (id) (= (third (get (map-of 'test-runs) id)) key)) (open-runs)) nil)))
+      (if cached (list 'reused cached)
+          (if joined (begin (commit (list 'test-join joined c)) (list 'joined joined))
+              (let ((id (next-run-id)))
+                (commit (list 'test-run id cmd cwd (or2 key (say (list "unkeyed " id))) (clock/epoch-ms) c))
+                (launch-run! id)
+                (list 'started id))))))))
+
+(def run-status (fn (id)
+  (let ((r (get (map-of 'test-runs) id)))
+    (if (nil? r) "" (say (list "Test run " id " is still going (" (/ (- (clock/epoch-ms) (fourth r)) 1000) " s). Log: " (test-log id) "\nLast lines:\n"
+                               (with-handler (* p) "" (tail-text (or2 (get-or (find-first (fn (j) (= (get j 'h) (car (get *test-live* id)))) *jobs*) 'out "") "") 1500))
+                               "\nThe result comes as your next input."))))))
+
+(def user-turns (fn (c) (count (filter (fn (en) (= (entry-role en) 'user)) (conv-field c 'entries)))))
+
+(deftool "test" #f "- (test command [wait]): run one test command (npm test, vitest, node --test, pytest, cargo test, sh tests/x.sh, ...) as a background run; the result (passed or failed, failing lines, log path) comes as your next input. (test command #t) waits for it unless the user steers. A pass on the same files is reused."
   (fn (ctx args)
-    (let ((command (arg-text args 0 "test")) (c (get ctx 'conv)))
-      (def *test-next* (+ *test-next* 1))
-      (let ((id *test-next*) (started (clock/ms)))
-        (start-job (list "/bin/sh" "-c" command) (get ctx 'cwd) nil
-                   (fn (out err code)
-                     (def *test-runs* (dissoc *test-runs* id))
-                     (deliver-later c (str (list "[test run " id (if (= code 0) " passed" " failed") " in " (/ (- (clock/ms) started) 1000) " s]\n$ " command "\n"
-                                         (tail-text (cat out err) 6000) "\n[exit " code "]")))))
-        (def *test-runs* (assoc *test-runs* id (list c command started)))
-        (ok (say (list "Test run " id " started in the background. Its result comes as a later input.")))))))
+    (let ((cmd (text/trim (arg-text args 0 "test"))) (c (get ctx 'conv)) (wait (member? #t (cdr args))))
+      (let ((problem (test-refusal cmd)))
+        (if problem (fail problem)
+            (let ((s (start-test! c (get ctx 'cwd) cmd)))
+              (if (= (car s) 'reused)
+                  (ok (say (list "Reused: test run " (car (second s)) " passed on these same files with the same command.")))
+                  (let ((id (second s)))
+                    (if (not wait)
+                        (ok (say (list (if (= (car s) 'joined) "Joined test run " "Test run ") id (if (= (car s) 'joined) ", already going" " started in the background")
+                                       ". Its result comes as your next input. Log: " (test-log id))))
+                        (let ((turns (user-turns c)))
+                          (pending (dict 'handle nil
+                                         'poll (fn ()
+                                                 (let ((done (get (map-of 'test-results) id)))
+                                                   (if done (list "The run ended; its result comes as your next input." #f)
+                                                       (if (< turns (user-turns c)) (list (run-status id) #f) nil))))))))))))))))
 (grant "test" '("coordinator" "worker" "ultimate"))
-(defstatus (fn () (let ((n (count (map-keys *test-runs*)))) (if (= n 0) "" (say (list "<span>⧗ " n " test run" (if (= n 1) "" "s") "</span>"))))))
+
+; ---- bash refuses test commands without a reason
+
+(def *tester-bash-run* (get (get *tools* "bash") 'run))
+(deftool "bash" (get (get *tools* "bash") 'safe) (cat (get (get *tools* "bash") 'doc) " A command that runs tests is refused unless you add a reason as (bash command \"testReason: why\"); prefer the test tool.")
+  (fn (ctx args)
+    (let ((cmd (text-of (or2 (car args) ""))) (reason (find-first (fn (a) (if (= (type-of a) 'string) (starts-with? a "testReason:") #f)) (cdr args))))
+      (if (if (ext-on? "tester") (runs-tests? cmd) #f)
+          (if (nil? reason)
+              (fail (if (if (not (compound? cmd)) (test-command? cmd) #f)
+                        (say (list "Run tests with the test tool: (test \"" (text/trim cmd) "\"). If bash must run them, add a reason: (bash \"" (text/trim cmd) "\" \"testReason: why\")."))
+                        "This runs tests: run the test command alone with the test tool (use the package manager's --dir or -C for another package), the rest with bash. If bash must run it, add (bash command \"testReason: why\")."))
+              (begin (commit (list 'test-override (list (get ctx 'conv) (conv-field (get ctx 'conv) 'agent) (clock/epoch-ms) (get ctx 'cwd) cmd (text/trim (text-slice reason 11 (size reason))))))
+                     (*tester-bash-run* ctx (filter (fn (a) (not (= a reason))) args))))
+          (*tester-bash-run* ctx args)))))
+
+(defstatus (fn () (let ((n (count (open-runs)))) (if (= n 0) "" (say (list "<span>⧗ " n " test run" (if (= n 1) "" "s") "</span>"))))))
