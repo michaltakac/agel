@@ -52,8 +52,9 @@
     (input *standing* (str (list "[dream.requested" (if agent " by @ultimate on a hands-off goal" "") "]\n"
                                  "Start the dream now: start ONE branch with (branch prompt \"Dream\") whose prompt is your handoff"
                                  (if handoff (str (list " (parked: " handoff ")")) "")
-                                 " and tells it to follow the dream skill (skills/dream/SKILL.md): review what happened since the last dream, "
-                                 "ask the user to approve its decisions on one question card, apply the approved ones, and answer with its journal and a Decisions: block."))))))
+                                 " and tells it: Dream. Follow \"For the dream branch\" in the dream skill (ultimate/skills/dream/SKILL.md): run the six passes "
+                                 "(memory, failures, tools, corrections, codify, project) as dream-pass subagents and answer with three learned lines, the journal and a Decisions: block. "
+                                 "Name the memory slugs the user cares about most in the handoff. When it answers, weigh in on its decisions like any branch's."))))))
 (defaction "dream-start" (fn (body page) (dream-start! #f)))
 (defaction "dream-later" (fn (body page)
   (dream! (list "later" (if (= (arg body "when") "idle") (dict "idle" #t)

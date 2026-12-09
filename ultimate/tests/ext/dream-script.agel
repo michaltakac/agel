@@ -12,7 +12,10 @@
   "Preparing.\n```call\n(dream \"prepare\" \"Parser polish\" \"The parser is hand-written\" \"Errors matter most\" \"Dreams carry to-dos\" \"Continue the parser: error messages first.\")\n```"
   "Prepared.")
 (coordinator
-  "Dream journal: one decision kept.\nDecisions: none.")
+  "Running the six passes.\n```call\n(subagent (dream-pass dream-pass dream-pass dream-pass dream-pass dream-pass) \"One pass each: memory, failures, tools, corrections, codify, project. Handoff: review the parser work.\")\n```"
+  "I learned the parser is hand-written.\nDream journal: six passes, one decision kept.\nDecisions:\n1. **keep-parser-memory**: (a) do it; (b) skip.\nMy picks: 1a.")
+(dream-pass
+  "Pass report: memory holds." "Pass report: no failures." "Pass report: tools fine." "Pass report: no corrections." "Pass report: nothing to codify." "Pass report: nothing project-specific.")
 (ultimate@parser-polish
   "Good morning.\n```call\n(dream \"read\" \"the-beginning\" 3)\n```"
   "Read the dream from the first chapter.\n```call\n(read \"no-such-file\")\n(dream \"stats\")\n```"

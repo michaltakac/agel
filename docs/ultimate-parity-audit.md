@@ -145,7 +145,7 @@ Large gaps first:
 
 ## dream
 
-- **medium**: The dream branch does not run the six passes as dream-pass subagents. The port's dream skill is one short memory/to-do pass and has no journal with per-pass proposals.
+- **closed** (medium): The dream branch does not run the six passes as dream-pass subagents. The port's dream skill is one short memory/to-do pass and has no journal with per-pass proposals. Now the dream request tells @ultimate to brief the branch with "For the dream branch" in ultimate/skills/dream/SKILL.md (the original's procedure and its six passes, adapted to the port's tools); the branch runs memory, failures, tools, corrections, codify and project as dream-pass subagents and answers with three learned lines, a journal per pass and a Decisions: block (`tests/dream.sh`). Running the same agent several times in one subagent call now starts a child for each.
   - README: "which runs the six passes as `dream-pass` subagents (`agents/dream-pass.md`) and answers with its journal and a `Decisions:` block"
   - Port: agents/ has no dream-pass.md. skills/dream/SKILL.md (20 lines) has @ultimate read recent entries, update memory and add to-dos. rg for 'dream-pass' and 'passes' finds nothing.
 

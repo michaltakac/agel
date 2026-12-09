@@ -150,9 +150,12 @@
 (def subagents (fn (caller agents task call)
   (let ((refusal (start-refusal caller agents)))
     (if refusal (fail refusal)
-        (let ((children (map-list (fn (a) (list a (memo (say (list "subagent:" call ":" a))
-                                                          (fn () (start-child caller a task)))))
-                                  agents)))
+        ;; the same agent may run more than once (six dream-pass passes): its
+        ;; first child keeps the plain key (journals replay it), later ones add #n
+        (let ((children (map-list (fn (i) (let ((a (nth agents i)) (n (count (filter (fn (b) (= b (nth agents i))) (take agents i)))))
+                                            (list a (memo (say (list "subagent:" call ":" a (if (= n 0) "" (say (list "#" (+ n 1))))))
+                                                          (fn () (start-child caller a task))))))
+                                  (range 0 (count agents)))))
           (pending (dict 'handle nil 'children children
                          'poll (fn () (if (any? (fn (ch) (if (has-work? (second ch)) #t (in-flight? (second ch)))) children) nil
                                           (ok (text/join (map-list (fn (ch) (let ((answer (final-answer (second ch))))
