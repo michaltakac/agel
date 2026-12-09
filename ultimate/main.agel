@@ -184,9 +184,10 @@
           (boot)
           (if (= mode "replay")
               (begin (io/print (say (list "replayed " *replayed* " records in " (/ *boot-us* 1000) " ms\n"))) (finish 0))
+              (if (= mode "export-durable") (finish (export-durable-main (get-or *options* 'args nil)))
               (if (= mode "web") (finish (serve-web))
               (if (= mode "run")
                   (begin
                     (if (= (run-all) 'swap) (finish 75)
                         (finish (run-inputs (get-or *options* "--input" nil) 0))))
-                  (begin (run-all) (finish (serve-loop))))))))))))
+                  (begin (run-all) (finish (serve-loop)))))))))))))

@@ -1,0 +1,189 @@
+; Durable export: this home's conversations as the original's pi-durable
+; SQLite database (state.sqlite, schema version 3), so the TypeScript
+; Ultimate can open what Ultimate in Agel wrote.
+;
+;   ultimate/ultimate export-durable <out.sqlite> [--project <dir>] [--home <dir>]
+;
+; Cloud backups carry the same file as database.sqlite next to the journal.
+; The schema is durable-schema.sql, the original's own DDL, read from its
+; database; sqlite3 runs it and the rows this file writes as one
+; transaction.
+;
+; What maps:
+;   conversation   conversations row (owner: the parent for subagents and
+;                  branches), pi.agent {cwd model}, ultimate.metadata
+;                  {title label}; agents get ultimate.agent-profile and
+;                  their parent's ultimate.subagents entry; standing agents
+;                  are in the root's ultimate.standing-agents.
+;   user           pi.user (input); the sender line in its data, as the
+;                  original keeps it apart from the text
+;   assistant      pi.assistant: the prose without its call blocks, then a
+;                  toolCall per call; a conversation on its provider's
+;                  default model names model "default"
+; An entry the journal has no time for (written by `run`) gets the export's.
+;   tool           pi.tool-result for that call
+;   note           board.message {id from text delivery:"note"}, with the
+;                  text as a user message for the model, as the original
+;                  delivers a note from another conversation
+;   report, tally, system
+;                  lineage.note {text}: shown, not sent to the model
+; Ids are one sequence, as pi-durable's are: conversations, documents, then
+; entries in journal order. Tasks and submissions (runs in flight) are not
+; exported: the export is of settled conversations.
+(defextension "durable" "Exports this home's conversations as the original's pi-durable SQLite database." #t)
+
+(def sql-quote (fn (t) (cat "'" (cat (text/replace-all t "'" "''") "'"))))
+(def sql-int (fn (n) (if (nil? n) "NULL" (int->text n))))
+
+; Agel values as JSON values for tool-call arguments
+(def durable-arg (fn (v)
+  (let ((k (if (nil? v) 'nil (type-of v))))
+    (if (= k 'nil) nil (if (= k 'string) v (if (= k 'int) v
+    (if (= k 'list) (map-list durable-arg v) (agel/print v))))))))
+(def call-arguments (fn (name args)
+  (let ((t (fn (i) (let ((v (nth-or args i nil))) (if (= (type-of v) 'string) v (durable-arg v))))))
+    (if (= name "bash") (dict "command" (t 0))
+    (if (= name "read") (dict "path" (t 0))
+    (if (= name "write") (dict "path" (t 0) "content" (t 1))
+    (if (if (= name "edit") (= (count args) 3) #f) (dict "path" (t 0) "oldText" (t 1) "newText" (t 2))
+        (dict "args" (map-list durable-arg args)))))))))
+(def nth-or (fn (xs i d) (if (empty? xs) d (if (= i 0) (car xs) (nth-or (cdr xs) (- i 1) d)))))
+
+(def durable-label (fn (kind) (if (= kind 'root) "project" (if (= kind 'standing) "agent" (if (= kind 'side) "side" (if (= kind 'branch) "branch" (if (= kind 'internal) "internal" "agent")))))))
+
+; (provider id) of a conversation's model
+(def durable-model (fn (c)
+  (let ((m (conv-model-full c)))
+    (if (if (nil? m) #t (= m "")) nil (dict "provider" (model-provider m) "modelId" (model-id m))))))
+
+; Rows as SQL text; st holds the next id and commit seq while it runs
+(def *durable-now* 0)
+(def durable-sql (fn ()
+  (def *durable-now* (clock/epoch-ms))
+  (let ((cs (sort-by (fn (x) x) (conv-ids))))
+    (let ((ids (durable-ids cs 1 (dict))))
+      (let ((first-doc (+ (count cs) 1)))
+        (let ((docs (durable-docs cs ids)))
+          (let ((first-entry (+ first-doc (count docs))))
+            (let ((rows (durable-entries cs ids first-entry)))
+              (let ((next-id (+ first-entry (count rows))))
+                (text/join
+                  (append
+                    (list (fs/read (path-join *clone-dir* "durable-schema.sql"))
+                          "BEGIN;"
+                          "INSERT INTO durable_schema (singleton, version) VALUES (1, 3);"
+                          (cat (cat "INSERT INTO durable_metadata (singleton, next_id, next_seq) VALUES (1, '" (int->text next-id)) (cat "', " (cat (int->text (+ (count rows) 2)) ");"))))
+                    (append (map-list (fn (c) (durable-conv-row c ids)) cs)
+                    (append (durable-doc-rows docs first-doc)
+                    (append (map-list car rows)
+                            (list "COMMIT;")))))
+                  "\n"))))))))))
+(def *clone-dir* (or2 (env/get "ULTIMATE_CLONE") "."))
+(def durable-ids (fn (cs n acc) (if (empty? cs) acc (durable-ids (cdr cs) (+ n 1) (assoc acc (car cs) n)))))
+(def did (fn (ids c) (get-or ids c nil)))
+
+; the conversation that started c: its parent, else its owner, else its starter
+(def durable-parent (fn (c)
+  (if (member? (conv-field c 'kind) '(root standing)) nil
+      (or2 (conv-field c 'parent) (or2 (conv-field c 'owner) (conv-field c 'starter))))))
+(def durable-owner (fn (c ids) (let ((p (durable-parent c))) (if (nil? p) nil (did ids p)))))
+(def durable-conv-row (fn (c ids)
+  (let ((id (did ids c)))
+    (str (list "INSERT INTO record_ids (id, record_type) VALUES (" id ", 'conversation');\n"
+               "INSERT INTO conversations (id, owner_conversation_id, owner_task_id, record) VALUES (" id ", " (sql-int (durable-owner c ids)) ", NULL, "
+               (sql-quote (json-emit (dict "id" id))) ");")))))
+
+; documents: (owner-durable-id kind history fork content)
+(def durable-docs (fn (cs ids)
+  (let ((root (find-first (fn (c) (= (conv-field c 'kind) 'root)) cs)))
+    (append
+      (if (nil? root) nil
+          (list (list (did ids root) "lineage.roots" "latest" "initial" (dict "roots" (list (did ids root))))
+                (list (did ids root) "ultimate.standing-agents" "latest" "initial"
+                      (fold (fn (acc c) (if (= (conv-field c 'kind) 'standing) (assoc acc (or2 (conv-field c 'agent) "ultimate") (did ids c)) acc)) (dict) cs))))
+      (durable-concat (map-list (fn (c) (durable-conv-docs c cs ids)) cs))))))
+(def durable-conv-docs (fn (c cs ids)
+  (let ((id (did ids c)) (kind (conv-field c 'kind)) (m (durable-model c)))
+    (let ((children (filter (fn (x) (= (durable-parent x) c)) cs)))
+      (durable-concat (list
+        (list (list id "pi.agent" "rewindable" "asOf" (if m (dict "cwd" (conv-cwd c) "model" m) (dict "cwd" (conv-cwd c))))
+              (list id "ultimate.metadata" "latest" "initial" (dict "title" (conv-title c) "label" (durable-label kind)))
+              (list id "ultimate.subagents" "latest" "initial"
+                    (dict "agents" (fold (fn (acc x) (assoc acc (int->text (did ids x)) (dict "conversationId" id "agent" (or2 (conv-field x 'agent) (durable-label (conv-field x 'kind))) "background" #f))) (dict) children)
+                          "actions" (dict))))
+        (if (member? kind '(root side branch internal)) nil
+            (list (list id "ultimate.agent-profile" "latest" "initial" (dict "definition" (or2 (conv-field c 'agent) "ultimate")))))
+        (if (= kind 'standing) (list (list id "conversations.fixed" "latest" "initial" (dict "fixed" #t))) nil)))))))
+(def durable-concat (fn (xss) (fold (fn (acc xs) (append acc xs)) nil xss)))
+(def durable-doc-rows (fn (docs n)
+  (if (empty? docs) nil
+      (let ((d (car docs)))
+        (cons (str (list "INSERT INTO record_ids (id, record_type) VALUES (" n ", 'document');\n"
+                         "INSERT INTO documents (id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record) VALUES ("
+                         n ", " (sql-quote (second d)) ", 0, '', 'conversation', " (car d) ", 1, NULL, "
+                         (sql-quote (json-emit (dict "id" n "kind" (second d) "scope" (dict "kind" "conversation" "conversationId" (car d))
+                                                     "history" (third d) "fork" (nth-or d 3 nil) "createdAt" 1))) ");\n"
+                         "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (" n ", 1, 'base', 1, "
+                         (sql-quote (json-emit (nth-or d 4 nil))) ");"))
+              (durable-doc-rows (cdr docs) (+ n 1)))))))
+
+; entries in journal order: (sql)
+(def durable-entries (fn (cs ids first)
+  (let ((all (sort-by car (durable-concat (map-list (fn (c) (entries-of c)) cs)))))
+    (durable-entry-rows all ids first 2 nil))))
+(def durable-entry-rows (fn (es ids n seq acc)
+  (if (empty? es) (reverse acc)
+      (let ((rec (durable-record (car es) ids n)))
+        (if (nil? rec) (durable-entry-rows (cdr es) ids n seq acc)
+            (durable-entry-rows (cdr es) ids (+ n 1) (+ seq 1)
+              (cons (list (str (list "INSERT INTO record_ids (id, record_type) VALUES (" n ", 'entry');\n"
+                                     "INSERT INTO entries (id, conversation_id, head, commit_seq, record) VALUES (" n ", " (get rec "conversationId") ", NULL, " seq ", "
+                                     (sql-quote (json-emit rec)) ");")))
+                    acc)))))))
+(def durable-record (fn (e ids n)
+  (let ((c (second e)) (role (entry-role e)) (p (entry-payload e)) (at (let ((ts (st (quote times)))) (if ts (or2 (get-or ts (car e) nil) *durable-now*) *durable-now*))))
+    (let ((cid (did ids c)))
+      (let ((base (fn (kind more) (assoc (assoc (assoc more "kind" kind) "id" n) "conversationId" cid))))
+        (if (= role 'user)
+            (base "pi.user" (assoc (dict "input" #t "model" (list (dict "role" "user" "content" (text-of (car p)) "timestamp" at)))
+                                   "data" (if (if (nil? (second p)) #t (= (second p) "")) (dict) (dict "sender" (second p)))))
+        (if (= role 'assistant)
+            (let ((calls (or2 (second p) nil)) (m (or2 (durable-model c) (dict "provider" (or2 *provider* "") "modelId" "default"))))
+              (base "pi.assistant"
+                (dict "model" (list (dict "role" "assistant"
+                                          "content" (append (let ((prose (text/trim (strip-calls (car p))))) (if (= prose "") nil (list (dict "type" "text" "text" prose))))
+                                                            (map-list (fn (k) (dict "type" "toolCall" "id" (car k) "name" (text-of (car (second k))) "arguments" (call-arguments (text-of (car (second k))) (cdr (second k))))) calls))
+                                          "api" "agel" "provider" (get m "provider") "model" (get m "modelId")
+                                          "usage" (dict "input" 0 "output" 0 "cacheRead" 0 "cacheWrite" 0 "totalTokens" 0
+                                                        "cost" (dict "input" 0 "output" 0 "cacheRead" 0 "cacheWrite" 0 "total" 0))
+                                          "stopReason" (if (empty? calls) "stop" "toolUse") "timestamp" at)))))
+        (if (= role 'tool)
+            (base "pi.tool-result"
+              (dict "model" (list (dict "role" "toolResult" "toolCallId" (car p) "toolName" (text-of (second p))
+                                        "content" (list (dict "type" "text" "text" (text-of (third p))))
+                                        "isError" (= (nth-or p 3 #f) #t) "timestamp" at))))
+        (if (= role 'note)
+            (let ((from (car p)))
+              (base "board.message" (dict "data" (assoc (dict "id" n "text" (text-of (car (last-of p))) "delivery" "note")
+                                                        "from" (if (if (= (type-of from) 'int) (some? (did ids from)) #f) (did ids from) "user"))
+                                          "model" (list (dict "role" "user" "content" (text-of (car (last-of p))) "timestamp" at)))))
+        (if (member? role '(report tally system))
+            (base "lineage.note" (dict "data" (dict "text" (text-of (car (last-of p))))))
+            nil))))))))))
+(def last-of (fn (xs) (if (empty? (cdr xs)) xs (last-of (cdr xs)))))
+
+; Writes the database at out (replacing it); (nil) or (error text)
+(def export-durable (fn (out)
+  (let ((sql (durable-sql)) (tmp (cat out ".tmp")))
+    (fs/remove tmp)
+    (let ((r (proc/run (list "sqlite3" tmp) nil sql 120000)))
+      (if (= (get r 'code) 0)
+          (begin (proc/run (list "mv" "-f" tmp out) nil nil 5000) nil)
+          (list (or2 (text/trim (get r 'err)) "sqlite3 failed")))))))
+
+(def export-durable-main (fn (args)
+  (let ((out (car args)))
+    (if (nil? out) (begin (io/eprint "export-durable: name the output file\n") 1)
+        (let ((err (export-durable (absolute out))))
+          (if err (begin (io/eprint (cat "export-durable: " (cat (car err) "\n"))) 1)
+              (begin (io/print (cat (absolute out) "\n")) 0)))))))

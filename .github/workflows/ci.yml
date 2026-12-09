@@ -127,6 +127,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release -p agel-host
+      - run: command -v sqlite3 || (sudo apt-get update && sudo apt-get install -y sqlite3)
       - run: sh ultimate/tests/all.sh
 
   ultimate-nim:
@@ -140,6 +141,7 @@ jobs:
           nim-version: '2.2.x'
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - run: sh scripts/test-nim-seed.sh
+      - run: command -v sqlite3 || (sudo apt-get update && sudo apt-get install -y sqlite3)
       - run: AGEL_HOST="seeds/nim/agel host" sh ultimate/tests/all.sh
 
   sel4:

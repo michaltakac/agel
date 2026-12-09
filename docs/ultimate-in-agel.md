@@ -186,7 +186,8 @@ is left; missing: not ported):
 | page-agent | done | `extensions/page-agent.agel` | `ui snapshot / query / act` runs on the user's page that shows the calling conversation (else any open page) through its event stream and answers by POST; 15-second limit that says whether the page took the request. Off by default; the original's ui-sdk facets are plain DOM controls here |
 | browser, reel | done | `extensions/browser.agel` | `screenshot`, and `browser` steps (click, fill, press, wait, eval, until, viewport, final screenshot) on one shared headless Chrome over `--remote-debugging-pipe` (perl turns its NUL-ended messages into lines both ways); every step waits up to 30 s. No `send`/`ui` steps (page-agent drives Ultimate's own controls) |
 | push | done | `extensions/push.agel` | Web Push with no payload: a VAPID JWT signed ES256 with openssl (the DER signature turned into r‖s by perl), the service worker fetches the text from `/api/push-latest`; questions, @ultimate's answers and failures, `push!` for other extensions; nothing while a page reported itself on screen in the last 15 s; 404/410 drop the subscription. No inline Reply/Approve buttons. Off by default |
-| cloud | done | `extensions/cloud.agel`, `extensions/backup.agel` | The original's Worker protocol (`PUT/GET /sync/snapshots`, `POST /sync/backups` with the parent rule and its 409s, `GET /sync/register`) through curl: Back up now, Back up anyway, the `backup` tool, Join (token checked against the register first), satellite and local-only states, the status chip and popover, and `ultimate restore [name\|key] [--snapshot id] [--dry-run] [--yes]` with the `ultimate/*` branches (fast-forward or kept as `ultimate-moved/`). Each chunk is sealed with keys from HKDF-SHA256 (AES-256-CTR plus an HMAC-SHA256 tag over snapshot, part, index and last), so altered, swapped, reordered or foreign chunks fail. Backups are per chapter as in the original: a later chapter backs up as `<key>@<name>` with its record in its own folder, and `restore` defaults to the active chapter (`--chapter <name>` or an explicit `<key>@<name>` picks another, installed into that chapter's folder and made active). `bench/ultimate-cloud.sh` backs up and restores against the original's own stand-in for the Worker (`extensions/cloud/test/cloud-stub.ts`). Differences: objects are base64 text, and the payload is this port's journal rather than the original's SQLite database, so a backup restores into Ultimate in Agel only. `backup.agel` keeps the simpler daily backup to a folder or upload URL |
+| cloud | done | `extensions/cloud.agel`, `extensions/backup.agel` | The original's Worker protocol (`PUT/GET /sync/snapshots`, `POST /sync/backups` with the parent rule and its 409s, `GET /sync/register`) through curl: Back up now, Back up anyway, the `backup` tool, Join (token checked against the register first), satellite and local-only states, the status chip and popover, and `ultimate restore [name\|key] [--snapshot id] [--dry-run] [--yes]` with the `ultimate/*` branches (fast-forward or kept as `ultimate-moved/`). Each chunk is sealed with keys from HKDF-SHA256 (AES-256-CTR plus an HMAC-SHA256 tag over snapshot, part, index and last), so altered, swapped, reordered or foreign chunks fail. Backups are per chapter as in the original: a later chapter backs up as `<key>@<name>` with its record in its own folder, and `restore` defaults to the active chapter (`--chapter <name>` or an explicit `<key>@<name>` picks another, installed into that chapter's folder and made active). `bench/ultimate-cloud.sh` backs up and restores against the original's own stand-in for the Worker (`extensions/cloud/test/cloud-stub.ts`). Each snapshot also carries the original's database (`database.sqlite`, pi-durable schema version 3, from `extensions/durable.agel`) as its own sealed part; `restore --sqlite <file>` writes only that, for the TypeScript Ultimate to open as its `state.sqlite`. Difference: objects are base64 text, and restore installs the journal, so a full restore is into Ultimate in Agel; the original's own restore can't read the port's sealing (it uses AES-GCM, which the `openssl` command line lacks). `backup.agel` keeps the simpler daily backup to a folder or upload URL |
+| durable | done | `extensions/durable.agel`, `durable-schema.sql` | `ultimate export-durable <file>` writes the home's conversations as the original's pi-durable SQLite database: its own DDL (`durable-schema.sql`, taken from its database), one id sequence over conversations, documents and entries, conversations with their owners, `pi.agent` (cwd, model), `ultimate.metadata`, `ultimate.agent-profile`, the root's `ultimate.standing-agents` and each parent's `ultimate.subagents`; user turns as `pi.user` (the sender line in `data`), assistant turns as `pi.assistant` with a `toolCall` per call, tool results as `pi.tool-result`, notes as `board.message`, reports and notices as `lineage.note`. `bench/ultimate-durable.sh` (in `tests/all.sh` on both hosts) checks the export with `sqlite3`; with `REF` set the TypeScript Ultimate opens it as its own database and continues @ultimate, and its request to the model must carry Agel's turns and tool results. Not exported: tasks and submissions (runs in flight), the original's per-extension documents the port has no state for (they start empty, as in a fresh original), and a model for conversations on the provider's default (the original then uses its own default) |
 | splash | not needed | | The server answers 70 ms after start |
 | showme | done | `extensions/showme.agel`, `web/showme.js`, `web/showme-runner.js`, `agents/showme*.md` | When a branch with a running preview (the `instance` tool) asks a question: a `showme-brief` conversation rewrites the intent and question, a `showme` conversation with only `browser` and `showme_save` records a route by visible labels, and only a replay on `/?showme=<c>:<call>&verify=<token>` (the same player and in-preview runner a person gets) makes it ready. The card row (preparing, `Show me · N steps`, route changed, preview stopped, or reported), the walkthrough tab (1440 px stage scaled to fit, gliding cursor, ring and dimming, spoken lines, Back, Pause, Forward, Stop, Play, a one-use play grant), popups closed only when marked `data-showme-dismiss`, problems to the branch as notes, and repair of a broken step. The player keeps the original's pacing: a 300 to 700 ms glide at 0.6 ms a pixel, 350 ms on the target before acting, 1.2 s plus 50 ms a character to read a step, and the same waits (30 s for a target, 10 s for a step's expected state, 30 s for the preview, 60 s for an answer). The recorder explores with the `browser` tool's `snapshot` and `act` steps, which share the runner's matcher |
 
@@ -211,7 +212,8 @@ of them:
 | `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal |
 | `names.sh` | No two manifest files define the same top-level name (Agel has one namespace), except deliberate wrappers |
 | `ext.sh` | Every panel, dialog and surface renders; status, manifest, attachments, secrets (never in the journal, mode 600), shortcuts, the model picker, pause and play; a hands-off goal whose turns call an MCP server written in Agel, draw a diagram and start a background test; then the anthropic provider against an Agel Messages-API endpoint, with usage, cost and compaction; documents, the UI change log, a Tailscale user on a phone (sender line with time zone, their own place for new pages); then, against the same endpoint standing in for OpenAI, GitHub and TypeSafe (`HOME` and Pi's directory are temporary, no real login is touched): ChatGPT and Copilot device logins and turns, the ChatGPT usage limit, `classify` from codemode and the Jev phase, the `ui` tool, `browser` driving this instance's page in a real headless Chrome (skipped without Chrome), Web Push whose VAPID signature openssl verifies and a 410 that drops the subscription, and an ACP agent written in Agel: its turn, a permission card, Ultimate's tools over MCP, a file read, Stop |
-| `cloud.sh` | Against a Worker written in Agel: two machines back up one project, the second is refused on a stale parent (409) and forces; an agent backs up through the `backup` tool; Join refuses a wrong token before storing anything; the restore refuses beside a live Ultimate, verifies a dry run, brings back the journal and a deleted `ultimate/*` branch, needs `--yes` to replace a home and keeps the old one aside; another snapshot key, a flipped byte and a chunk from another backup all fail the integrity check; a later chapter backs up as `<key>@two` with its record in its folder and restores into that folder; no secret reaches the log, the journal or a process's arguments |
+| `cloud.sh` | Against a Worker written in Agel (and `restore --sqlite` writes the backup's database): two machines back up one project, the second is refused on a stale parent (409) and forces; an agent backs up through the `backup` tool; Join refuses a wrong token before storing anything; the restore refuses beside a live Ultimate, verifies a dry run, brings back the journal and a deleted `ultimate/*` branch, needs `--yes` to replace a home and keeps the old one aside; another snapshot key, a flipped byte and a chunk from another backup all fail the integrity check; a later chapter backs up as `<key>@two` with its record in its folder and restores into that folder; no secret reaches the log, the journal or a process's arguments |
+| `bench/ultimate-durable.sh` | Two turns (one with a shell call) exported as the original's database: integrity check, schema version 3, user, assistant and tool-result entries, the result naming its call, one record id per row; with `REF` set, the TypeScript Ultimate continues the conversation from it |
 | `dream.sh` | Under the supervisor with a scripted model: the dream automation fires, the ask opens and @ultimate parks its handoff, and the automation does not fire again while the ask is open; Start runs the dream branch; once it is concluded, Fall asleep… has @ultimate prepare the next chapter; Fall asleep restarts into it, where the seed is applied once (memory, to-dos, ids that do not reuse #3) and @ultimate reads the first chapter's dream; the status line names chapter 2; Back to restarts into the first chapter as it was left, and its sleep is recorded as asleep |
 | `showme.sh` | With headless Chrome and a scripted model: a branch starts a preview and asks; the recorder never gets the branch's wording or file names; a route with a missing label fails its replay inside the preview, the second passes, the card offers `Show me · 2 steps`; a stale token is refused; a broken step from the player re-records the route and the card says it changed |
 | `web-swap.sh` | The web server under the supervisor: `(restart)`, self-test, swap, back on the same port, the conversation continues |
@@ -314,15 +316,20 @@ committed backup), stops the server and restores: a verifying dry run,
 then a full restore into a fresh home. All three back up to the original's
 own stand-in for the Worker (`extensions/cloud/test/cloud-stub.ts`, served
 over HTTP), so the port's uploads, commits with their parent rule and
-restores are checked against the original's contract. One run each.
+restores are checked against the original's contract. Medians of three
+runs:
 
 | | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Back up now, three in a row | 509, 338, 369 ms | 511, 357, 357 ms | 159, 147, 135 ms |
-| State before compression | 12.1 KB (journal) | 12.1 KB | 279 KB (SQLite) |
-| Bytes uploaded (sealed chunks and manifest) | 2.2 KB | 2.3 KB | 43.4 KB |
-| Restore, verifying dry run | 345 ms | 372 ms | 256 ms |
-| Restore into a fresh home | 498 ms | 518 ms | 346 ms |
+| Back up now, three in a row | 594, 481, 467 ms | 594, 527, 469 ms | 158, 140, 138 ms |
+| State before compression | 147 KB (journal 12 KB, the original's database 135 KB) | 147 KB | 279 KB (SQLite) |
+| Bytes uploaded (sealed chunks and manifest) | 8.8 KB | 8.8 KB | 43.5 KB |
+| Restore, verifying dry run | 390 ms | 403 ms | 257 ms |
+| Restore into a fresh home | 498 ms | 545 ms | 343 ms |
+
+One Nim run had backups of 827, 2999 and 1307 ms; the other two were
+within 70 ms of Rust. Writing the original's database (`export-durable`
+inside the server, then `sqlite3`) adds about 120 ms to a backup.
 
 The original seals and uploads inside its server process. The port has no
 crypto in its hosts, so it runs one shell script: `tar` and `gzip`, then
@@ -332,11 +339,31 @@ more `curl`. That is about 35 process starts, most of the remaining gap.
 The first backup also hashes the key and asks for the tailnet name; both
 are cached after it. Moving the HMAC from `perl` to `openssl dgst`, sealing
 in one script and uploading over one `curl` took a backup from about 500 to
-about 350 ms. The payload differs by design: the port backs up its journal
-(12 KB, 2.2 KB uploaded), the original its SQLite database (279 KB, 43 KB
-uploaded). The hosts have no SQLite, so a backup restores into the Ultimate
-it came from, and the shared part is the Worker protocol, the sealing and
-the parent rule, all checked against the original's stub.
+about 350 ms. The port backs up its journal and the original's database written from
+it (147 KB, 8.8 KB uploaded, both gzipped before sealing); the original its
+SQLite database (279 KB, 43 KB uploaded). Restore installs the journal, so a full restore is into the
+Ultimate it came from; each backup also carries the original's database
+(below), which `restore --sqlite <file>` writes out.
+
+**The original's database.** `REF=<clone> sh bench/ultimate-durable.sh`
+has each host run two turns (one with a shell call) against the scripted
+endpoint and export its home with `ultimate export-durable`. The
+TypeScript Ultimate then starts on the export as its own `state.sqlite`
+and takes a third turn on @ultimate. Its request to the model carried
+Agel's two turns, the shell call's `tool_call_id` and result, and the new
+turn, and its database then held its answer. Three runs each:
+
+| | Agel, Rust host | Agel, Nim host |
+|---|---|---|
+| Export (process start to file written) | 132–136 ms | 126–129 ms |
+| Database (two turns, schema and indexes) | 116 KB | 116 KB |
+| Continued in the TypeScript Ultimate | yes, 3 of 3 | yes, 3 of 3 |
+| The original's model request for the third turn | 54.8 KB | 54.8 KB |
+
+The scenario's home (a branch, a subagent, notes and the lander's
+report) opens in the original's web UI with its own views: the branch
+under @ultimate, the scout as an agent, read, edit, shell and workspace
+calls as the original's steps, and the lander's report as a note.
 
 **ShowMe.** `REF=<clone> sh bench/ultimate-showme.sh` runs ShowMe end to
 end on each server with a scripted model: a message makes the agent start

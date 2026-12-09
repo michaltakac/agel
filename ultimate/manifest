@@ -69,6 +69,7 @@ extensions/documents.agel
 extensions/ui-log.agel
 extensions/page-agent.agel
 extensions/push.agel
+extensions/durable.agel
 extensions/cloud.agel
 extensions/showme.agel
 extensions/dream.agel

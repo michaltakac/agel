@@ -8,7 +8,8 @@
 ; Prints "endpoint: http://127.0.0.1:PORT/v1". Every request is answered at
 ; once with a streamed reply:
 ;   GET /control/MODE switches the mode; GET /control/stats answers the
-;   model calls and request bytes since the last stats, and resets them.
+;   model calls and request bytes since the last stats, and resets them;
+;   GET /control/last answers the last model request's body.
 ;   MODE text  (default) "Done." for every turn
 ;   MODE bash  a turn that follows a user message runs one shell command
 ;              (`true`), the next turn answers "Done."
@@ -21,6 +22,7 @@
 (def *pushes* nil)
 (def *calls* 0)
 (def *request-bytes* 0)
+(def *last-request* "")
 
 (def chunk (fn (delta finish)
   (str (list "data: " (json-emit (dict "id" "scripted" "object" "chat.completion.chunk" "created" 0 "model" "scripted-1"
@@ -192,6 +194,7 @@
                                                           "ttl" (or2 (header request "ttl") "") "bytes" (size (get request 'body))))))
                (net/send h (json-response (if (= (get request 'path) "/push/gone") 410 201) (dict))))
     (if (= (get request 'path) "/control/pushes") (net/send h (json-response 200 *pushes*))
+    (if (= (get request 'path) "/control/last") (net/send h (text-response 200 *last-request*))
     (if (= (get request 'path) "/control/stats")
         (begin (net/send h (json-response 200 (dict "calls" *calls* "requestBytes" *request-bytes*)))
                (def *calls* 0) (def *request-bytes* 0))
@@ -212,8 +215,9 @@
         (let ((sse (if (ends-with? (get request 'path) "/v1/messages") (anthropic-reply body (size (get request 'body))) (stream-reply body (size (get request 'body))))))
           (def *calls* (+ *calls* 1))
           (def *request-bytes* (+ *request-bytes* (size (get request 'body))))
+          (def *last-request* (get request 'body))
           (net/send h (str (list "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
-                                 "Content-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse)))))))))))))))
+                                 "Content-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse))))))))))))))))
   (net/close h)))
 (def *bufs* (dict))
 (def serve (fn (l)

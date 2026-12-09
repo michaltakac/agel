@@ -32,12 +32,14 @@
 ; Digest::SHA and openssl). Each object is base64 of iv ‖ ciphertext ‖ tag,
 ; the tag over "id|part|index|last" ‖ iv ‖ ciphertext, so altered, reordered,
 ; swapped or dropped chunks, another secret and another project all fail.
-; Objects are base64 text where the original's are raw bytes, and the
-; payload is this port's journal, not the original's SQLite database: a
-; backup restores into Ultimate in Agel only.
+; Objects are base64 text where the original's are raw bytes. The payload
+; is this port's journal (what restore installs) and, when sqlite3 is
+; there, the original's database (database.sqlite, the "sqlite" part:
+; extensions/durable.agel): restore --sqlite <file> writes only that, for
+; the TypeScript Ultimate to open as its state.sqlite.
 ;
 ; Restore, with this project's Ultimate stopped:
-;   ultimate/ultimate restore [name|key] [--snapshot <id>] [--project <dir>] [--home <dir>] [--yes] [--dry-run]
+;   ultimate/ultimate restore [name|key] [--snapshot <id>] [--project <dir>] [--home <dir>] [--yes] [--dry-run] [--sqlite <file>]
 (defextension "cloud" "Encrypted project backups to your own cloud Worker, with machines' parents and conflicts." #t)
 
 ; ---- configuration
@@ -158,13 +160,19 @@ tar -cf \"$dir/db.tar\" -C \"$home\" --exclude ./cloud --exclude ./cloud-backup.
 raw=$(wc -c < \"$dir/db.tar\" | tr -d ' '); gzip -n \"$dir/db.tar\"
 db=$(part db \"$dir/db.tar.gz\" \"$raw\")
 puts=$(ls \"$out\" | grep '^db-' | sort -t- -k2 -n | tr '\\n' ' ')
+sqlite=''
+if [ -f \"$dir/database.sqlite\" ]; then   # gzipped, as the journal is
+  sraw=$(wc -c < \"$dir/database.sqlite\" | tr -d ' '); rm -f \"$dir/database.sqlite.gz\"; gzip -n \"$dir/database.sqlite\"
+  sqlite=\",\\\"sqlite\\\":$(part sqlite \"$dir/database.sqlite.gz\" \"$sraw\")\"
+  puts=\"$puts $(ls \"$out\" | grep '^sqlite-' | sort -t- -k2 -n | tr '\\n' ' ')\"
+fi
 bundle=''
 if [ -n \"$(git -C \"$project\" for-each-ref --count=1 refs/heads/ultimate 2>/dev/null)\" ]; then
   git -C \"$project\" bundle create --quiet \"$dir/branches.bundle\" --branches='ultimate/*'
   bundle=\",\\\"bundle\\\":$(part bundle \"$dir/branches.bundle\")\"
   puts=\"$puts $(ls \"$out\" | grep '^bundle-' | sort -t- -k2 -n | tr '\\n' ' ')\"
 fi
-manifest=\"{\\\"id\\\":\\\"$id\\\",\\\"key\\\":\\\"$key\\\",\\\"createdAt\\\":$now,\\\"machine\\\":\\\"$machine\\\",\\\"root\\\":\\\"$root\\\",\\\"database\\\":$db$bundle}\"
+manifest=\"{\\\"id\\\":\\\"$id\\\",\\\"key\\\":\\\"$key\\\",\\\"createdAt\\\":$now,\\\"machine\\\":\\\"$machine\\\",\\\"root\\\":\\\"$root\\\",\\\"database\\\":$db$sqlite$bundle}\"
 printf '%s' \"$manifest\" > \"$dir/manifest.json\"
 seal manifest \"$id|manifest|0|true\" \"$dir/manifest.json\"
 # every object through one curl (one connection), the manifest last
@@ -175,7 +183,7 @@ for o in $puts manifest; do
 done
 codes=$(curl \"$@\")
 for c in $codes; do case \"$c\" in 2??) ;; *) echo \"PUT answered $c\" >&2; exit 1 ;; esac; done
-rm -rf \"$dir/chunks\" \"$out\" \"$dir/db.tar.gz\" \"$dir/branches.bundle\"
+rm -rf \"$dir/chunks\" \"$out\" \"$dir/db.tar.gz\" \"$dir/branches.bundle\" \"$dir/database.sqlite\" \"$dir/database.sqlite.gz\"
 printf '\\n%s\\n' \"$manifest\"
 ")
 (def cloud-dir (fn (home)
@@ -222,6 +230,8 @@ printf '\\n%s\\n' \"$manifest\"
           (cloud-set 'error nil)
           (commit (list 'cloud-backup 'started started key))
           (auth-header dir (cloud-token))
+          ; the original's database too (sqlite3 missing: the backup goes without it)
+          (with-handler (* p) nil (export-durable (path-join dir "database.sqlite")))
           (start-job (list "sh" (path-join dir "upload.sh") dir url "-" p id key (machine-name) *project* (backup-home) *project* (int->text (clock/epoch-ms)))
                      nil (cat (cloud-secret) "\n")
                      (fn (out err code)
@@ -238,8 +248,8 @@ printf '\\n%s\\n' \"$manifest\"
 (def part-raw (fn (p) (if (nil? p) 0 (get-or p "raw" (get-or p "bytes" 0)))))
 (def manifest-last (fn (m)
   (dict "id" (get m "id") "at" (get m "createdAt") "machine" (get m "machine")
-        "bytes" (+ (part-raw (get m "database")) (part-raw (get-or m "bundle" nil)))
-        "uploaded" (+ (get (get m "database") "uploaded") (get-or (get-or m "bundle" (dict)) "uploaded" 0)))))
+        "bytes" (+ (part-raw (get m "database")) (+ (part-raw (get-or m "sqlite" nil)) (part-raw (get-or m "bundle" nil))))
+        "uploaded" (+ (get (get m "database") "uploaded") (+ (get-or (get-or m "sqlite" (dict)) "uploaded" 0) (get-or (get-or m "bundle" (dict)) "uploaded" 0))))))
 ; the tailnet name, looked up at most once a minute
 (def *tailnet* (list 0 nil))
 (def tailnet-address (fn ()
@@ -386,11 +396,22 @@ printf '\\n%s\\n' \"$manifest\"
                   (if (if (nil? m) #t (if (not (= (get m "id") id)) #t (not (= (get m "key") key)))) (restore-fail (cat "snapshot " (cat id " belongs to another project")))
                   (if (if (get-or m "root" nil) (not (= (get m "root") *project*)) #f)
                       (restore-fail (str (list "the backup was taken at " (get m "root") "; restore it at that path (conversations name absolute paths)")))
+                      (if (option "--sqlite") (restore-sqlite open dir id m (absolute (option "--sqlite")))
                       (let ((db-err (restore-part open dir id "db" (get m "database") (path-join dir "db.tar.gz")))
                             (bundle-err (if (get-or m "bundle" nil) (restore-part open dir id "bundle" (get m "bundle") (path-join dir "branches.bundle")) nil)))
                         (if (or2 db-err bundle-err) (restore-fail (or2 db-err bundle-err))
                             (if (option "--dry-run") (begin (say-line (str (list "verified " id " from " (get m "machine") ": " (get (get m "database") "bytes") " bytes; nothing written (--dry-run)"))) 0)
-                                (install-restore dir m key)))))))))))))))
+                                (install-restore dir m key))))))))))))))))
+; --sqlite <file>: only the original's database, written to file; the
+; home is not touched. The TypeScript Ultimate opens it as its state.sqlite.
+(def restore-sqlite (fn (open dir id m out)
+  (let ((part (get-or m "sqlite" nil)))
+    (if (nil? part) (restore-fail "this backup has no database.sqlite (it was taken without sqlite3, or before the export)")
+        (let ((err (restore-part open dir id "sqlite" part (cat out ".gz"))))
+          (if err (restore-fail err)
+              (let ((r (proc/run (list "gzip" "-df" (cat out ".gz")) nil nil 60000)))
+                (if (not (= (get r 'code) 0)) (restore-fail (cat "gunzip: " (text/trim (get r 'err))))
+                    (begin (say-line (cat "restore: the original's database is at " out)) 0)))))))))
 (def restore-part (fn (open dir id kind part out)
   (fs/write out "")
   (let ((n (get part "chunks")))

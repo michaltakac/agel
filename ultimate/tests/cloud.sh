@@ -139,6 +139,13 @@ size=$(wc -c < "$work/c-home/journal.agel" | tr -d ' ')
 [ "$(head -c "$size" "$work/b-journal.agel" | (shasum -a 256 2>/dev/null || sha256sum) | cut -d' ' -f1)" = "$( (shasum -a 256 2>/dev/null || sha256sum) < "$work/c-home/journal.agel" | cut -d' ' -f1)" ] || fail "the restored journal is not B's"
 git -C "$work/project" rev-parse -q --verify refs/heads/ultimate/work > /dev/null || fail "the ultimate/work branch was not restored"
 grep -q "\"parent\":\"$id_b\"" "$work/c-home/cloud-backup.json" || fail "the restored home's parent"
+# the snapshot carries the original's database: --sqlite writes only that
+if command -v sqlite3 > /dev/null; then
+  AGEL_HOST="$host" "$root/ultimate/ultimate" restore --project "$work/project" --user-dir "$work/user" --home "$work/s-home" --sqlite "$work/b.sqlite" > "$work/sqlite.out" 2>&1 || fail "restore --sqlite: $(cat "$work/sqlite.out")"
+  [ "$(sqlite3 "$work/b.sqlite" 'pragma integrity_check')" = ok ] || fail "the backup's database fails its integrity check"
+  [ "$(sqlite3 "$work/b.sqlite" "select count(*) from entries where json_extract(record, '\$.kind') = 'pi.user'")" -ge 1 ] || fail "the backup's database has no user entries"
+  [ ! -e "$work/s-home/journal.agel" ] || fail "restore --sqlite wrote a home"
+fi
 # a second restore over a home with a journal needs --yes, then moves it aside
 if AGEL_HOST="$host" "$root/ultimate/ultimate" restore --project "$work/project" --user-dir "$work/user" --home "$work/c-home" > "$work/again.out" 2>&1; then fail "restore replaced a home without --yes"; fi
 grep -q 'run again with --yes' "$work/again.out" || fail "no --yes hint: $(cat "$work/again.out")"
