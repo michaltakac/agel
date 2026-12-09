@@ -14,7 +14,7 @@ host=${AGEL_HOST:-$root/target/release/agel-host}
 case "$host" in /*) ;; *) host="$root/$host" ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-read-aloud.XXXXXX")
 pid=""; vpid=""
-cleanup() { for p in $pid $vpid; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; [ -n "${KEEP:-}" ] || rm -rf "$work"; }
+cleanup() { for p in $pid $vpid; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null || true; done; [ -n "${KEEP:-}" ] || rm -rf "$work"; return 0; }
 trap cleanup EXIT
 export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi"
 unset OPENAI_API_KEY GEMINI_API_KEY || true
