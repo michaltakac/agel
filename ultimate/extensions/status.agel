@@ -8,4 +8,6 @@
                            "working" (count (filter busy? (conv-ids)))
                            "inbox" (count (open-questions)) "landing" (count (st 'queue))
                            "paused" (paused?) "goal" (if (goal-active?) (get (st 'goal) 'text) nil)
-                           "records" *seq* "costMicroDollars" (total-cost)))))
+                           "records" *seq* "costMicroDollars" (total-cost)
+                           "failures" (map-list (fn (f) (dict "conversation" (get f 'conv) "text" (get f 'text) "at" (get f 'at)))
+                                                *watchdog-reported*)))))

@@ -7,7 +7,7 @@ Each of the original's 76 extension READMEs was read and every behaviour it desc
 Large gaps first:
 
 - **plan**: The plan tool has no epic/task ledger. The original has epics (E1) and tasks (E1.1), create/update/show, timestamped task notes, verdicts, dependencies, acceptance criteria validation, `met`, child-conversation linking and coordinator-only edits.
-- **watchdog**: No automatic continuation of runs that failed on temporary provider errors or stalled streams (retries after 1, 5, 15 and 30 minutes, sleep/wake awareness, repeated-stall detection). The original reports only after the retries run out.
+- ~~**watchdog**: no automatic continuation~~ **closed**: continuations after 1, 5, 15 and 30 minutes with sleep awareness, reports with login hints and last step, @ultimate's own failure as a note, the last 20 in status (`tests/watchdog.sh`). The repeated-stall shortcut is not in.
 - **sounds**: The opt-in 'sound of agents' (project activity played as music in chiptune, orchestra or crazy variants, with a demo) is missing.
 - **context**: The context header does not open to a breakdown of the system prompt by section and tool, with token counts, shares and the context injected before the first input (memory brief, tally, compaction summary, fork history). Later context starts get no breakdown of their own.
 - **context**: The pinned prompt has no change detection. There is no per-conversation baseline, no '1 section changed · +4' highlight, no diff since the baseline and no Dismiss. Mid-conversation system-prompt changes get no 'Reloaded / Restarted / system prompt' marker with a section and line diff.
@@ -514,10 +514,10 @@ Large gaps first:
 
 ## watchdog
 
-- **large**: No automatic continuation of runs that failed on temporary provider errors or stalled streams (retries after 1, 5, 15 and 30 minutes, sleep/wake awareness, repeated-stall detection). The original reports only after the retries run out.
+- **closed**: No automatic continuation of runs that failed on temporary provider errors or stalled streams (retries after 1, 5, 15 and 30 minutes, sleep/wake awareness, repeated-stall detection). The original reports only after the retries run out. Now `extensions/watchdog.agel`: temporary errors (5xx, overloaded, timeouts, dropped connections, stalls, incomplete answers) get the four continuations from the same history, durable in the journal (`watchdog-retry`); a continuation due during or within 60 s of a host sleep waits; a busy or since-run conversation is left alone; stop cancels it. Not in: the repeated-stall shortcut.
   - README: "get up to four continuations, after 1, 5, 15 and 30 minutes (`RETRY_DELAYS_MS`)"
   - Port: extensions/watchdog.agel (22 lines) only posts a note to the owner when a system entry starts with 'The model failed'. loop.agel:97-103 model-failed ends the run with 'Send a message to try again.' rg for retry/continuation found only the pause extension (rate limits) and lander retries.
-- **medium**: Failure reports carry no login hint, no last tool step and no structured failure card. @ultimate's own failures are never reported (no standing-failure card). The last 20 reported failures are not kept for status.
+- **closed**: Failure reports carry no login hint, no last tool step and no structured failure card. @ultimate's own failures are never reported (no standing-failure card). The last 20 reported failures are not kept for status. Now reports carry the login or expired-credential hint and the last tool step, wake their recipient, @ultimate's own failure is a note in its transcript, and the last 20 are in `/api/status` as `failures`.
   - README: "Persistent and non-temporary errors become a `watchdog.failure` card with the conversation, title, error, last tool step and any login hint."
   - Port: watchdog.agel:10 skips c = *standing* and writes a plain note '#c (title) stopped: <first line>'. There is no login-hint diagnosis, no reported-failures list, and extensions/status.agel has no failure listing.
 

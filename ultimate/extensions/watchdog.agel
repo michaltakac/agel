@@ -1,22 +1,119 @@
-; watchdog: reports failed runs to their owner or @ultimate: a model that
-; keeps failing, or a branch whose checks failed on the lander.
-(defextension "watchdog" "Reports failed runs to their subagent owner or @ultimate." #t)
+; watchdog: continues runs that failed on temporary provider errors, and
+; reports the rest to their subagent owner, their starter or @ultimate
+; (the original's watchdog).
+;
+; A temporary error (5xx, overloaded, a timeout, a dropped connection, a
+; stalled stream, an incomplete answer) gets up to four continuations, after
+; 1, 5, 15 and 30 minutes: the run picks up from the same history. A
+; continuation that falls due while the host slept or within 60 s of its
+; wake waits a minute more. A conversation that is busy at the deadline, or
+; ran again since the failure, is left alone. A broken login or an expired
+; credential is reported at once with a hint to log in again; so is any
+; other error, and the fourth failed continuation, counting them. @ultimate's
+; own failure is a note in its own transcript, which wakes nothing; any other
+; report wakes its recipient, as a child's report does. Each
+; report names the conversation, its title, the error and the last tool step.
+; The last 20 reports are kept for status. A headless run has no clock to
+; wait on, so it reports at once.
+(defextension "watchdog" "Continues runs that failed on temporary provider errors; reports the rest to their owner or @ultimate." #t)
 
-(def report-to (fn (c) (or2 (conv-field c 'owner) (or2 (conv-field c 'starter) *standing*))))
-(on 'commit (fn (record)
-  (let ((parts (entry-parts record)))
-    (if (if parts (= (second parts) 'system) #f)
-        (let ((c (car parts)) (text (text-of (car (third parts)))))
-          (if (if (starts-with? text "The model failed") (not (= c *standing*)) #f)
-              (note-later (report-to c) (say (list "#" c " (" (conv-title c) ") stopped: " (clip (first-line text) 300))))
-              nil))
-        (if (if (= (car record) 'landing) (= (third record) 'failed) #f)
-            nil   ; the lander already reports to the branch's starter
+;; ULTIMATE_WATCHDOG_MINUTE_MS shortens a minute for the tests.
+(def watchdog-minute (fn () (or2 (text->int (or2 (env/get "ULTIMATE_WATCHDOG_MINUTE_MS") "")) 60000)))
+(def retry-minutes '(1 5 15 30))
+
+(def temporary-failure? (fn (msg)
+  (any? (fn (w) (contains? msg w))
+        '("500 " "502 " "503 " "504 " "529 " "overloaded" "Overloaded" "Internal Server Error" "Bad Gateway"
+          "Service Unavailable" "Gateway Timeout" "timed out" "timeout" "Timeout" "ECONNRESET" "ECONNREFUSED"
+          "connection reset" "Connection reset" "connection closed" "Connection closed" "stalled" "incomplete"
+          "temporarily" "network"))))
+
+(def login-hint (fn (c msg)
+  (let ((provider (conv-provider c)))
+    (if (any? (fn (w) (contains? msg w)) '("not logged in" "Not logged in" "invalid_grant" "OAuth" "oauth" "401 " "authentication_error" "Invalid API key" "invalid x-api-key"))
+        (say (list "The " provider " login is broken: log in to " provider " again, then message #" c " to continue."))
+        (if (contains? msg "token_expired")
+            (let ((origin (https-origin msg)))
+              (if origin (say (list "The credential expired: generate a new one at " origin ", then message #" c " to continue."))
+                  (say (list "The credential expired: log in to " provider " again, then message #" c " to continue."))))
             nil)))))
-; Notes are delivered after the commit that caused them, not inside it.
-(def *notes-later* nil)
-(def note-later (fn (to text) (def *notes-later* (append *notes-later* (list (list to text))))))
+(def https-origin (fn (msg)
+  (let ((i (text/find msg "https://" 0)))
+    (if (nil? i) nil
+        (let ((rest (text-slice msg (+ i 8) (size msg))))
+          (let ((end (find-first (fn (j) (member? (text-slice rest j (+ j 1)) '("/" " " "\"" "'" ")" "\n"))) (range 0 (size rest)))))
+            (cat "https://" (if end (text-slice rest 0 end) rest))))))))
+
+;; retry state per conversation, kept in the journal so a restart keeps it:
+;; (count due-ms after-entry), due nil once the continuation started
+(defrecord 'watchdog-retry (fn (args) (set-conv (car args) 'retry (second args))))
+(def retry-of (fn (c) (conv-field c 'retry)))
+(def set-retry! (fn (c v) (if (= (retry-of c) v) nil (commit (list 'watchdog-retry c v)))))
+
+(def last-step (fn (c)
+  (let ((e (find-first (fn (e) (= (entry-role e) 'tool)) (conv-field c 'entries))))
+    (if e (text-of (second (entry-payload e))) nil))))
+
+(def *watchdog-reported* nil)
+(def report-to (fn (c) (or2 (conv-field c 'owner) (or2 (conv-field c 'starter) *standing*))))
+(def watchdog-report (fn (c msg hint retries)
+  (let ((text (say (list "#" c " (" (conv-title c) ") failed"
+                         (if (< 0 retries) (say (list " after " retries " continuation" (if (= retries 1) "" "s"))) "")
+                         ": " (clip (first-line msg) 300)
+                         (let ((step (last-step c))) (if step (cat " · last step: " step) ""))
+                         (if hint (cat "\n" hint) "")))))
+    (def *watchdog-reported* (take (cons (dict 'conv c 'text text 'at (clock/epoch-ms)) *watchdog-reported*) 20))
+    (if (= c *standing*) (note-later *standing* text #f)
+        (begin (commit (list 'unwatch (report-to c) c)) (note-later (report-to c) text #t))))))
+
+(defmodelfailure (fn (c problem)
+  (let ((msg (text-of (get problem 'message))))
+    (if (rate-limited? msg) #f   ; the pause holds those
+        (let ((hint (login-hint c msg)) (r (retry-of c)))
+          (let ((n (if r (car r) 0)))
+            (if (if *listener* (if (nil? hint) (if (temporary-failure? msg) (< n (count retry-minutes)) #f) #f) #f)
+                (let ((minutes (nth retry-minutes n)))
+                  (add-entry c 'system (list (say (list "The model failed: " (get problem 'kind) ": " (clip msg 1500)
+                                                        "\nWatchdog continues the run in " minutes " min (continuation " (+ n 1) " of " (count retry-minutes) ")."))))
+                  (commit (list 'ready c #f))
+                  (set-retry! c (list (+ n 1) (+ (clock/epoch-ms) (* minutes (watchdog-minute))) (entry-id (last-entry c))))
+                  #t)
+                (begin (model-failed-ends c problem)
+                       (if r (set-retry! c nil) nil)
+                       (watchdog-report c msg hint n)
+                       #t))))))))
+
+;; A run that answers ends its retries.
+(on 'reply (fn (ci) (let ((c (car ci))) (if (retry-of c) (set-retry! c nil) nil))))
+;; A stop, or a subagent stop, cancels a pending continuation.
+(on 'stop (fn (c) (if (retry-of c) (set-retry! c nil) nil)))
+
+;; Sleep: ticks come about once a second; a gap of more than 20 s means the
+;; host was suspended, and a continuation waits a minute past the wake.
+(def *watchdog-last-tick* 0)
+(def *watchdog-woke* 0)
+(def retry-convs (fn () (filter (fn (c) (some? (retry-of c))) (conv-ids))))
 (on 'tick (fn (now)
+  (if (if (< 0 *watchdog-last-tick*) (< 20000 (- now *watchdog-last-tick*)) #f) (def *watchdog-woke* now) nil)
+  (def *watchdog-last-tick* now)
   (let ((todo *notes-later*))
     (def *notes-later* nil)
-    (each (fn (n) (add-entry (car n) 'note (list 0 (second n)))) todo))))
+    (each (fn (n) (if (third n)
+                      (begin (add-entry (car n) 'report (list (second n)))
+                             (if (conv-field (car n) 'ready) nil (commit (list 'ready (car n) #t))))
+                      (add-entry (car n) 'note (list 0 (second n)))))
+          todo))
+  (each (fn (c)
+          (let ((r (retry-of c)))
+            (if (if (second r) (< (second r) now) #f)
+                (if (< (- now *watchdog-woke*) 60000) nil
+                    (if (busy? c) (set-retry! c nil)
+                        (if (not (= (entry-id (last-entry c)) (third r))) (set-retry! c nil)
+                            (begin (set-retry! c (list (car r) nil (third r)))
+                                   (commit (list 'ready c #t))))))
+                nil)))
+        (retry-convs))))
+
+; Notes are delivered after the commit that caused them, not inside it.
+(def *notes-later* nil)
+(def note-later (fn (to text wake) (def *notes-later* (append *notes-later* (list (list to text wake))))))
