@@ -457,26 +457,29 @@ unminified, against 68 KB of TypeScript and Solid in the original's
 **A live task.** Same project (a `main.py` printing `area(6, 7)`), same
 model (Claude Haiku 5.5 through Claude Code's login), same message: "What
 does main.py print? Run it to check, then answer with just the output."
-Ultimate in Agel on the native transport (Claude Code with Ultimate's
-tools as native tools, one warm process), three runs per seed, medians;
-the TypeScript column is one earlier run (its side has not changed).
+Each side runs as its web server on a fresh home, and the same bench client
+(`bench/web-client.agel`) sends the message and times it to the answer;
+three runs each, medians, ranges in brackets.
 
 | | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Answer | `42` (3 of 3) | `42` (3 of 3) | `42` |
-| Wall time, send to answer | 5.0 s (4.4–5.1) | 4.9 s (4.8–5.4) | 3.7 s |
+| Answer | `42` (3 of 3) | `42` (3 of 3) | `42` (3 of 3) |
+| Send to answer | 3.3 s (2.7–4.8) | 2.8 s (2.8–3.0) | 3.7 s (3.5–4.3) |
 | Model calls | 2 | 2 | 2 |
-| Prompt tokens per call (input + cache read + cache write) | about 7 000 | about 7 000 | about 20 000 |
-| Output tokens, both calls | 75–150 | 78–165 | 75 |
-| Cost at API prices, as reported | $0.00037 (0.00034–0.00039) | $0.00037 (0.00033–0.00041) | $0.00426 |
+| Prompt tokens per call | about 6 800 | about 6 800 | about 20 000 |
+| Output tokens, both calls | 76–186 | 94–194 | 101–114 |
+| Cost at API prices, as reported | $0.00034 (0.00020–0.00041) | $0.00028 (0.00022–0.00035) | $0.00058 (0.00048–0.00429) |
 
-The Agel times run from starting `ultimate run` (its boot, about 0.2 s,
-included) to the answer in the journal; the first message of a conversation
-also starts its Claude Code process, which later messages reuse. Prompts
-grew from about 1 900 tokens with call blocks to about 7 000 with native
-tools, because Claude now receives a JSON schema for each of @ultimate's
-31 tools, as the original sends its own. Claude Code reports cost once per
-query, so the cost is recorded on the query's last step.
+The TypeScript reference's first run wrote its prompt to the cache
+($0.00429); the later runs, and every Agel run, read most of it from there.
+Both sides start Claude Code on a conversation's first message and keep it
+warm for the next. Two settings make the Agel side match the original:
+thinking is set as the original sets it (off on Haiku, adaptive at low
+effort on Sonnet and Opus 5.5, a chosen effort otherwise), and Claude
+Code's nonessential traffic is off. Without the latter, a post-turn summary
+call held every result back by 1.5 s (the original never waits for it: its
+relay ends a step when the API's message ends). Prompts are about 6 800
+tokens because Claude receives a JSON schema for each of @ultimate's tools.
 
 ### Journal and boot
 

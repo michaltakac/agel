@@ -99,16 +99,28 @@
 
 ; ---- the process
 (def native-argv (fn (c system flag sid) (native-argv-with c system flag sid nil)))
+; No auto-memory (Ultimate keeps its own) and no nonessential traffic: the
+; post-turn summary call otherwise holds each result back by a second or two.
 (def native-argv-with (fn (c system flag sid extra)
   (let ((model (conv-model c)) (effort (conv-effort c)))
-    (append (list "env" "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1" "claude" "-p" "--input-format" "stream-json" "--output-format" "stream-json"
+    (append (list "env" "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1" "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1" "claude" "-p" "--input-format" "stream-json" "--output-format" "stream-json"
                   "--verbose" "--include-partial-messages" flag sid)
             (append (append extra (list "--tools" "" "--strict-mcp-config"
                                         "--mcp-config" (json-emit (dict "mcpServers" (dict "ultimate" (dict "type" "sdk" "name" "ultimate"))))
                                         "--allowedTools" (text/join (map-list (fn (t) (cat native-prefix (get t "name"))) (native-manifest c)) ",")
                                         "--permission-mode" "dontAsk" "--disable-slash-commands" "--setting-sources" "" "--system-prompt" system))
                     (append (if (= model "") nil (list "--model" model))
-                            (if (= effort "") nil (list "--effort" effort))))))))
+                            (native-thinking model effort)))))))
+; Thinking as the original sets it: a chosen effort goes through; with none,
+; thinking is off where the API allows it (Haiku), else adaptive at low effort
+; (Sonnet and Opus 5.5 refuse "disabled"). The body is literal text because
+; json-emit writes an empty list as null, and the edits must be [] (Claude
+; Code's own thinking-clearing edit is refused with thinking off).
+(def native-thinking (fn (model effort)
+  (if (not (= effort "")) (list "--effort" effort)
+      (if (text/find model "haiku" 0)
+          (list "--settings" (json-emit (dict "env" (dict "CLAUDE_CODE_EXTRA_BODY" "{\"thinking\":{\"type\":\"disabled\"},\"context_management\":{\"edits\":[]}}"))))
+          (list "--effort" "low")))))
 
 (def native-send! (fn (h obj) (proc/write h (cat (json-emit obj) "\n"))))
 (def native-message (fn (text)
