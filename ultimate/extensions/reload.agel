@@ -1,0 +1,83 @@
+; (reload): live redefinition, as Smalltalk accepts a method and Lisp
+; re-evaluates a defun, through the seeds' reflective eval.
+;
+; Each core file is compared form by form with the known-good copy the
+; supervisor keeps (<home>/core-good). A changed or new function definition
+; (def name (fn ...)) or tool (deftool ...) can be redefined in the running
+; world: the candidate source first passes the same self-test as (restart),
+; then each changed form is evaluated with eval, in file order, and the
+; known-good copy takes the new files. Code that calls a function by name
+; picks up the new definition at its next call; no new process, no replay.
+; Anything else changed (a state variable's initial value, a hook, a
+; top-level call, the manifest) would run again or reset state, so reload
+; refuses and names it: those take (restart).
+(def reload-good-dir (fn () (path-join *home* "core-good")))
+(def reload-lines (fn (text) (filter (fn (l) (not (= (text/trim l) ""))) (lines (or2 text "")))))
+
+(def reload-key (fn (f)
+  (if (if (= (type-of f) 'list) (member? (car f) (list 'def 'deftool)) #f)
+      (cat (symbol->text (car f)) (cat " " (agel/print (second f))))
+      nil)))
+(def reload-live? (fn (f)
+  (if (= (car f) 'deftool) #t
+      (let ((v (third f))) (if (= (type-of v) 'list) (= (car v) 'fn) #f)))))
+
+; One file: (apply blocking) as lists of (label form) / labels.
+(def reload-file-plan (fn (file)
+  (let ((new (agel/read (or2 (fs/read (path-join *clone-dir* file)) "")))
+        (old (agel/read (or2 (fs/read (path-join (reload-good-dir) file)) ""))))
+    (let ((old-keyed (fold (fn (m f) (let ((k (reload-key f))) (if k (assoc m k (agel/print f)) m))) (dict) old))
+          (old-plain (map-list agel/print (filter (fn (f) (nil? (reload-key f))) old))))
+      (fold (fn (acc f)
+              (let ((k (reload-key f)) (printed (agel/print f)))
+                (if (nil? k)
+                    (if (member? printed old-plain) acc
+                        (list (car acc) (cons (str (list file ": " (clip printed 80))) (second acc))))
+                    (if (= (get-or old-keyed k nil) printed) acc
+                        (if (reload-live? f)
+                            (list (append (car acc) (list (list (str (list file ": " k)) f))) (second acc))
+                            (list (car acc) (cons (str (list file ": " k " (not a function)")) (second acc))))))))
+            (list nil nil) new)))))
+
+(def reload-plan (fn ()
+  (if (not (fs/exists? (path-join (reload-good-dir) "manifest"))) (list 'error "There is no known-good core to compare with (not under the supervisor); use (restart).")
+  (if (not (= (fs/read (path-join *clone-dir* "manifest")) (fs/read (path-join (reload-good-dir) "manifest"))))
+      (list 'error "The manifest changed (a file added, removed or moved); use (restart).")
+      (let ((files (reload-lines (fs/read (path-join *clone-dir* "manifest")))))
+        (with-handler (* p) (list 'error (cat "A core file does not read: " (get p 'message)))
+          (let ((plans (map-list (fn (f) (cons f (reload-file-plan f))) files)))
+            (list 'ok
+                  (fold (fn (acc p) (append acc (second p))) nil plans)
+                  (fold (fn (acc p) (append acc (third p))) nil plans)
+                  (map-list car (filter (fn (p) (not (empty? (append (second p) (third p))))) plans))))))))))
+
+(def reload-host-argv (fn ()
+  (let ((good (path-join *home* "host-good")))
+    (if (fs/exists? good) (reload-lines (fs/read good))
+        (let ((parts (filter (fn (p) (not (= p ""))) (text/split (or2 (env/get "AGEL_HOST") (path-join (dirname-of *clone-dir*) "target/release/agel-host")) " "))))
+          (cons (absolute (car parts)) (cdr parts)))))))
+(def dirname-of (fn (path) (text/join (reverse (cdr (reverse (text/split path "/")))) "/")))
+
+(def reload-apply! (fn (forms files)
+  (each (fn (lf) (eval (second lf))) forms)
+  (each (fn (f) (fs/copy (path-join *clone-dir* f) (path-join (reload-good-dir) f))) files)
+  (fs/append-sync (path-join *home* "changes.agel")
+                  (cat (agel/print (list (clock/epoch-ms) 'core 'live 'reloaded (text/join (map-list car forms) ", "))) "\n"))))
+
+(deftool "reload" #f "- (reload): after editing Ultimate's own functions or tools, redefine them in the running world without a restart. The candidate passes the same self-test as (restart) first; only changed (def name (fn ...)) and (deftool ...) forms can be reloaded, anything else changed (state, hooks, top-level calls, the manifest) is refused with what needs (restart)."
+  (fn (ctx args)
+    (let ((plan (reload-plan)))
+      (if (= (car plan) 'error) (fail (second plan))
+      (if (not (empty? (third plan)))
+          (fail (str (list "Not reloaded; these changes need (restart):\n" (unlines (map-list (fn (l) (cat "- " l)) (third plan))))))
+      (if (empty? (second plan)) (ok "Nothing to reload: no function or tool changed since the known-good core.")
+          (proc-op (append (reload-host-argv) (append (map-list (fn (f) (path-join *clone-dir* f)) (reload-lines (fs/read (path-join *clone-dir* "manifest")))) (list "--" "self-test")))
+                   nil nil
+            (fn (out err code)
+              (if (not (= code 0))
+                  (fail (str (list "Not reloaded: the candidate failed the self-test:\n" (clip (text/trim (cat out err)) 2000))))
+                  (with-handler (* p) (fail (cat "The self-test passed but a form failed to load: " (get p 'message)))
+                    (begin
+                      (reload-apply! (second plan) (fourth plan))
+                      (ok (str (list "Reloaded " (count (second plan)) " definition(s) in the running world, after the self-test passed:\n"
+                                     (unlines (map-list (fn (lf) (cat "- " (car lf))) (second plan)))))))))))))))))

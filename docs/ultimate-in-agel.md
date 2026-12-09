@@ -106,6 +106,12 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
   5. The core restarts and replays the journal. The conversation that asked
      is told "Build changed" or "Build rolled back".
   6. A core that crashes is restarted with backoff, up to three times.
+- **Live redefinition** (`extensions/reload.agel`, the `reload` tool): for
+  a change to functions and tools only, `(reload)` runs the same self-test
+  on the candidate and then evaluates the changed definitions in the running
+  world with the seeds' reflective `eval`: no exit, no replay. Changes to
+  state, hooks, top-level calls or the manifest are refused and go through
+  `(restart)`. See [self-change.md](self-change.md#live-redefinition).
 - **Host swap with rollback** (`supervisor.agel`, the `rebuild-host` tool):
   the same loop one level down, for the Agel host the core runs on.
   1. An agent edits the host (`crates/agel-core` and `crates/agel-host` for
@@ -256,6 +262,7 @@ of them:
 | `families.sh` | Headless: with tiny on a scripted model, the scenario's scout (`family: tiny`) records its family and runs on tiny's model and thinking, summaries run on tiny, nothing lands in the UI change log. Web: the Families dialog adds a family, saves a model, thinking and color into `model-families.json` (project entry, first save as `recent`), moves a feature, removes the family (its features go back), refuses to remove a built-in; picking a family in the model dialog sets model and effort. On the Claude API against the fake service: a model without a login falls back to the instance's model on the next input, a subscription model with no replacement is kept and asked about once, and a reply on Haiku after the default gets a divider. A fake pi.dev adds a Groq model in the background: it is saved and offered, an image model is not, and providers it lacks keep the shipped list |
 | `keep-warm.sh` | Against a stand-in Claude Code on PATH (its native side is Agel, `tests/keep-warm/fake-claude.agel`, run on the seed under test), twice. Native tools: one process for three turns; Ultimate answers its `initialize` and `tools/list` (bash with `command` required) and each `tools/call` with the right result; of a turn's two calls, the second is sent only after the first is answered and is answered from the journal; a reply split over two messages keeps its text. Then call blocks (`claudeNativeTools` false): the later turns resume the session. Both: the first turn starts a session (a UUID); during a slow shell step the ping falls due (`afterMs` 2 s), resumes the session without keeping it (in native mode with the same tools), its usage is counted and it is not in the journal |
 | `reflect.sh` | @ultimate calls `(reflect)` (the overview names its seed, and the Rust checks as skipped on a tree without them) and `(reflect "reflect-overview")` (file, line, source); `(check-language)` passes; a Nim seed whose `*` starts from 2 is refused at "nim seed: conformance", whichever seed Ultimate runs on; put back, the gate passes again. Needs `nim` |
+| `reload.sh` | Under the supervisor, @ultimate edits the to-do tool's empty text and calls `(reload)`: the candidate passes the self-test, the tool is redefined in the running world through `eval` with no swap, the next `(todo list)` answers with the new text, the known-good copy takes the file and `changes.agel` records it; a changed state variable (`*warm-checked*`) is refused with what needs `(restart)` |
 | `host-swap.sh` | Under the supervisor, on a copy of the seed's source: @ultimate edits the host and calls `(rebuild-host)`; the rebuilt host passes the corpus and the self-test and the core's own process is then the new binary. A host whose `*` starts from 2 builds but is refused by the corpus, one that does not compile is refused at build, and the conversation finishes on generation 1. About 7 s on Rust, 5 s on Nim |
 | `events-test.agel` (40 checks) | The event words on each host: processes, an open stdin written in order and past a pipe's buffer, sockets, `io/wait`, UTF-8 cuts and invalid bytes, 1 MB in and out, closing twice |
 | `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal |
@@ -449,22 +456,26 @@ unminified, against 68 KB of TypeScript and Solid in the original's
 **A live task.** Same project (a `main.py` printing `area(6, 7)`), same
 model (Claude Haiku 5.5 through Claude Code's login), same message: "What
 does main.py print? Run it to check, then answer with just the output."
-One run each.
+Ultimate in Agel on the native transport (Claude Code with Ultimate's
+tools as native tools, one warm process), three runs per seed, medians;
+the TypeScript column is one earlier run (its side has not changed).
 
-| | Ultimate in Agel (Rust host) | TypeScript Ultimate |
-|---|---|---|
-| Answer | `42`, after running `python3 main.py` and reading the file | `42`, after running it |
-| Wall time, send to answer | 5.5 s | 3.7 s |
-| Model calls | 2 | 2 |
-| Prompt tokens per call (input + cache read + cache write) | about 1 900 | about 20 000 |
-| Output tokens | 107 | 75 |
-| Cost at API prices, as reported | $0.00056 | $0.00426 |
+| | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
+|---|---|---|---|
+| Answer | `42` (3 of 3) | `42` (3 of 3) | `42` |
+| Wall time, send to answer | 5.0 s (4.4–5.1) | 4.9 s (4.8–5.4) | 3.7 s |
+| Model calls | 2 | 2 | 2 |
+| Prompt tokens per call (input + cache read + cache write) | about 7 000 | about 7 000 | about 20 000 |
+| Output tokens, both calls | 75–150 | 78–165 | 75 |
+| Cost at API prices, as reported | $0.00037 (0.00034–0.00039) | $0.00037 (0.00033–0.00041) | $0.00426 |
 
-Ultimate in Agel starts a `claude -p` process for each model call, about a
-second each; that is the gap in wall time. Measuring this found that
-`claude -p` loaded the machine's MCP servers on every call (about 170 000
-cached tokens, $0.014 a call here); the provider now passes
-`--strict-mcp-config`.
+The Agel times run from starting `ultimate run` (its boot, about 0.2 s,
+included) to the answer in the journal; the first message of a conversation
+also starts its Claude Code process, which later messages reuse. Prompts
+grew from about 1 900 tokens with call blocks to about 7 000 with native
+tools, because Claude now receives a JSON schema for each of @ultimate's
+31 tools, as the original sends its own. Claude Code reports cost once per
+query, so the cost is recorded on the query's last step.
 
 ### Journal and boot
 

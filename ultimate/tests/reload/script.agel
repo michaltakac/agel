@@ -1,0 +1,7 @@
+; Replies for the reload test: @ultimate changes one of its tools and
+; reloads it live, then tries to reload a changed state variable.
+(ultimate
+  "```call\n(todo list)\n```"
+  "I'll change the empty to-do text and reload it.\n```call\n(bash \"sed -i.bak 's/(no to-dos)/(nothing to do)/' \\\"$ULTIMATE_CLONE/ext.agel\\\" && rm \\\"$ULTIMATE_CLONE/ext.agel.bak\\\" && echo edited\")\n(reload)\n(todo list)\n```"
+  "Now a state variable, which a reload must refuse.\n```call\n(bash \"sed -i.bak 's/(def \\\\*warm-checked\\\\* 0)/(def *warm-checked* 5)/' \\\"$ULTIMATE_CLONE/extensions/keep-warm.agel\\\" && rm \\\"$ULTIMATE_CLONE/extensions/keep-warm.agel.bak\\\" && grep -c 'warm-checked\\\\* 5' \\\"$ULTIMATE_CLONE/extensions/keep-warm.agel\\\"\")\n(reload)\n```"
+  "Reloaded once, refused once.")

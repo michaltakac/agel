@@ -274,7 +274,8 @@
                            (or2 (get w 'usage) (dict)))))
             (warm-set! c 'counted (if (= state 'idle) nil (usage-plus (or2 (get w 'counted) (dict)) usage)))
             (def *usage* (cons (list usage (if (= state 'idle) (get-or answer "total_cost_usd" nil) nil) (if (= state 'idle) (get-or answer "duration_api_ms" nil) nil)) *usage*))
-            (def *last-usage* (dict "usage" usage))
+            ; the cost comes with the result, for the whole query: on its last step
+            (def *last-usage* (dict "usage" usage "total_cost_usd" (if (= state 'idle) (get-or answer "total_cost_usd" nil) nil)))
             (session-answered! c (dict "usage" usage))
             (warm-set! c 'state state)
             (if (= state 'idle) (warm-set! c 'idle-at (clock/epoch-ms)) nil)

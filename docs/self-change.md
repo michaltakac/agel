@@ -67,9 +67,24 @@ interpreter running it, and the one running that.
 | An independent second builder | **Has, as a gate.** Two seeds (Rust, Nim) must agree on `conformance/core`, the Common Lisp reference must agree with the Rust seed, and Agel evaluating Agel must pass its corpus: `(check-language)`, and the same gate before every host swap |
 | The VM in the language | **Partly.** `agel/meta` (Agel evaluating Agel, in `stdlib.agel`) runs on both seeds: the gate compares each seed's `agel/eval` with `meta-eval` and `meta-analyze` on the metacircular corpus (`bootstrap/metacircular-check.agel`; 44 forms equal, 32 refused, on both). It is not yet the source either seed is built from |
 | Conditions and restarts | **Has in the language** (`with-handler`, `with-restart`, `invoke-restart`, both seeds); a failing tool comes back to the agent as its result, so the agent repairs and retries. No debugger that keeps a failed turn suspended |
-| `eval` in the running world; redefinition without restart | **Added to both seeds and the reference.** `(eval expr)` evaluates `expr`, reads its value as code and evaluates that in the world's global environment (no caller locals), on the caller's fuel and call depth; a `def` inside it defines or replaces a global of the running world, and a value that is not code signals `type`. `conformance/core/11-eval` holds the semantics, `agel/meta` and the Common Lisp reference have it too. The Rust Ultimate wrote it in its seed; the Nim Ultimate then matched it from the corpus. Ultimate does not use it for live redefinition yet: core changes still go through `(restart)` |
+| `eval` in the running world; redefinition without restart | **Added to both seeds and the reference.** `(eval expr)` evaluates `expr`, reads its value as code and evaluates that in the world's global environment (no caller locals), on the caller's fuel and call depth; a `def` inside it defines or replaces a global of the running world, and a value that is not code signals `type`. `conformance/core/11-eval` holds the semantics, `agel/meta` and the Common Lisp reference have it too. The Rust Ultimate wrote it in its seed; the Nim Ultimate then matched it from the corpus. Ultimate uses it for live redefinition: `(reload)`, below |
 | Macros | **Rust seed only** (`defmacro`); the Nim seed refuses it as unsupported |
 | The reflective tower | **No**, by choice: capabilities, not reflection, decide what code may touch |
+
+## Live redefinition
+
+`(reload)` (`extensions/reload.agel`) is Smalltalk's accept and Lisp's
+re-evaluated `defun` for Ultimate. It compares each core file, form by form,
+with the known-good copy the supervisor keeps. Changed or new function
+definitions (`(def name (fn ...))`) and tools (`(deftool ...)`) are
+redefined in the running world with the seeds' `eval`, after the candidate
+source passes the same self-test as `(restart)`; callers see the new
+definition at their next call, with no new process and no journal replay.
+The known-good copy takes the new files and `changes.agel` records the
+reload. A changed state variable, hook, top-level call or manifest would
+reset or repeat state if evaluated again, so `(reload)` refuses it and
+names it; those go through `(restart)`. The two together cover what an
+image does with a method change and what it does with a schema change.
 
 ## Working on itself, from inside
 
@@ -79,7 +94,7 @@ has a check that runs before it takes effect.
 
 | Layer | Source | Changed with | Checked by |
 | --- | --- | --- | --- |
-| Ultimate (the core) | `ultimate/*.agel` | `(restart)` | the self-test on the candidate; rollback to the known-good copy |
+| Ultimate (the core) | `ultimate/*.agel` | `(reload)` for changed functions and tools, `(restart)` for anything else | the self-test on the candidate; for a restart, rollback to the known-good copy |
 | This seed | `crates/agel-core`, `crates/agel-host` (Rust) or `seeds/nim/agel.nim` (Nim) | `(rebuild-host)` | build, its conformance run, the language gate, the self-test on the candidate host |
 | The other seed | the other seed's source | its own Ultimate's `(rebuild-host)` | the language gate (a change to shared semantics fails until both seeds agree) |
 | Agel in Agel | `crates/agel-stdlib/stdlib.agel` | the gate | the metacircular corpus |
