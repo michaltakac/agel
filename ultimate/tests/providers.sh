@@ -6,7 +6,9 @@
 #     session token, a Vertex API key) reaches the service;
 #   - Pi's API-key providers (extensions/providers.agel), one per API:
 #     Groq (chat completions), MiniMax (Anthropic messages), OpenAI
-#     (responses), Gemini; a key from the environment and one saved in
+#     (responses), Gemini, Azure (api-key, deployment map), Cloudflare
+#     Workers AI and AI Gateway (account and gateway in the URL, from the
+#     environment and from auth.json); a key from the environment and one saved in
 #     Pi's auth.json.
 # The reply lands and usage is recorded; bad credentials surface the
 # service's own error.
@@ -28,7 +30,7 @@ $host "$root/ultimate/prelude.agel" "$root/ultimate/json.agel" "$root/ultimate/h
 pid=$!
 n=0; until grep -q '^endpoint: ' "$work/endpoint.out"; do n=$((n+1)); [ $n -lt 200 ] || { cat "$work/endpoint.out"; echo "providers: FAIL (no endpoint)"; exit 1; }; sleep 0.05; done
 base=$(sed -n 's|^endpoint: \(http://[^/]*\)/v1|\1|p' "$work/endpoint.out")
-printf '{"bedrockBaseUrl": "%s", "vertexBaseUrl": "%s", "providerBaseUrls": {"groq": "%s/v1", "minimax": "%s", "openai-api": "%s/v1", "google": "%s/v1beta"}}' "$base" "$base" "$base" "$base" "$base" "$base" > "$work/user/settings.json"
+printf '{"bedrockBaseUrl": "%s", "vertexBaseUrl": "%s", "providerBaseUrls": {"groq": "%s/v1", "minimax": "%s", "openai-api": "%s/v1", "google": "%s/v1beta", "cloudflare-workers-ai": "%s/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1", "cloudflare-ai-gateway": "%s/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic"}}' "$base" "$base" "$base" "$base" "$base" "$base" "$base" "$base" > "$work/user/settings.json"
 fail() { cat "$work/out.txt"; echo "providers: FAIL ($1)"; exit 1; }
 # ask NAME MODEL [ENV...]: one turn on MODEL, in its own home
 ask() {
@@ -63,6 +65,17 @@ ask badopenai openai-api/gpt-6.1-sol OPENAI_API_KEY=wrong
 grep -q 'OpenAI answered 401: Incorrect API key provided' "$work/badopenai/journal.agel" "$work/out.txt" || fail "no OpenAI error"
 ask gemini google/gemini-3.5-flash GEMINI_API_KEY=vertex-test
 grep -q 'Done\.' "$work/gemini/journal.agel" || fail "Gemini"
+ask azure azure/gpt-5.4 AZURE_OPENAI_API_KEY=azure-test AZURE_OPENAI_BASE_URL="$base/openai/v1/" AZURE_OPENAI_DEPLOYMENT_NAME_MAP="gpt-4.1=other, gpt-5.4=gpt-deploy"
+grep -q 'Done\.' "$work/azure/journal.agel" || fail "Azure (responses, api-key, deployment name)"
+ask azurenourl azure/gpt-5.4 AZURE_OPENAI_API_KEY=azure-test
+grep -q 'Azure needs AZURE_OPENAI_BASE_URL' "$work/azurenourl/journal.agel" "$work/out.txt" || fail "no Azure endpoint message"
+ask workers cloudflare-workers-ai/@cf/moonshotai/kimi-k2.6 CLOUDFLARE_API_KEY=cf-test CLOUDFLARE_ACCOUNT_ID=acct-test
+grep -q 'Done\.' "$work/workers/journal.agel" || fail "Cloudflare Workers AI (account in the URL)"
+printf '{"cloudflare-ai-gateway": {"type": "api_key", "key": "cf-test", "env": {"CLOUDFLARE_ACCOUNT_ID": "acct-test", "CLOUDFLARE_GATEWAY_ID": "gw-test"}}}' > "$PI_CODING_AGENT_DIR/auth.json"
+ask gateway cloudflare-ai-gateway/claude-haiku-4-5
+grep -q 'Done\.' "$work/gateway/journal.agel" || fail "Cloudflare AI Gateway (Anthropic, account and gateway from auth.json)"
+ask badcf cloudflare-workers-ai/@cf/moonshotai/kimi-k2.6 CLOUDFLARE_API_KEY=wrong CLOUDFLARE_ACCOUNT_ID=acct-test
+grep -q 'Cloudflare Workers AI answered 401: Authentication error' "$work/badcf/journal.agel" "$work/out.txt" || fail "no Cloudflare error"
 ask nokey xai/grok-4.6
 grep -q 'No xAI key: add XAI_API_KEY' "$work/nokey/journal.agel" "$work/out.txt" || fail "no missing-key message"
-echo "providers: ok (Bedrock key, SigV4, Vertex key; Groq, MiniMax from auth.json, OpenAI, Gemini; errors)"
+echo "providers: ok (Bedrock key, SigV4, Vertex key; Groq, MiniMax from auth.json, OpenAI, Gemini, Azure, Cloudflare Workers AI and AI Gateway; errors)"

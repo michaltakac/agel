@@ -14,6 +14,8 @@
 #     model when its next input is placed; a subscription model with no
 #     subscription to replace it is kept, and says so once. A reply on
 #     another model than the one before gets a divider.
+#   - pi.dev's catalogue (a fake one) is fetched in the background: a Groq
+#     model it adds is offered, providers it lacks keep the shipped list.
 #
 #   sh ultimate/tests/families.sh
 #   AGEL_HOST="seeds/nim/agel host" sh ultimate/tests/families.sh
@@ -98,8 +100,8 @@ $host "$root/ultimate/prelude.agel" "$root/ultimate/json.agel" "$root/ultimate/h
 pids="$pids $!"
 wait_for '^endpoint: ' "$work/endpoint.out"
 base=$(sed -n 's|^endpoint: \(http://[^/]*\)/v1|\1|p' "$work/endpoint.out")
-printf '{"anthropicBaseUrl": "%s"}' "$base" > "$work/user/settings.json"
-ANTHROPIC_API_KEY=test AGEL_HOST="$host" "$root/ultimate/ultimate" web --port 0 --no-open --project "$work/project" \
+printf '{"anthropicBaseUrl": "%s", "piCatalogUrl": "%s"}' "$base" "$base" > "$work/user/settings.json"
+ANTHROPIC_API_KEY=test GROQ_API_KEY=test AGEL_HOST="$host" "$root/ultimate/ultimate" web --port 0 --no-open --project "$work/project" \
   --home "$work/api-home" --user-dir "$work/user" --provider anthropic > "$work/api.out" 2>&1 &
 pids="$pids $!"
 n=0; until grep -q '^Ultimate: http' "$work/api.out" 2>/dev/null; do n=$((n+1)); [ $n -lt 100 ] || fail "the API server did not start"; sleep 0.1; done
@@ -127,4 +129,11 @@ n=0; until [ "$(grep -c 'Done\.' "$aj")" -ge 2 ]; do n=$((n+1)); [ $n -lt 200 ] 
 wait_for ' ran 2 [0-9]* "anthropic/claude-haiku-5-5"' "$aj"
 wait_for 'switch-divider' "$work/api-events"
 wait_for 'Claude Haiku 5.5' "$work/api-events"
-echo "families: ok (definitions, summaries, dialog, model picker, login fallback, dividers)"
+# pi.dev's catalogue is fetched in the background and laid over the shipped one
+wait_for '"groq-fresh-1" "Groq Fresh 1" "c" 150 2000 0 0 131072 32768 1' "$work/user/model-catalog.agel"
+grep -q '"openrouter" "pi.dev answered 404"' "$work/user/model-catalog.agel" || fail "no catalogue error kept"
+grep -q 'groq-img' "$work/user/model-catalog.agel" && fail "an image model reached the catalogue"
+post /api/dialog '{"name": "model"}'
+wait_for 'Groq Fresh 1' "$work/api-events"
+post /api/refresh-catalog '{}'
+echo "families: ok (definitions, summaries, dialog, model picker, login fallback, dividers, pi.dev catalogue)"

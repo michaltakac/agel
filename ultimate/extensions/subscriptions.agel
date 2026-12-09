@@ -28,9 +28,10 @@
 (def save-pi-cred (fn (provider cred)
   (fs/mkdir (pi-dir))
   (def *pi-auth-cache* nil)
-  (fs/write (pi-auth-file) (json-emit (if (nil? cred) (dissoc (pi-auth) provider) (assoc (pi-auth) provider cred))))
+  (let ((m (if (nil? cred) (dissoc (pi-auth) provider) (assoc (pi-auth) provider cred))))
+    (fs/write (pi-auth-file) (json-emit m))
+    (proc/run (list "chmod" "600" (pi-auth-file)) nil nil 3000))
   (def *pi-auth-cache* nil)
-  (proc/run (list "chmod" "600" (pi-auth-file)) nil nil 3000)
   (def *claude-auth* 'unknown)))
 (def now-ms (fn () (clock/epoch-ms)))
 

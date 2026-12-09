@@ -131,6 +131,13 @@
   (str (list "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse))))
 (def login-path? (fn (p) (any? (fn (x) (ends-with? p x)) (list "/systemone" "/codex/responses" "/wham/usage" "/deviceauth/usercode" "/deviceauth/token" "/oauth/token" "/login/device/code" "/login/oauth/access_token" "/copilot_internal/v2/token"))))
 
+; Cloudflare: Workers AI and AI Gateway URLs carry the account (and
+; gateway) id; the key is Cloudflare's.
+(def cf-path? (fn (p) (if (contains? p "/accounts/") #t (contains? p "/gw-test/"))))
+(def cf-ok? (fn (request)
+  (let ((p (get request 'path)))
+    (if (contains? p "/acct-test/") (if (= (header request "authorization") "Bearer cf-test") #t (= (header request "x-api-key") "cf-test")) #f))))
+
 ; The clouds' model services: Bedrock's Converse (a Bedrock API key, or
 ; curl's SigV4 signature for the test keys) and Vertex AI's streamed Gemini
 ; (an API key, or a bearer token).
@@ -138,7 +145,7 @@
 (def cloud-answer (fn (h path request)
   (let ((auth (or2 (header request "authorization") "")))
     (if (ends-with? path "/v1/responses")
-        (if (= auth "Bearer openai-test") (begin (def *calls* (+ *calls* 1)) (net/send h (sse-response (responses-reply nil))))
+        (if (if (= auth "Bearer openai-test") #t (if (= (header request "api-key") "azure-test") (contains? (get request 'body) "\"model\":\"gpt-deploy\"") #f)) (begin (def *calls* (+ *calls* 1)) (net/send h (sse-response (responses-reply nil))))
             (net/send h (json-response 401 (dict "error" (dict "message" "Incorrect API key provided.")))))
     (if (contains? path "/converse")
         (if (if (= auth "Bearer bedrock-test") #t (if (starts-with? auth "AWS4-HMAC-SHA256 Credential=AKIATEST/") (= (header request "x-amz-security-token") "session-test") #f))
@@ -191,6 +198,14 @@
     (if (starts-with? (get request 'path) "/control/")
         (begin (def *mode* (text-after (get request 'path) "/control/")) (net/send h (text-response 200 *mode*)))
     (if (login-path? (get request 'path)) (login-answer h (get request 'path) request)
+    ; pi.dev's model catalogue: Groq has a model the shipped catalogue lacks
+    (if (starts-with? (get request 'path) "/api/models/providers/")
+        (if (= (get request 'path) "/api/models/providers/groq")
+            (net/send h (json-response 200 (list (dict "id" "groq-fresh-1" "name" "Groq Fresh 1" "api" "openai-completions" "type" "chat" "baseUrl" "https://api.groq.com/openai/v1"
+                                                       "cost" (dict "input" "0.15" "output" 2 "cacheRead" 0 "cacheWrite" 0) "contextWindow" 131072 "maxTokens" 32768 "reasoning" #t)
+                                                 (dict "id" "groq-img" "name" "Image" "api" "openai-images" "type" "image"))))
+            (net/send h (json-response 404 (dict "error" "no catalog"))))
+    (if (if (cf-path? (get request 'path)) (not (cf-ok? request)) #f) (net/send h (json-response 401 (dict "error" (dict "message" "Authentication error"))))
     (if (cloud-path? (get request 'path)) (cloud-answer h (get request 'path) request)
     (if (ends-with? (get request 'path) "/models")
         (net/send h (json-response 200 (dict "object" "list" "data" (list (dict "id" "scripted-1" "object" "model")))))
@@ -198,7 +213,7 @@
           (def *calls* (+ *calls* 1))
           (def *request-bytes* (+ *request-bytes* (size (get request 'body))))
           (net/send h (str (list "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
-                                 "Content-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse)))))))))))))
+                                 "Content-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse)))))))))))))))
   (net/close h)))
 (def *bufs* (dict))
 (def serve (fn (l)

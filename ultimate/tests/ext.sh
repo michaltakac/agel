@@ -191,7 +191,7 @@ grep -q 'acct_test' "$work/pi/auth.json" || fail "no ChatGPT account id"
 post /api/login '{"provider": "copilot"}'
 wait_for 'WXYZ-9876' "$work/three.events"
 wait_for '"github-copilot"' "$work/pi/auth.json"
-case "$(ls -l "$work/pi/auth.json")" in -rw-------*) ;; *) fail "auth.json is not mode 600" ;; esac
+n=0; until case "$(ls -l "$work/pi/auth.json")" in -rw-------*) true ;; *) false ;; esac; do n=$((n+1)); [ $n -lt 100 ] || fail "auth.json is not mode 600"; sleep 0.05; done
 # An API key from the Logins dialog lands in Pi's auth.json and lists the provider's models
 post /api/key-login '{"provider": "groq", "key": "gsk-test"}'
 wait_for '"groq":{"type":"api_key","key":"gsk-test"}' "$work/pi/auth.json"
@@ -201,6 +201,12 @@ wait_for 'GPT OSS 120B' "$work/three.events"
 post /api/key-logout '{"provider": "groq"}'
 n=0; while grep -q '"groq"' "$work/pi/auth.json"; do n=$((n+1)); [ $n -lt 100 ] || fail "the key was not removed"; sleep 0.05; done
 post /api/dialog '{"name": "logins"}'
+# A provider that needs more than a key asks for it, keeps what was saved, and stores it as Pi does
+post /api/key-login '{"provider": "cloudflare-ai-gateway", "key": "cf-key", "var:CLOUDFLARE_ACCOUNT_ID": "acct"}'
+wait_for 'Key set; add CLOUDFLARE_GATEWAY_ID' "$work/three.events"
+post /api/key-login '{"provider": "cloudflare-ai-gateway", "key": "", "var:CLOUDFLARE_GATEWAY_ID": "gw"}'
+wait_for '"cloudflare-ai-gateway":{"type":"api_key","key":"cf-key","env":{"CLOUDFLARE_ACCOUNT_ID":"acct","CLOUDFLARE_GATEWAY_ID":"gw"}}' "$work/pi/auth.json"
+post /api/key-logout '{"provider": "cloudflare-ai-gateway"}'
 post /api/set-model '{"conversation": "2", "model": "codex/gpt-6-luna", "effort": "*"}'
 post /api/submit '{"text": "Hello on ChatGPT", "mode": "steer"}'
 wait_for 'Done\.' "$work/three-home/journal.agel"
