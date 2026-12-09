@@ -29,12 +29,11 @@
              "</select>"))))
 
 (def model-chip (fn (c)
-  (let ((m (conv-model-full c)) (eff (conv-effort c)))
-    (str (list "<button type=\"button\" class=\"chip\" title=\"Model and effort (⌘ M)\" data-post=\"/api/dialog\" data-arg-name=\"model\">"
-               (let ((fam (conv-family c)))
-                 (if fam (str (list "<span class=\"fam-dot\" style=\"background:" (family-color fam) "\"></span> " (e (family-title fam)) " · "))
-                     "<i></i>"))
-               (e (model-label m)) (if (= eff "") "" (cat " · " (e eff))) "</button>")))))
+  (let ((m (conv-model-full c)) (eff (conv-effort c)) (fam (conv-family c)))
+    (str (list "<button type=\"button\" class=\"chip flex h-7 max-w-56 items-center gap-1.5 rounded-md px-2 font-mono text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground min-w-0 shrink\" aria-label=\"Model and thinking\"" (attr "title" (cat (cat (if fam (family-title fam) "") " · ") (cat (model-label m) " · Model and effort (⌘ M)"))) " data-post=\"/api/dialog\" data-arg-name=\"model\">"
+               "<span class=\"inline-block size-2 shrink-0 rounded-full mx-0.5\" style=\"background-color:" (if fam (family-color fam) "var(--muted-foreground)") "\"></span>"
+               "<span class=\"truncate text-foreground/85\">" (e (if fam (family-title fam) (model-label m))) "</span><span class=\"shrink-0 opacity-50\">·</span>"
+               "<span class=\"shrink-0\">" (e (if (= eff "") (model-label m) eff)) "</span>" (icon "chevron-down" "size-3 shrink-0 opacity-60 @max-md:hidden") "</button>")))))
 
 (defdialog "model" (fn (page)
   (let ((c (get page 'view)))

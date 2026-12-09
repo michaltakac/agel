@@ -227,7 +227,7 @@
       if (!tabs.length) return;
       const saved = sessionStorage.getItem("tab." + name);
       const cur = tabs.some((t) => t.dataset.tab === saved) ? saved : tabs[0].dataset.tab;
-      tabs.forEach((t) => t.classList.toggle("on", t.dataset.tab === cur));
+      tabs.forEach((t) => { const on = t.dataset.tab === cur; t.classList.toggle("on", on); t.toggleAttribute("data-selected", on); t.toggleAttribute("data-checked", on); });
       document.querySelectorAll('[data-panel-of="' + name + '"]').forEach((p) => { p.hidden = p.dataset.panel !== cur; });
       if (name === "evsrc") { const ev = $("#events"); if (ev) ev.dataset.show = cur; }
     });
@@ -242,22 +242,20 @@
   document.addEventListener("change", (e) => {
     if (e.target.matches("[data-errors-only]")) { sessionStorage.setItem("events.errors", e.target.checked ? "1" : "0"); tabsInit(); }
   });
-  // Inbox keys, as the original's: j/k move between items, Shift+Enter sends
-  // the current card with its picks, Shift+O opens its branch.
-  let inboxAt = 0;
+  // Inbox keys, as the original's: j/k select the next or previous item,
+  // Shift+Enter sends the open card with its picks, Shift+O opens its branch.
   function inboxItems() { return [...document.querySelectorAll(".inbox .inbox-item")]; }
-  function inboxMark() { const it = inboxItems(); it.forEach((x, i) => x.classList.toggle("current", i === inboxAt)); if (it[inboxAt]) it[inboxAt].scrollIntoView({ block: "nearest" }); }
   document.addEventListener("keydown", (e) => {
     const items = inboxItems(); if (!items.length) return;
     const typing = e.target.closest("input, textarea, select, [contenteditable]");
     if (typing && !(e.shiftKey && e.key === "Enter")) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (!e.shiftKey && (e.key === "j" || e.key === "k")) { inboxAt = Math.max(0, Math.min(items.length - 1, inboxAt + (e.key === "j" ? 1 : -1))); inboxMark(); e.preventDefault(); }
-    else if (e.shiftKey && e.key === "Enter") { const f = items[Math.min(inboxAt, items.length - 1)].querySelector("form.question"); if (f) { e.preventDefault(); f.requestSubmit(); } }
-    else if (e.shiftKey && (e.key === "O" || e.key === "o")) { const a = items[Math.min(inboxAt, items.length - 1)].querySelector("[data-open-branch]"); if (a) { e.preventDefault(); a.click(); } }
+    const at = Math.max(0, items.findIndex((x) => x.classList.contains("current")));
+    if (!e.shiftKey && (e.key === "j" || e.key === "k")) { const n = items[Math.max(0, Math.min(items.length - 1, at + (e.key === "j" ? 1 : -1)))]; if (n && n !== items[at]) n.click(); e.preventDefault(); }
+    else if (e.shiftKey && e.key === "Enter") { const f = document.querySelector("[data-inbox-item] form.question"); if (f) { e.preventDefault(); f.requestSubmit(); } }
+    else if (e.shiftKey && (e.key === "O" || e.key === "o")) { const a = document.querySelector("[data-inbox-item] [data-open-branch]"); if (a) { e.preventDefault(); a.click(); } }
   });
   function wire() {
-    if (inboxItems().length) { inboxAt = Math.min(inboxAt, inboxItems().length - 1); inboxMark(); }
     tabsInit();
     const c = $("#composer-text");
     if (c && !c.dataset.wired) { c.dataset.wired = "1"; const d = localStorage.getItem("draft." + location.search); if (d && !c.value) c.value = d; grow(c); }

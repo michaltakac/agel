@@ -135,8 +135,8 @@ grep -q 'ui-changed .*"model:2" nil "sonnet" "this machine' "$work/one-home/jour
 
 # viewers: Ada's place is hers; a new page of hers opens there, others' do not
 post_as /api/view '{"surface": "memory"}'
-curl -s -H 'Tailscale-User-Login: ada@example.com' "$url/" | grep -q '<h2>Memory' || fail "Ada's new page did not open on her surface"
-curl -s "$url/" | grep -q '<h2>Memory' && fail "someone else's page opened on Ada's surface"
+curl -s -H 'Tailscale-User-Login: ada@example.com' "$url/" | grep -q 'data-lineage-memory-surface' || fail "Ada's new page did not open on her surface"
+curl -s "$url/" | grep -q 'data-lineage-memory-surface' && fail "someone else's page opened on Ada's surface"
 post /api/view '{"surface": "agent", "conversation": "2"}'
 
 # Pause holds new work; play releases it.
@@ -213,7 +213,7 @@ post /api/submit '{"text": "Hello on ChatGPT", "mode": "steer"}'
 wait_for 'Done\.' "$work/three-home/journal.agel"
 grep -q ' usage 2 20 2 100 ' "$work/three-home/journal.agel" || fail "no ChatGPT usage ($(grep usage "$work/three-home/journal.agel"))"
 wait_for 'limits "chatgpt"' "$work/three-home/journal.agel"
-wait_for 'ChatGPT 42%' "$work/three.events"
+wait_for '>42%<' "$work/three.events"
 post /api/set-model '{"conversation": "2", "model": "copilot/claude-sonnet-5.5", "effort": "*"}'
 post /api/submit '{"text": "Hello on Copilot", "mode": "steer"}'
 n=0; until [ "$(grep -c 'Done\.' "$work/three-home/journal.agel")" -ge 2 ]; do n=$((n+1)); [ $n -lt 200 ] || fail "copilot turn"; sleep 0.05; done

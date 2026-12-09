@@ -148,7 +148,8 @@
     (if (empty? ks) ""
         (let ((warm (filter (fn (k) (let ((s (get (claude-sessions) k))) (if (get-or s "at" nil) (< (- now (get s "at")) (warm-cold)) #f))) ks))
               (failed (any? (fn (k) (get-or (get (claude-sessions) k) "warmError" nil)) ks)))
-          (str (list "<button type=\"button\" class=\"warm-chip" (if failed " failed" (if (empty? warm) " cold" "")) "\" data-post=\"/api/dialog\" data-arg-name=\"keep-warm\" title=\"Prompt caches kept warm\">warm"
+          (str (list "<button type=\"button\" class=\"warm-chip -mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70\" data-keep-warm=\"" (if failed "failed" (if (empty? warm) "cold" "warm")) "\" data-post=\"/api/dialog\" data-arg-name=\"keep-warm\" title=\"Prompt caches kept warm\">"
+                     (icon "flame" (if failed "size-3 text-destructive" (if (empty? warm) "size-3 text-muted-foreground" "size-3 text-amber-500"))) (if failed "warm failed" (if (empty? warm) "cold" "warm"))
                      (if (< 1 (count warm)) (str (list " " (count warm))) "") "</button>")))))))
 (defdialog "keep-warm" (fn (page)
   (let ((now (clock/epoch-ms)))

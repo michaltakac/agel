@@ -76,71 +76,131 @@
 
 ; ---- top bar
 
+(def kbd (fn (k) (str (list "<kbd data-slot=\"kbd\" class=\"pointer-events-none inline-flex h-5 w-fit min-w-5 items-center justify-center gap-1 rounded-sm bg-muted px-1 font-sans text-xs font-medium text-muted-foreground select-none\">" (e k) "</kbd>"))))
+(def surface-tips (dict "agent" "The conversation, with panels beside it" "inbox" "Everything that waits on you, oldest first, answered in place"
+                        "system" "What every agent is doing, and everything recorded, live" "review" "Local diffs: uncommitted changes, commits, branches and landings"
+                        "memory" "What every new branch starts from: decisions, facts, lessons and archived features"))
 (def render-topbar (fn (page)
   (let ((surface (get page 'surface)) (inbox (count (open-questions))))
-    (str (list "<header class=\"topbar\" id=\"topbar\">"
-               "<a class=\"wordmark\"" (nav-attrs *standing*) ">ULTIMATE</a>"
-               "<span class=\"project-chip\">agel · <b>" (e (basename *project*)) "</b></span>"
-               "<nav class=\"surfaces\">"
-               (str (map-list (fn (s) (str (list "<a href=\"?surface=" s "\" data-nav" (if (= surface s) " class=\"on\"" "") ">" s
-                                                 (if (if (= s "inbox") (< 0 inbox) #f) (say (list "<span class=\"count\">" inbox "</span>")) "")
+    (str (list "<header class=\"topbar flex h-9 shrink-0 items-center gap-3 overflow-hidden border-b border-border/70 bg-sidebar pr-3 font-mono text-[11.5px] text-muted-foreground\" id=\"topbar\" data-ui=\"titlebar\">"
+               "<div class=\"flex min-w-0 flex-1 items-center overflow-hidden whitespace-nowrap\"><div class=\"flex min-w-0 items-center gap-2 overflow-hidden pr-3 pl-3 md:shrink-0 md:pr-2 md:w-(--sidebar-width,18rem)\">"
+               "<a" (nav-attrs *standing*) " title=\"Talk to @ultimate\" data-ui=\"wordmark\" class=\"flex h-6 shrink-0 items-center gap-2 rounded-sm px-1.5 font-sans text-[11px] font-semibold tracking-[0.28em] text-brand transition-colors outline-none hover:bg-accent\">ULTIMATE</a>"
+               "<span class=\"flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md px-2 font-sans text-[13px] font-medium text-foreground/90\"" (attr "title" *project*) "><span class=\"text-muted-foreground max-md:hidden\">agel ·</span><span class=\"truncate\">" (e (basename *project*)) "</span></span></div>"
+               "<div class=\"flex shrink-0 items-center pl-2\"><nav class=\"surfaces flex h-[35px] shrink-0 items-stretch gap-4 max-md:hidden\" data-ui=\"surface-tabs\">"
+               (str (map-list (fn (s) (str (list "<a href=\"?surface=" s "\" data-nav data-surface=\"" s "\"" (attr "title" (get-or surface-tips s s))
+                                                 " class=\"inline-flex shrink-0 justify-center whitespace-nowrap h-auto items-center gap-1.5 rounded-none border-y-2 border-transparent px-0.5 font-mono text-[11.5px] font-normal lowercase transition-colors outline-none hover:text-foreground"
+                                                 (if (= surface s) " border-b-brand text-foreground\" aria-current=\"page\" data-selected" "\"") ">" (e s)
+                                                 (if (if (= s "inbox") (< 0 inbox) #f) (say (list "<span class=\"font-mono text-[11px] text-amber-700 dark:text-amber-300\">" inbox "</span>")) "")
                                                  "</a>")))
                               (append (list "agent" "inbox" "system" "review" "memory") (map-list car (live-surfaces)))))
-               "</nav><span class=\"spacer\"></span>"
-               "<button class=\"cmdk\" data-action=\"palette\">commands <kbd>⌘</kbd><kbd>K</kbd></button>"
-               "</header>")))))
+               "</nav></div></div><div class=\"flex shrink-0 items-center gap-3 whitespace-nowrap\">"
+               "<button type=\"button\" data-action=\"palette\" aria-label=\"Command palette\" class=\"cmdk inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap outline-none hover:bg-accent dark:hover:bg-accent/50 rounded-md -mr-1 h-6 gap-1.5 px-1.5 font-mono text-[11px] text-muted-foreground hover:text-foreground\">commands<kbd data-slot=\"kbd-group\" class=\"inline-flex items-center gap-1\">" (kbd "⌘") (kbd "K") "</kbd></button>"
+               "</div></header>")))))
 
 ; ---- sidebar
 
-(def side-mark (fn (c letter extra)
-  (let ((s (conv-state c)))
-    (str (list "<span class=\"mark" extra "\">" letter "<span class=\"dot " (symbol->text s) "\"></span></span>")))))
+;; The original's agent mark: a tinted tile with an initial or an icon, and
+;; a presence dot (working pulses in brand, waits on you is amber).
+(def mark-sizes (dict 'lg "size-10 rounded-[8px] text-[18px]" 'md "size-6 rounded-[5px] text-[12px]" 'sm "size-4 rounded-[4px] text-[9.5px]" 'xs "size-3.5 rounded-[3px] text-[8.5px]"))
+(def presence-classes (dict 'working "animate-pulse-dot bg-brand" 'waiting "bg-amber-400" 'awaiting "bg-brand" 'idle "bg-muted-foreground/60"))
+(def agent-mark (fn (name size presence)
+  (let ((tint (if (= name "ultimate") "bg-brand/12 text-brand ring-brand/25" (if (= name "lander") "bg-success/10 text-success ring-success/25" "bg-muted text-muted-foreground ring-border")))
+        (inner (if (= name "lander") (icon "git-merge" "size-[60%]")
+                   (if (= name "branch") (icon "git-branch" "size-[60%]")
+                       (str (list "<span class=\"font-sans leading-none font-semibold\">" (e (upper-first (if (= name "") "?" name))) "</span>"))))))
+    (str (list "<span aria-hidden=\"true\" class=\"relative inline-flex shrink-0 items-center justify-center ring-1 ring-inset " tint " " (get mark-sizes size) "\" data-agent-mark=\"" (e name) "\">" inner
+               (if presence (str (list "<span class=\"absolute -right-0.5 -bottom-0.5 rounded-full ring-2 ring-sidebar " (if (= size 'md) "size-2" "size-1.5 ring-[1.5px]") " " (get presence-classes presence) "\" data-presence=\"" (symbol->text presence) "\"></span>")) "")
+               "</span>")))))
+(def presence-of (fn (c) (let ((s (conv-state c))) (if (= s 'waits) 'waiting (if (= s 'working) 'working 'idle)))))
+
+;; The project's colour, as the original's sidebar computes it.
+(def cool-hues (list 145 162 179 196 213 230 247))
+(def name-hash (fn (t) (fold (fn (v b) (- (+ (* v 31) b) (* (/ (+ (* v 31) b) 4294967296) 4294967296))) 0 (byte-list t))))
+(def name-stem (fn (key) (car (filter (fn (x) #t) (text/split (text/replace-all (text/replace-all (text/replace-all key "_" "-") "." "-") " " "-") "-")))))
+(def swatch-style (fn (folder)
+  (let ((key (lower-ascii folder)))
+    (let ((stem (or2 (name-stem key) "")))
+      (let ((shades (list (list 0 0) (list -10 8) (list 9 -8) (list -17 14) (list 15 -14))))
+        (let ((shade (if (= key stem) (car shades) (nth shades (+ 1 (rem-of (name-hash (text-slice key (size stem) (size key))) 4)))))
+              (brand (= stem "ultimate")))
+          (say (list "--swatch-h: " (+ (if brand 300 (nth cool-hues (rem-of (name-hash stem) 7))) (second shade))
+                     "; --swatch-c: " (if brand "0.11" "0.06") "; --swatch-l: " (permille-l (car shade)) ";"))))))))
+(def rem-of (fn (a b) (- a (* (/ a b) b))))
+(def permille-l (fn (h) (if (= h 0) "0" (say (list (if (< h 0) "-" "") "0." (let ((x (if (< h 0) (- 0 h) h))) (if (< x 10) (cat "0" (int->text x)) (int->text x))))))))
 
 (def branches (fn () (filter (fn (c) (= (conv-field c 'kind) 'branch)) (sort-by (fn (x) x) (conv-ids)))))
 
 (def landed-subs (fn () (filter (fn (s) (= (get s 'state) 'landed)) (map-vals (st 'subs)))))
 
+(def row-class "group relative mx-2 flex h-12 items-center rounded-md transition-colors bg-sidebar-accent")
+(def row-button-class "text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 flex h-full min-w-0 flex-1 items-center justify-start gap-2.5 rounded-md pr-2 pl-2 text-left font-normal outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset")
+(def side-row (fn (c mark title-html sub-html age-html selected)
+  (str (list "<div data-ui=\"sidebar-row\"" (attr "data-conversation" c) " class=\"" (text/replace-all row-class " bg-sidebar-accent" "") (if selected " bg-sidebar-accent\" data-selected=\"true\"" " hover:bg-sidebar-accent/50\"") ">"
+             "<a" (nav-attrs c) " class=\"" row-button-class "\">" mark
+             "<span class=\"flex min-w-0 flex-1 flex-col\"><span class=\"flex min-w-0 items-baseline gap-1.5\">" title-html "<span class=\"ml-auto self-center\"></span></span>"
+             "<span class=\"flex w-full min-w-0 items-center gap-2 pr-5 font-mono text-[10px] leading-4 text-muted-foreground\">" sub-html age-html "</span></span></a></div>"))))
+(def age-span (fn (ms) (if (nil? ms) "" (str (list "<span class=\"ml-auto shrink-0 text-muted-foreground/80\">" (ago ms) "</span>")))))
+
 (def side-item (fn (c page)
-  (let ((s (conv-state c)))
-    (let ((feature (conv-field c 'sum-feature)) (summary (conv-field c 'sum-summary)) (activity (conv-field c 'sum-activity)))
-      (str (list "<a class=\"side-item" (if (= (get page 'view) c) " on" "") "\"" (nav-attrs c)
-                 (if summary (str (list " title=\"" (e summary) "\"")) "") ">"
-                 "<span class=\"bullet " (symbol->text s) "\"></span>"
-                 (if feature (str (list "<span class=\"tag\">" (e feature) "</span>")) "")
-                 "<span class=\"t\">" (e (conv-title c)) "</span>"
-                 "<span class=\"s\">" (e (state-text c)) " · " (ago (last-time c)) "</span>"
-                 (if activity (str (list "<span class=\"a\">" (e activity) "</span>")) "") "</a>"))))))
+  (let ((feature (conv-field c 'sum-feature)) (summary (conv-field c 'sum-summary)) (activity (conv-field c 'sum-activity)) (s (conv-state c)))
+    (side-row c (agent-mark "branch" 'md (presence-of c))
+              (str (list (if feature (str (list "<span class=\"shrink-0 rounded-sm bg-muted px-1 font-mono text-[10px] text-muted-foreground\">" (e feature) "</span>")) "")
+                         "<span class=\"truncate text-[13px] leading-5 font-semibold text-foreground\"" (if summary (attr "title" summary) "") ">" (e (conv-title c)) "</span>"
+                         "<span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">#" c "</span>"))
+              (str (list "<span class=\"min-w-0 truncate" (if (= s 'waits) " text-amber-700 dark:text-amber-300" "") "\">" (e (or2 activity (state-text c))) "</span>"))
+              (age-span (last-time c)) (= (get page 'view) c)))))
 
 (def side-section (fn (title items open)
   (if (empty? items) ""
-      (str (list "<details class=\"side-section\"" (if open " open" "") "><summary>" title " · " (count items) "</summary>"
-                 (str items) "</details>")))))
+      (str (list "<details class=\"side-section mb-1 flex flex-col gap-px border-b border-border/60 pb-1\"" (if open " open" "") ">"
+                 "<summary class=\"mx-2 flex h-6 cursor-pointer list-none items-center gap-1 rounded-md px-1 section-label outline-none hover:text-foreground\">" (icon "chevron-right" "size-3 transition-transform") (e title)
+                 "<span class=\"px-0.5 font-mono text-[10px] text-muted-foreground\">" (count items) "</span></summary>"
+                 "<div class=\"flex flex-col gap-px\">" (str items) "</div></details>")))))
 
 (def render-sidebar (fn (page)
-  (let ((inbox (count (open-questions))) (view (get page 'view)) (queue (count (st 'queue))))
+  (let ((inbox (open-questions)) (view (get page 'view)) (queue (count (st 'queue))) (oldest (oldest-question-ms)))
     (str (list
-      "<aside id=\"sidebar\">"
-      "<a class=\"side-project\"" (nav-attrs *root*) "><div class=\"name\">" (e (title-case (basename *project*))) "</div>"
-      "<div class=\"path\">" (e (home-short *project*)) "</div></a>"
-      "<a class=\"side-row" (if (= view *standing*) " on" "") "\"" (nav-attrs *standing*) ">" (side-mark *standing* "U" "")
-      "<span class=\"titles\"><span class=\"title standing\">ULTIMATE</span> <span class=\"sub\">@ultimate</span>"
-      "<div class=\"sub" (if (waiting-on-user *standing*) " waits" "") "\">" (e (state-text *standing*)) "</div></span>"
-      "<span class=\"age\">" (ago (last-time *standing*)) "</span></a>"
-      "<a class=\"side-inbox" (if (< 0 inbox) " has" "") "\" href=\"?surface=inbox\" data-nav>Inbox" (if (< 0 inbox) (say (list " · " inbox)) "") "</a>"
-      "<div class=\"side-row\"><span class=\"mark lander\">⑂<span class=\"dot " (if (< 0 queue) "working" "idle") "\"></span></span>"
-      "<span class=\"titles\"><span class=\"title\">Lander</span> <span class=\"sub\">@lander</span>"
-      "<div class=\"sub\">" (if (< 0 queue) (say (list "landing · queue " queue)) "idle") "</div></span></div>"
-      (side-section "Landed" (map-list (fn (s) (str (list "<a class=\"side-item\"" (nav-attrs (get s 'conv)) "><span class=\"tag\">" (e (cut (conv-title (get s 'conv)) 22)) "</span>"
-                                                          "<span class=\"t\"></span><span class=\"s\">" (e (cut (get s 'tip) 7)) "</span></a>")))
-                                       (take-last (landed-subs) 20)) #t)
-      (side-section "Active automations" (map-list (fn (a) (str (list "<div class=\"side-item\"><span class=\"bullet" (if (automation-on? a) "" " idle") "\"></span><span class=\"t\">" (e (get a "name"))
-                                                                  "</span><span class=\"s\">" (if (automation-on? a) "armed" "off") "</span></div>")))
-                                                   (automations)) #t)
-      (side-section "In flight" (map-list (fn (c) (side-item c page))
-                                          (filter (fn (c) (not (member? (conv-field c 'status) '(concluded)))) (branches))) #t)
-      (side-section "Concluded" (map-list (fn (c) (side-item c page))
-                                          (filter (fn (c) (= (conv-field c 'status) 'concluded)) (branches))) #f)
-      "</aside>")))))
+      "<aside id=\"sidebar\"" (if (member? (get page 'surface) (list "system" "review")) " hidden" "") " class=\"relative flex shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground\"><div class=\"flex min-h-0 flex-1 flex-col overflow-y-auto\"><div class=\"flex flex-1 flex-col pb-2\">"
+      ; the project block
+      "<div class=\"mb-1.5 border-b border-border/70 pt-1.5 pb-2\"><div class=\"group/project mx-2 flex h-12 min-w-0 items-center rounded-md transition-colors hover:bg-sidebar-accent/50" (if (= view *root*) " bg-sidebar-accent" "") "\">"
+      "<a" (nav-attrs *root*) (attr "title" (cat *project* "\nOpen the project's History (#1): every branch, abstract and landing")) " class=\"text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 flex h-full min-w-0 flex-1 items-center justify-start gap-2.5 rounded-md pr-1 pl-2.5 text-left font-normal outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset\">"
+      "<span data-project-swatch" (attr "style" (swatch-style (basename *project*))) " class=\"block shrink-0 bg-[oklch(calc(0.74_+_var(--swatch-l))_var(--swatch-c)_var(--swatch-h))] transition-opacity dark:bg-[oklch(calc(0.6_+_var(--swatch-l))_var(--swatch-c)_var(--swatch-h))] h-8 w-1 rounded-full\"></span>"
+      "<span class=\"flex min-w-0 flex-1 flex-col\"><span class=\"truncate text-[14px] leading-5 font-semibold tracking-tight text-foreground\">" (e (title-case (basename *project*))) "</span>"
+      "<span class=\"truncate font-mono text-[10px] leading-4 font-normal text-muted-foreground/70\">agel · " (e *project*) "</span></span></a>"
+      "<a href=\"?surface=memory\" data-nav title=\"Memory\" aria-label=\"Open the project memory\" class=\"justify-center whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-[10px] font-normal text-muted-foreground/60 outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring\">" (icon "brain" "size-3") "</a>"
+      "<a href=\"?surface=memory\" data-nav title=\"Show Memory\" aria-label=\"Show the project memory\" class=\"group/project-toggle mr-1 flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring\">" (icon "chevron-right" "size-3.5 transition-transform") "</a>"
+      "</div></div>"
+      "<nav aria-label=\"Conversations\" class=\"flex flex-col gap-0.5\"><div class=\"mb-2 flex flex-col gap-0.5 border-b border-border/60 pb-2\">"
+      (side-row *standing* (agent-mark "ultimate" 'md (presence-of *standing*))
+                "<span data-ui=\"wordmark\" class=\"truncate font-sans text-[11.5px] leading-5 font-semibold tracking-[0.28em] text-brand\">ULTIMATE</span><span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">@ultimate</span>"
+                (str (list "<span" (attr "title" (state-text *standing*)) " class=\"min-w-0 truncate" (if (waiting-on-user *standing*) " text-amber-700 dark:text-amber-300" "") "\">" (e (state-text *standing*)) "</span>"))
+                (age-span (last-time *standing*)) (= view *standing*))
+      (if (empty? inbox) ""
+          (str (list "<a href=\"?surface=inbox\" data-nav data-inbox-sidebar aria-label=\"Show Inbox\" class=\"shrink-0 justify-center rounded-md text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 mx-2 flex w-[calc(100%-1rem)] items-center gap-1.5 py-1.5 pr-2 pl-9 text-left font-normal focus-visible:ring-1 hover:bg-sidebar-accent/50\">" (icon "inbox" "size-3 shrink-0 text-amber-700 dark:text-amber-300")
+                     "<span class=\"min-w-0 flex-1 truncate font-mono text-[10.5px] text-amber-700 dark:text-amber-300\">Inbox · " (count inbox) "</span>"
+                     (if oldest (str (list "<span class=\"shrink-0 font-mono text-[10px] text-muted-foreground\">oldest " (ago oldest) "</span>")) "")
+                     (icon "chevron-right" "size-3 shrink-0 text-muted-foreground/60") "</a>")))
+      "</div><fieldset aria-label=\"Agents\" class=\"mb-2 flex min-w-0 flex-col gap-0.5 border-b border-border/60 pb-2\">"
+      "<div data-ui=\"sidebar-row\" class=\"" (text/replace-all row-class " bg-sidebar-accent" "") " hover:bg-sidebar-accent/50\"><span class=\"" row-button-class "\">" (agent-mark "lander" 'md (if (< 0 queue) 'working 'idle))
+      "<span class=\"flex min-w-0 flex-1 flex-col\"><span class=\"flex min-w-0 items-baseline gap-1.5\"><span class=\"truncate text-[13px] leading-5 font-semibold text-foreground\">Lander</span><span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">@lander</span></span>"
+      "<span class=\"flex w-full min-w-0 items-center gap-2 pr-5 font-mono text-[10px] leading-4 text-muted-foreground\"><span class=\"shrink-0\">" (if (< 0 queue) (say (list "landing · queue " queue)) "idle") "</span></span></span></span></div>"
+      "</fieldset>"
+      (side-section "In flight" (map-list (fn (c) (side-item c page)) (filter (fn (c) (not (member? (conv-field c 'status) '(concluded)))) (branches))) #t)
+      (side-section "Active automations"
+                    (map-list (fn (a) (str (list "<span" (attr "title" (get a "name")) " class=\"shrink-0 items-center text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 group/row mx-2 flex h-7 min-w-0 justify-start gap-2 rounded-md pr-2 pl-2.5 text-left font-normal outline-none hover:bg-sidebar-accent/50 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset\">"
+                                                 "<span class=\"pointer-events-none inline-block size-1.5 shrink-0 rounded-full " (if (automation-on? a) "bg-success" "bg-muted-foreground/40") "\"></span>"
+                                                 "<span class=\"min-w-0 flex-1 truncate text-[12.5px] text-foreground/85\">" (e (get a "name")) "</span>"
+                                                 (icon "zap" "size-2.5 shrink-0 text-muted-foreground/50")
+                                                 "<span class=\"shrink-0 font-mono text-[10px] tabular-nums " (if (automation-on? a) "text-success\">armed" "text-muted-foreground\">off") "</span></span>")))
+                              (automations)) #t)
+      (side-section "Landed" (map-list (fn (s) (str (list "<a" (nav-attrs (get s 'conv)) " class=\"shrink-0 items-center text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 group/row mx-2 flex h-7 min-w-0 justify-start gap-2 rounded-md pr-2 pl-2.5 text-left font-normal outline-none hover:bg-sidebar-accent/50 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset\"><span class=\"min-w-0 flex-1 truncate text-[12.5px] text-foreground/85\">" (e (cut (conv-title (get s 'conv)) 40)) "</span>"
+                                                          "<span class=\"shrink-0 font-mono text-[10px] text-muted-foreground\">" (e (cut (get s 'tip) 7)) "</span></a>")))
+                                       (take-last (landed-subs) 20)) #f)
+      (side-section "Concluded" (map-list (fn (c) (side-item c page)) (filter (fn (c) (= (conv-field c 'status) 'concluded)) (branches))) #f)
+      "</nav></div></div></aside>")))))
+(def oldest-question-ms (fn ()
+  (let ((ts (filter some? (map-list (fn (q) (asked-at (car q) (second q))) (open-questions)))))
+    (if (empty? ts) nil (fold (fn (m t) (if (< t m) t m)) (car ts) ts)))))
 
 (def title-case (fn (s) (if (= s "") s (cat (upper-first s) (text-slice s 1 (size s))))))
 (def upper-first (fn (s) (let ((b (text-byte s 0))) (text-from-bytes (list (if (if (< 96 b) (< b 123) #f) (- b 32) b))))))
@@ -192,30 +252,48 @@
 (def question-card-body (fn (c call result)
   (let ((qs (with-handler (* p) nil (ask-questions (cdr (second call))))) (id (car call)))
     (if (some? result)
-        (str (list "<div class=\"answered\"><div class=\"h\">↳ You answered</div>" (md (strip-sender (text-of (third result)))) "</div>"))
+        (str (list "<div data-ui=\"message-card-body\" class=\"answered mt-3 overflow-hidden rounded-lg border border-border/70 bg-card/60\"><div class=\"px-3 py-2.5\">"
+                   "<div class=\"flex items-center gap-2 font-mono text-[11px] text-muted-foreground\">" (icon "corner-down-right" "size-3 text-brand/70") "You answered</div>"
+                   "<div class=\"markdown mt-1.5 rounded-md border border-border/70 bg-secondary/60 px-3 py-2 text-[13px] leading-relaxed\">" (md (strip-sender (text-of (third result)))) "</div></div></div>"))
         (str (list
-          "<form class=\"question\" data-undo data-form=\"/api/answer\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) ">"
-          "<div class=\"qhead\">? " (count qs) " question" (if (= (count qs) 1) "" "s") "</div><div class=\"qbody\">"
-          (str (map-list (fn (i) (question-body id i (nth qs i))) (range 0 (count qs))))
-          "<textarea name=\"note\" rows=\"1\" placeholder=\"Anything else? Sent with your answers, or on its own…\"></textarea>"
-          "</div><div class=\"qfoot\"><span class=\"qhint\">↵ send · / note</span><span class=\"undo-hint\">esc undo · ↵ send now</span><span class=\"spacer\"></span>"
-          "<button type=\"button\" class=\"btn ghost\" data-post=\"/api/dismiss\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) ">Dismiss</button>"
-          "<button type=\"button\" class=\"btn undo-btn\" data-undo-cancel>Undo</button><button class=\"btn primary send-btn\">Send</button></div>"
-          "<div style=\"padding:0 12px 10px\"><span class=\"badge\">awaiting your reply</span></div></form>"))))))
+          "<form class=\"question mt-3 overflow-hidden rounded-lg border border-border/70 bg-card/60\" data-ui=\"message-card-body\" data-undo data-form=\"/api/answer\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) ">"
+          "<div data-questions-card><div class=\"flex items-center gap-2 px-3 pt-2.5 pb-1 font-mono text-[11px] text-muted-foreground\">" (icon "message-circle-question-mark" "size-3.5 text-brand")
+          "<span class=\"text-foreground\">" (count qs) " question" (if (= (count qs) 1) "" "s") "</span></div>"
+          "<div class=\"space-y-0.5 px-1.5\">" (str (map-list (fn (i) (question-body id i (nth qs i))) (range 0 (count qs)))) "</div>"
+          "<div data-note-box class=\"px-3 pt-2\"><div class=\"group/keel relative flex w-full flex-col overflow-hidden border border-border transition-colors focus-within:border-foreground/25 rounded-md bg-background/40\">"
+          "<textarea name=\"note\" rows=\"1\" style=\"field-sizing: content;\" class=\"border-input placeholder:text-muted-foreground/60 focus-visible:border-ring focus-visible:ring-ring/40 aria-invalid:border-error data-disabled:opacity-60 h-auto block min-h-0 w-full resize-none rounded-none border-0 bg-transparent font-sans outline-none [grid-area:1/1] focus-visible:border-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-60 max-h-60 min-w-48 flex-1 px-3 py-1.5 text-[13px]\" placeholder=\"Anything else? Sent with your answers, or on its own…\"></textarea>"
+          "<span class=\"pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden transition-colors bg-brand/0 group-focus-within/keel:bg-brand/70\"></span></div></div>"
+          "<div class=\"flex flex-wrap items-center gap-2 px-3 pt-2 pb-2.5\"><span class=\"qhint flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[10px] text-muted-foreground/80 max-md:hidden\">"
+          "<span class=\"flex items-center gap-1\">" (kbd "a") (kbd "b") "choose</span><span class=\"flex items-center gap-1\">" (kbd "↵") "send</span><span class=\"flex items-center gap-1\">" (kbd "/") "note</span><span class=\"flex items-center gap-1\">" (kbd "esc") "clear</span></span>"
+          "<span class=\"undo-hint font-mono text-[10px] text-muted-foreground/80\">esc undo · ↵ send now</span>"
+          "<span class=\"ml-auto flex flex-wrap items-center justify-end gap-1.5\">"
+          "<a" (nav-attrs c) " data-talk-it-through title=\"Talk this question through in the branch that asked it\" class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 text-muted-foreground\">" (icon "git-fork" "text-brand") "Talk it through</a>"
+          "<button type=\"button\" title=\"Close it without an answer; the agent gets a note\" data-post=\"/api/dismiss\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) " class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\">Dismiss</button>"
+          "<button type=\"button\" data-undo-cancel class=\"undo-btn inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\">Undo</button>"
+          "<button class=\"send-btn inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 bg-primary text-primary-foreground hover:bg-primary/90 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 relative isolate touch-manipulation overflow-hidden select-none [-webkit-touch-callout:none] max-md:h-11 max-md:px-4\" title=\"Send with a moment to undo\">Send</button></span></div></div>"
+          "<footer class=\"flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 px-3 py-1.5 font-mono text-[11px] text-muted-foreground\"><span class=\"rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300\">awaiting your reply</span></footer></form>"))))))
 
 (def letters (list "a" "b" "c" "d" "e" "f" "g" "h" "i"))
 
+(def option-row (fn (key-html body pick)
+  (str (list "<label class=\"q-opt rounded-md border duration-150 border-border/70 bg-background/40 hover:border-border hover:bg-muted/60 flex min-h-9 w-full cursor-pointer items-start gap-2.5 px-2.5 py-2 text-left text-[13px] leading-snug\">"
+             key-html "<span class=\"min-w-0 flex-1 pt-px\">" body "</span>"
+             (if pick "<span class=\"pick mt-0.5 shrink-0 rounded-full border border-brand/30 bg-brand/10 px-1.5 py-px font-mono text-[10px] text-brand\">my pick</span>" "") "</label>"))))
+(def option-key (fn (letter)
+  (str (list "<span class=\"q-key mt-px flex size-5 shrink-0 items-center justify-center border font-mono text-[10px] transition-colors duration-150 rounded-full border-border bg-background/60 text-muted-foreground\"><span class=\"q-letter\">" letter "</span>" (icon "check" "q-check size-3") "</span>"))))
 (def question-body (fn (id i q)
-  (str (list "<div class=\"q\"><span class=\"num\">" (+ i 1) "</span>" (e (get q 'q)) "</div>"
+  (str (list "<div data-question=\"" i "\"><fieldset class=\"min-w-0 rounded-md border duration-200 border-border/80 bg-background/50\"><legend class=\"sr-only\">" (e (get q 'q)) "</legend>"
+             "<div class=\"flex w-full items-center gap-2.5 px-2.5 py-2 text-left\"><span class=\"flex size-5 shrink-0 items-center justify-center rounded-full font-mono text-[10px] bg-brand/15 text-brand\">" (+ i 1) "</span>"
+             "<span class=\"min-w-0 flex-1 text-[13px] leading-snug text-foreground\">" (e (get q 'q)) "</span></div>"
+             "<div class=\"grid content-start gap-1.5 px-2.5 pt-0.5 pb-2.5\">"
              (if (empty? (get q 'options))
-                 (str (list "<input type=\"text\"" (attr "name" (say (list "a" i))) " placeholder=\"Your answer…\">"))
+                 (str (list "<input type=\"text\"" (attr "name" (say (list "a" i))) " placeholder=\"Your answer…\" class=\"rounded-md border border-border/70 bg-background/40 px-2.5 py-2 text-[13px] outline-none focus:border-foreground/25\">"))
                  (str (list (str (map-list (fn (j) (let ((opt (nth (get q 'options) j)))
-                                                     (str (list "<label class=\"option\"><input type=\"radio\" hidden" (attr "name" (say (list "a" i))) (attr "value" opt)
-                                                                (if (= j (get q 'pick)) " checked" "") " onchange=\"this.form.querySelectorAll('[name=a" i "]').forEach(r=>r.parentNode.classList.toggle('on',r.checked))\">"
-                                                                "<span class=\"key\">" (nth letters j) "</span>" (e opt)
-                                                                (if (= j (get q 'pick)) "<span class=\"pick\">my pick</span>" "") "</label>"))))
+                                                     (option-row (str (list "<input type=\"radio\" hidden" (attr "name" (say (list "a" i))) (attr "value" opt) (if (= j (get q 'pick)) " checked" "") ">" (option-key (nth letters j))))
+                                                                 (str (list "<span class=\"text-foreground\">" (e opt) "</span>")) (= j (get q 'pick)))))
                                            (range 0 (count (get q 'options)))))
-                            "<label class=\"option\"><span class=\"key\">o</span><input type=\"text\" style=\"border:0;background:none;padding:0;flex:1;outline:0\"" (attr "name" (say (list "o" i))) " placeholder=\"Something else…\"></label>")))))))
+                            (option-row (option-key "o") (str (list "<input type=\"text\"" (attr "name" (say (list "o" i))) " placeholder=\"Something else…\" class=\"w-full border-0 bg-transparent p-0 text-[13px] text-foreground outline-0 placeholder:text-muted-foreground\">")) #f))))
+             "</div></fieldset></div>"))))
 
 (def results-by-call (fn (tool-entries)
   (fold (fn (m te) (assoc m (car (entry-payload te)) (entry-payload te))) (dict) tool-entries)))
@@ -233,21 +311,29 @@
       (let ((end (text/find text "</project_memory>" 0))) (if end (text/trim (text-slice text (+ end 17) (size text))) text))
       text)))
 
+(def action-button-class "inline-flex shrink-0 items-center justify-center gap-2 text-sm font-medium whitespace-nowrap outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 rounded p-0.5 transition-colors hover:text-foreground")
+(def message-header (fn (c entry name)
+  (str (list "<header class=\"flex h-6 min-w-0 items-center gap-2 font-mono text-[11px] text-muted-foreground\"><span class=\"flex shrink-0 items-center gap-2\"" (attr "title" (cat "@" name)) ">"
+             (agent-mark name 'sm nil) "<span class=\"font-sans text-[13px] font-semibold tracking-[-0.005em] text-purple-700 dark:text-purple-300\">" (e (title-case name)) "</span></span>"
+             "<div data-message-actions class=\"flex items-center gap-2 font-mono text-[11px] text-muted-foreground/60 opacity-0 transition-opacity focus-within:opacity-100 pointer-coarse:opacity-100 group-hover/bubble:opacity-100 ml-auto min-w-0 flex-nowrap justify-end overflow-hidden whitespace-nowrap\">"
+             (if (= *model* "") "" (str (list "<span class=\"truncate\">" (e *model*) "</span>")))
+             "<time class=\"tabular-nums\">" (clock-time (entry-time (entry-id entry))) "</time>"
+             (ext-render (live-fns *entry-buttons*) (list c entry))
+             "</div></header>"))))
 (def render-assistant (fn (c entry tools)
-  (let ((p (entry-payload entry)) (results (results-by-call tools)) (agent (agent-def (conv-field c 'agent))))
+  (let ((p (entry-payload entry)) (results (results-by-call tools)) (agent (agent-def (conv-field c 'agent))) (name (or2 (conv-field c 'agent) "ultimate")))
     (let ((calls (second p)) (text (strip-calls (car p))))
       (let ((cards (str (map-list (fn (call) (tool-card c call (get results (car call)))) (filter (fn (call) (not (= (call-name call) "ask"))) calls))))
             (asks (str (map-list (fn (call) (tool-card c call (get results (car call)))) (filter (fn (call) (= (call-name call) "ask")) calls))))
             (folded (count (filter (fn (call) (not (= (call-name call) "ask"))) calls))))
-        (str (list "<div class=\"entry\"" (attr "id" (say (list "b" (entry-id entry)))) ">"
-                   "<div class=\"who\"><span class=\"minimark\">U</span><span class=\"name\">Ultimate</span>"
-                   (if (= (conv-field c 'kind) 'standing) "" (str (list "<span class=\"muted\">" (e (get agent "name")) "</span>")))
-                   (ext-render (live-fns *entry-buttons*) (list c entry))
-                   (entry-meta (entry-id entry) (if (= *model* "") "" (cat (e *model*) " · "))) "</div>"
-                   (if (= text "") "" (str (list "<div class=\"md\">" (md text) "</div>")))
+        (str (list "<div class=\"entry group flex w-full flex-col is-assistant group/message gap-3\" data-from=\"assistant\"" (attr "id" (say (list "b" (entry-id entry)))) ">"
+                   "<section class=\"group/bubble mt-2 w-full min-w-0\" data-ui=\"message-card\">" (message-header c entry name)
+                   (if (= text "") "" (str (list "<div data-message-body class=\"min-w-0 pt-1.5 text-[13px] leading-relaxed\"><div class=\"markdown min-w-0\">" (md text) "</div></div>")))
+                   "</section>"
                    (if (= folded 0) ""
                        (if (= (conv-field c 'kind) 'standing)
-                           (str (list "<details class=\"steps\"><summary>" (if (= (count results) (count calls)) "worked" "working") " · " folded " step" (if (= folded 1) "" "s") "</summary>" cards "</details>"))
+                           (str (list "<details class=\"steps\"><summary class=\"flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground hover:text-foreground\">" (icon "chevron-right" "size-3 shrink-0 transition-transform")
+                                      (if (= (count results) (count calls)) "worked" "working") " · " folded " step" (if (= folded 1) "" "s") "</summary>" cards "</details>"))
                            cards))
                    asks
                    "</div>")))))))
@@ -330,7 +416,7 @@
             (if (= (get op 'kind) 'model)
                 (let ((partial (get-or *live* c "")))
                   (str (list (if (= (text/trim (live-text partial)) "") ""
-                                 (str (list "<div class=\"entry\"><div class=\"who\"><span class=\"minimark\">U</span><span class=\"name\">Ultimate</span></div><div class=\"md\">" (md (live-text partial)) "</div></div>")))
+                                 (str (list "<section class=\"group/bubble mt-2 w-full min-w-0\" data-ui=\"message-card\"><header class=\"flex h-6 min-w-0 items-center gap-2 font-mono text-[11px] text-muted-foreground\"><span class=\"flex shrink-0 items-center gap-2\">" (agent-mark "ultimate" 'sm nil) "<span class=\"font-sans text-[13px] font-semibold tracking-[-0.005em] text-purple-700 dark:text-purple-300\">Ultimate</span></span></header><div data-message-body class=\"min-w-0 pt-1.5 text-[13px] leading-relaxed\"><div class=\"markdown min-w-0\">" (md (live-text partial)) "</div></div></section>")))
                              "<div class=\"live\"><span class=\"pulse\"></span><span class=\"shimmer\">working…</span>"
                              (if (< 1 secs) (say (list "<span>" secs "s</span>")) "") "</div>")))
                 (if (= (get op 'name) "ask") ""
@@ -344,13 +430,16 @@
 (def usage-of (fn (c) (or2 (conv-field c 'usage) (list 0 0 0 0 0 0))))
 
 (def render-status-line (fn (c)
-  (let ((u (usage-of c)))
-    (let ((prompt (+ (car u) (third u) (fourth u))))
-      (str (list "<div class=\"status-line\" id=\"status-line\"><span>" (e (short-path (conv-cwd c))) "</span>"
+  (let ((u (usage-of c)) (waiting (count (open-questions))))
+    (let ((prompt (+ (car u) (third u) (fourth u))) (w (context-window (conv-model c))))
+      (str (list "<div class=\"status-line flex items-center gap-3 overflow-hidden pt-1.5 font-mono text-[11px] whitespace-nowrap text-muted-foreground empty:hidden\" id=\"status-line\">"
+                 (if (< 0 waiting) (str (list "<a href=\"?surface=inbox\" data-nav class=\"flex items-center gap-1.5 transition-colors hover:text-foreground max-md:hidden\">" (icon "hourglass" "size-3 text-amber-700/80 dark:text-amber-300/70") waiting " waiting</a>")) "")
+                 "<span class=\"truncate\">" (e (short-path (conv-cwd c))) "</span>"
                  (if (= prompt 0) ""
-                     (say (list "<span>↑" (kilo (car u)) " ↓" (kilo (second u)) " R" (kilo (third u)) " W" (kilo (fourth u))
-                                " CH" (percent (third u) prompt) "%</span><span>" (dollars (fifth u)) " (sub)</span>")))
-                 (let ((w (context-window (conv-model c)))) (str (list "<span class=\"ctx\"><span class=\"meter\"><i style=\"width:" (percent (sixth u) w) "%\"></i></span>" (percent (sixth u) w) "%/" (window-text w) "</span></div>")))))))))
+                     (say (list "<span>↑" (kilo (car u)) "</span><span>↓" (kilo (second u)) "</span><span>R" (kilo (third u)) "</span><span>W" (kilo (fourth u)) "</span>"
+                                "<span>CH" (percent (third u) prompt) "%</span><span class=\"text-foreground/80\">" (dollars (fifth u)) " <span class=\"text-muted-foreground\">(sub)</span></span>")))
+                 "<span class=\"ml-auto flex items-center gap-1.5\"><span class=\"relative h-1.5 w-8 overflow-hidden rounded-full bg-muted\"><span class=\"absolute inset-y-0 left-0 rounded-full bg-current opacity-70\" style=\"width:" (percent (sixth u) w) "%\"></span></span>"
+                 (percent (sixth u) w) "%/" (window-text w) "</span></div>"))))))
 (def sixth (fn (xs) (nth xs 5)))
 ; The model's context window from Pi's catalogue (Claude Code's aliases
 ; included), else 200k.
@@ -380,7 +469,7 @@
 (def render-composer (fn (c page)
   (let ((busy (busy? c)) (side (= (get page 'target) "side")))
     (str (list
-      "<div class=\"composer-wrap\" id=\"composer-wrap\">"
+      "<div class=\"composer-wrap mx-auto w-full max-w-(--reading-width,46rem) px-3 sm:px-6 pb-2\" id=\"composer-wrap\" data-ui=\"composer\">"
       (plan-pill c)
       (str (map-list (fn (q) (str (list "<div class=\"queued\">⏎ queued follow-up: " (e (cut (if (= (type-of q) 'list) (car q) q) 80)) "</div>"))) (conv-field c 'queued)))
       (if (if (= c *standing*) (not (choice "onboarded" #f)) #f)
@@ -389,38 +478,50 @@
                      "<button class=\"btn\" data-post=\"/api/onboard\">Set up with @ultimate</button>"
                      "<button class=\"btn ghost\" data-post=\"/api/choose\" data-arg-key=\"onboarded\" data-arg-value=\"skip\">✕</button></div>"))
           "")
-      "<div class=\"muted mono\" style=\"font-size:11px;display:flex;gap:10px;justify-content:flex-end;padding:0 4px 4px\">"
-      "<a href=\"#\" data-post=\"/api/target\" data-arg-target=\"" (if side "normal" "side") "\"><kbd>Tab</kbd> " (if side "back to the conversation" "side chat") "</a>"
-      "<span>" (if side "Side chat" "Normal") "</span></div>"
-      "<form class=\"composer\" data-form=\"" (if side "/api/side" "/api/submit") "\" data-clear" (attr "data-arg-conversation" c) ">"
+      "<div data-ui=\"composer-top\" class=\"relative flex min-w-0 items-center gap-2 pb-1.5 font-mono text-[11px]\"><div class=\"ml-auto flex min-w-41 items-center gap-2\">"
+      "<span data-ui=\"side-chat-hint\" class=\"min-w-0 truncate text-muted-foreground/70 pointer-coarse:hidden\">" (kbd "Tab") " " (if side "back to the conversation" "side chat") "</span>"
+      "<button type=\"button\" data-post=\"/api/target\" data-arg-target=\"" (if side "normal" "side") "\"" (if side " data-pressed" "") " aria-label=\"Composer target · Tab switches\" data-ui=\"side-chat-switch\" class=\"inline-flex items-center justify-center whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 group/side-mode relative h-5 shrink-0 gap-0 rounded-full bg-muted/60 p-0.5 font-mono text-[10.5px] font-normal data-pressed:bg-muted/60 data-pressed:text-inherit\">"
+      "<span style=\"transition-timing-function:cubic-bezier(0.2, 0.8, 0.2, 1)\" class=\"absolute top-0.5 bottom-0.5 left-0.5 w-[4.75rem] rounded-full bg-background shadow-xs transition-transform duration-300 motion-reduce:transition-none group-data-pressed/side-mode:translate-x-[4.75rem]\"></span>"
+      "<span class=\"relative z-10 w-[4.75rem] text-center whitespace-nowrap transition-colors " (if side "text-muted-foreground/70" "text-foreground") "\">Normal</span>"
+      "<span class=\"relative z-10 flex w-[4.75rem] items-center justify-center gap-1 whitespace-nowrap transition-colors " (if side "text-foreground" "text-muted-foreground/70") "\">" (icon "git-fork" "size-2.5") "Side chat</span></button></div></div>"
+      "<form class=\"composer group/keel relative flex w-full flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors focus-within:border-foreground/25\" data-ui=\"prompt-box\" data-form=\"" (if side "/api/side" "/api/submit") "\" data-clear" (attr "data-arg-conversation" c) ">"
       "<input type=\"hidden\" name=\"mode\" value=\"steer\">"
-      "<textarea id=\"composer-text\" name=\"text\" rows=\"1\" data-enter placeholder=\""
+      "<div class=\"grid\"><textarea id=\"composer-text\" name=\"text\" rows=\"1\" data-enter data-slot=\"textarea\" style=\"field-sizing: content;\" class=\"min-w-0 border-input placeholder:text-muted-foreground/60 focus-visible:border-ring focus-visible:ring-ring/40 aria-invalid:border-error data-disabled:opacity-60 h-auto py-2 block min-h-0 w-full resize-none rounded-none border-0 bg-transparent font-sans outline-none [grid-area:1/1] focus-visible:border-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-60 max-h-80 px-3.5 pt-3 pb-1 text-[14px]\" placeholder=\""
       (if side "Talk a tangent through without taking over this conversation…"
-          (if busy "Steer the run, or queue a follow-up…" (if (= c *standing*) "Ask Ultimate anything…" (e (cat "Message " (conv-title c))))))
-      "\"></textarea>"
-      "<div class=\"bar\">" (model-chip c)
+          (if busy "Steer the run, or queue a follow-up…" (if (= c *standing*) "Ask Ultimate anything, paste a screenshot, or tap ⌘+⇧+Space to dictate…" (e (cat "Message " (conv-title c))))))
+      "\"></textarea></div>"
+      "<div class=\"@container flex items-center justify-between gap-2 px-2 pt-1 pb-2\"><div class=\"flex min-w-0 items-center gap-1 overflow-hidden\">" (model-chip c) "</div>"
+      "<div class=\"flex max-w-full min-w-0 shrink-0 items-center gap-0.5\">"
+      (if busy "<span class=\"mr-1.5 truncate font-mono text-[11px] text-muted-foreground/70\">↵ steer · ⌥↵ follow-up · esc stop</span>" "<span class=\"mr-1.5 truncate font-mono text-[11px] text-muted-foreground/70\"></span>")
       (ext-render (live-fns *composer-buttons*) (list c page))
-      "<span class=\"spacer\"></span>"
-      (if busy "<span>↵ steer · ⌥↵ follow-up · esc stop</span>" "")
-      (if busy (str (list "<button type=\"button\" class=\"send stop\" title=\"Stop (Esc)\" data-post=\"/api/stop\"" (attr "data-arg-conversation" c) ">■</button>"))
-          "<button class=\"send\" title=\"Send (Enter)\">↑</button>")
-      "</div></form>"
+      (if busy (str (list "<button type=\"button\" class=\"send stop inline-flex shrink-0 items-center justify-center gap-2 text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 bg-primary text-primary-foreground hover:bg-primary/90 ml-1 size-7 touch-none rounded-md select-none [-webkit-touch-callout:none] pointer-coarse:relative pointer-coarse:size-9 pointer-coarse:after:absolute pointer-coarse:after:-inset-1\" title=\"Stop (Esc)\" data-post=\"/api/stop\"" (attr "data-arg-conversation" c) "><span class=\"block size-2.5 rounded-[2px] bg-current\"></span></button>"))
+          (str (list "<button class=\"send inline-flex shrink-0 items-center justify-center gap-2 text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 bg-primary text-primary-foreground hover:bg-primary/90 ml-1 size-7 touch-none rounded-md select-none [-webkit-touch-callout:none] pointer-coarse:relative pointer-coarse:size-9 pointer-coarse:after:absolute pointer-coarse:after:-inset-1\" title=\"Send (Enter)\">" (icon "arrow-up" "size-4") "</button>")))
+      "</div></div><span data-ui=\"prompt-hairline\" class=\"pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden transition-colors bg-brand/0 group-focus-within/keel:bg-brand/70\"></span></form>"
       (render-status-line c)
       "</div>")))))
 
 ; ---- the conversation
 
+(def icon-button-class "inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent dark:hover:bg-accent/50 size-9 h-7 w-auto min-w-7 text-muted-foreground hover:text-foreground pointer-coarse:size-9")
 (def render-head (fn (c)
-  (str (list "<div class=\"conv-head\" id=\"conv-head\"><button data-action=\"sidebar\" class=\"muted\" title=\"Toggle the sidebar (⌘B)\">▥</button>"
-             "<span class=\"label\">" (e (conv-label c)) "</span><b>" (e (conv-title c)) "</b><span class=\"id\">#" c "</span>"
-             (if (busy? c) "<span class=\"busy\"></span>" "")
-             "<span style=\"flex:1\"></span><button data-action=\"panel\" class=\"muted\" title=\"Toggle the right panel (⌘⌥B)\">▤</button></div>"))))
+  (str (list "<header class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-2\" id=\"conv-head\" data-ui=\"conversation-header\">"
+             "<button type=\"button\" data-action=\"sidebar\" aria-label=\"Toggle sidebar\" title=\"Toggle the sidebar (⌘B)\" class=\"" icon-button-class "\">" (icon "panel-left" "size-4") "</button>"
+             "<div class=\"flex min-w-0 items-center gap-2\"><span class=\"max-w-1/2 shrink-0 truncate font-mono text-[12px] text-brand\">" (e (conv-label c)) "</span>"
+             "<span class=\"truncate text-[13px] font-medium\"" (attr "title" (conv-title c)) ">" (e (if (= c *standing*) "@ultimate" (conv-title c))) "</span>"
+             "<span class=\"shrink-0 font-mono text-[11px] text-muted-foreground/70\">#" c "</span>"
+             (if (busy? c) "<span class=\"inline-block size-1.5 shrink-0 animate-pulse-dot rounded-full bg-brand\"></span>" "") "</div>"
+             "<div class=\"ml-auto flex items-center gap-1\"><button type=\"button\" data-action=\"panel\" aria-label=\"Toggle panel\" title=\"Toggle the right panel (⌘⌥B)\" class=\"" icon-button-class "\">" (icon "panel-right" "size-4") "</button></div></header>"))))
 
 (def render-agent-bar (fn (c)
-  (let ((agent (agent-def (conv-field c 'agent))) (u (usage-of c)))
-    (str (list "<div class=\"agent-bar\"><span class=\"minimark\">U</span><span>" (e (get agent "name")) " · " (e (if (= *model* "") "default" *model*)) "</span>"
-               "<span style=\"flex:1\"></span><span>" (count (agent-tools agent)) " tools · " (count (map-keys *skills*)) " skills</span>"
-               "<span class=\"meter\"><i style=\"width:" (percent (sixth u) (context-window (conv-model c))) "%\"></i></span><span>" (kilo (sixth u)) "</span></div>")))))
+  (let ((agent (agent-def (conv-field c 'agent))) (u (usage-of c)) (name (or2 (conv-field c 'agent) "ultimate")))
+    (let ((w (context-window (conv-model c))))
+      (str (list "<div data-ui=\"pinned-prompt\" class=\"agent-bar pointer-events-auto bg-background pt-2 pb-1 max-md:hidden\"><div data-ui=\"turn-header\" class=\"group/context @container rounded-md border border-border/70 font-mono text-[11.5px] max-md:hidden bg-card shadow-sm\">"
+                 "<div class=\"flex h-8 w-full items-center gap-2 px-2.5 text-left text-muted-foreground\">" (icon "chevron-right" "size-3 shrink-0 text-muted-foreground/70")
+                 (agent-mark name 'sm nil) "<span class=\"truncate text-foreground/90\">@" (e name) "</span>"
+                 "<span class=\"min-w-0 flex-1 truncate\">· " (e (window-id (conv-model c))) (let ((eff (conv-effort c))) (if (= eff "") "" (cat " · " (e eff)))) "</span>"
+                 "<span class=\"ml-auto flex min-w-0 items-center gap-2.5 pl-2\"><span class=\"shrink-0 max-sm:hidden @max-xl:hidden\">" (count (agent-tools agent)) " tools · " (count (map-keys *skills*)) " skills</span>"
+                 "<span data-context-bar class=\"flex h-1 overflow-hidden rounded-full bg-muted w-20 min-w-6 shrink-[100] max-sm:w-12\"><span class=\"bg-brand/70\" style=\"width:" (percent (sixth u) w) "%\"></span></span>"
+                 "<span class=\"shrink-0 text-foreground/85 tabular-nums\">" (kilo (sixth u)) "</span></span></div></div></div>"))))))
 
 (def render-empty (fn (c)
   (if (= c *standing*)
@@ -439,31 +540,59 @@
 
 (def render-conversation (fn (c page)
   (str (list "<main id=\"main\">" (render-head c)
-             "<div id=\"scroll\"><div class=\"column\">" (render-agent-bar c) (render-conv-headers c) (render-transcript c) (render-live c) "</div></div>"
+             "<div id=\"scroll\"><div class=\"column mx-auto w-full max-w-(--reading-width,46rem) px-3 sm:px-6 flex flex-col gap-3 pt-6 pb-10\" data-ui=\"transcript\">" (render-agent-bar c) (render-conv-headers c) (render-transcript c) (render-live c) "</div></div>"
              (render-composer c page) "</main>"))))
 
 ; ---- surfaces
 
 (def surface-main (fn (title body)
-  (str (list "<main id=\"main\"><div class=\"conv-head\" id=\"conv-head\"><span class=\"label\">" (e title) "</span></div>"
-             "<div id=\"scroll\"><div class=\"surface\">" body "</div></div></main>"))))
+  (str (list "<main id=\"main\" class=\"flex min-w-0 flex-1 flex-col\"><header id=\"conv-head\" class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-2\" data-ui=\"conversation-header\">"
+             "<button type=\"button\" data-action=\"sidebar\" aria-label=\"Toggle sidebar\" class=\"" icon-button-class "\">" (icon "panel-left" "size-4") "</button>"
+             "<span class=\"text-[13px] font-medium\">" (e (title-case title)) "</span></header>"
+             "<div id=\"scroll\" class=\"min-h-0 flex-1 overflow-y-auto\"><div class=\"surface mx-auto w-full max-w-(--reading-width,46rem) px-3 sm:px-6 pt-4 pb-10\">" body "</div></div></main>"))))
 
-(def render-inbox (fn ()
+(def ref-chip (fn (c)
+  (str (list "<span data-conversation-ref=\"" c "\" class=\"inline-flex max-w-full min-w-0 items-center gap-1.5\"><span class=\"min-w-0 truncate\">@" (e (if (conv-exists? c) (or2 (conv-field c 'agent) "agent") "agent")) "</span><span class=\"shrink-0 text-muted-foreground/70\">#" c "</span></span>"))))
+(def kind-chip "<span class=\"shrink-0 rounded border border-border/70 px-1 font-mono text-[10px] leading-4 text-muted-foreground\">question</span>")
+;; The asking message: its first paragraph is the item's title, the rest its body.
+(def asking-text (fn (c id)
+  (let ((entry (find-first (fn (en) (if (= (entry-role en) 'assistant) (some? (find-first (fn (call) (= (car call) id)) (second (entry-payload en)))) #f)) (entries-of c))))
+    (if entry (text/trim (strip-calls (car (entry-payload entry)))) ""))))
+(def split-title (fn (text)
+  (let ((at (text/find text "\n\n" 0))) (if at (list (text-slice text 0 at) (text/trim (text-slice text at (size text)))) (list text "")))))
+(def render-inbox (fn (page)
   (let ((qs (sort-by (fn (q) (or2 (asked-at (car q) (second q)) 0)) (open-questions))))
-    (surface-main "inbox"
-      (str (list "<div class=\"inbox\"><h2>Inbox</h2>"
-                 (if (empty? qs) "<p class=\"muted\">Nothing waits on you.</p>"
-                     (str (list "<div class=\"inbox-head muted\">Waiting on you · " (count qs) " · oldest first"
-                                "<span style=\"flex:1\"></span><span class=\"mono\"><kbd>j</kbd> <kbd>k</kbd> next · <kbd>⇧↵</kbd> accept picks · <kbd>⇧O</kbd> open branch</span></div>"
+    (let ((sel (or2 (find-first (fn (q) (= (car q) (get page 'item))) qs) (car qs))))
+      (str (list "<main id=\"main\" class=\"flex min-w-0 flex-1 flex-col\"><header class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-2\" id=\"conv-head\" data-ui=\"conversation-header\">"
+                 "<button type=\"button\" data-action=\"sidebar\" aria-label=\"Toggle sidebar\" title=\"Toggle the sidebar (⌘B)\" class=\"" icon-button-class "\">" (icon "panel-left" "size-4") "</button>"
+                 "<div class=\"flex min-w-0 items-center gap-2\"><span class=\"flex shrink-0 items-center gap-2 text-[13px] font-medium\">" (icon "inbox" "size-4 text-muted-foreground") "Inbox"
+                 (if (empty? qs) "" (str (list "<span class=\"font-mono text-[11px] text-amber-700 dark:text-amber-300\">" (count qs) "</span>"))) "</span></div><div class=\"ml-auto flex items-center gap-1\"></div></header>"
+                 (if (empty? qs) "<div id=\"scroll\" class=\"inbox flex min-h-0 flex-1 items-center justify-center\"><p class=\"text-[13px] text-muted-foreground\">Nothing waits on you.</p></div>"
+                     (str (list "<div class=\"inbox flex min-h-0 flex-1\"><div class=\"flex w-[24rem] shrink-0 flex-col border-r border-border/70\"><div class=\"flex min-h-0 flex-1 flex-col\">"
+                                "<div class=\"flex items-center justify-between px-5 pt-4 pb-2\"><span class=\"section-label\">Waiting on you · <span class=\"text-amber-700 dark:text-amber-300\">" (count qs) "</span></span><span class=\"section-label\">oldest first</span></div>"
+                                "<div data-inbox-list class=\"min-h-0 flex-1 overflow-y-auto px-2 pb-4\">"
                                 (str (map-list (fn (q)
-                                                 (let ((c (car q)) (t (asked-at (car q) (second q))))
-                                                   (str (list "<div class=\"inbox-item\"" (attr "data-conversation" c) "><div class=\"inbox-meta\"><span class=\"mention\">@" (e (or2 (conv-field c 'agent) "agent")) "</span>"
-                                                              " <a class=\"mention\"" (nav-attrs c) ">#" c "</a> · question"
-                                                              (if t (str (list " · waited " (e (ago t)))) "")
-                                                              " · <span class=\"muted\">" (e (conv-title c)) "</span><span style=\"flex:1\"></span><a class=\"muted\"" (nav-attrs c) " data-open-branch>Open in branch #" c "</a></div>"
-                                                              (question-card c (find-call c (second q)) nil) "</div>"))))
-                                               qs)))))
-                 "</div>"))))))
+                                                 (let ((c (car q)) (t (asked-at (car q) (second q))) (parts (split-title (asking-text (car q) (second q)))) (call (find-call (car q) (second q))))
+                                                   (let ((first-q (let ((qq (with-handler (* p) nil (ask-questions (cdr (second call)))))) (if (empty? qq) "" (get (car qq) 'q)))))
+                                                     (str (list "<a href=\"?surface=inbox&item=" c "\" data-nav class=\"inbox-item shrink-0 justify-center rounded-md text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 flex w-full flex-col items-stretch gap-1 px-3 py-2.5 text-left focus-visible:ring-1 bg-accent/60 hover:bg-accent/60" (if (= q sel) " bg-accent current" "") "\"" (attr "data-conversation" c) ">"
+                                                                "<span class=\"flex min-w-0 items-center gap-2\"><span class=\"font-mono text-[10.5px] text-muted-foreground/70\">" (ref-chip c) "</span>"
+                                                                "<span class=\"ml-auto flex shrink-0 items-center gap-2\">" kind-chip (if t (str (list "<time class=\"shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground\">" (ago t) "</time>")) "") "</span></span>"
+                                                                "<span class=\"truncate text-[13px] font-medium text-foreground\">" (e (cut (first-line (car parts)) 80)) "</span>"
+                                                                "<span class=\"truncate text-[12px] font-normal text-muted-foreground\">" (e first-q) "</span></a>")))))
+                                               qs))
+                                "</div><div class=\"flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/70 px-5 py-2 font-mono text-[11px] text-muted-foreground\">"
+                                "<span class=\"flex items-center gap-1\">" (kbd "j") (kbd "k") "next</span><span class=\"flex items-center gap-1\">" (kbd "⇧↵") "accept picks</span><span class=\"flex items-center gap-1\">" (kbd "⇧O") "open branch</span></div></div></div>"
+                                (let ((c (car sel)) (t (asked-at (car sel) (second sel))) (parts (split-title (asking-text (car sel) (second sel)))))
+                                  (str (list "<div class=\"flex min-h-0 min-w-0 flex-1 flex-col\" data-inbox-item><div id=\"inbox-detail\" class=\"relative min-h-0 flex-1 overflow-y-auto\"><div class=\"mx-auto w-full max-w-(--reading-width,46rem) px-3 sm:px-6 pt-8 pb-12\">"
+                                             "<header class=\"flex min-w-0 flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground\">" (ref-chip c) "<span>·</span>" kind-chip
+                                             (if t (str (list "<span class=\"ml-auto flex items-center gap-1\">waited <time class=\"shrink-0 font-mono text-[11px] tabular-nums\">" (ago t) "</time></span>")) "") "</header>"
+                                             (if (= (car parts) "") "" (str (list "<h2 class=\"mt-3 text-[17px] leading-7 font-semibold tracking-[-0.01em]\"><div class=\"markdown min-w-0\">" (md (car parts)) "</div></h2>")))
+                                             (if (= (second parts) "") "" (str (list "<div data-message-body class=\"min-w-0 mt-1 px-0 py-0 text-[15px] leading-6\"><div class=\"markdown min-w-0\">" (md (second parts)) "</div></div>")))
+                                             "<div class=\"mt-4 flex flex-wrap items-center gap-2\"><a" (nav-attrs c) " data-open-branch class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\">" (icon "git-branch" "size-3.5") "Open in branch #" c "</a></div>"
+                                             "<div class=\"mt-6\">" (question-card c (find-call c (second sel)) nil) "</div></div></div></div>")))
+                                "</div>")))
+                 "</main>"))))))
+
 ; When a question was asked: the time of the assistant entry that holds the call.
 (def asked-at (fn (c id)
   (let ((e (find-first (fn (entry) (if (= (entry-role entry) 'assistant) (some? (find-first (fn (call) (= (car call) id)) (second (entry-payload entry)))) #f)) (entries-of c))))
@@ -475,18 +604,20 @@
 
 (def render-conv-headers (fn (c) (str (list "<div id=\"conv-headers\">" (ext-render (live-fns *conv-headers*) (list c)) "</div>"))))
 
+(def system-tab (fn (key label) (str (list "<button type=\"button\" class=\"tab flex h-6 shrink-0 items-center gap-1.5 font-mono text-[11px] whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-ring data-selected:bg-accent data-selected:text-foreground data-disabled:cursor-not-allowed data-disabled:opacity-40 rounded-md px-2 focus-visible:ring-1\" data-tab=\"" key "\">" label "</button>"))))
 (def render-system (fn ()
   (let ((sections (live-system-sections)))
     (let ((ui (find-first (fn (x) (= (car x) "UI changes")) sections)) (rest (filter (fn (x) (not (= (car x) "UI changes"))) sections)))
-      (surface-main "system"
-        (str (list "<div class=\"tabs\" data-tabs=\"system\"><div class=\"tabbar\"><h2>System</h2>"
-                   "<button class=\"tab\" data-tab=\"agents\">Agents</button><button class=\"tab\" data-tab=\"shortcuts\">Shortcuts</button>"
-                   (if ui "<button class=\"tab\" data-tab=\"ui\">UI changes</button>" "")
-                   "<button class=\"tab\" data-tab=\"instance\">Instance</button></div>"
-                   "<section class=\"tabpanel\" data-panel-of=\"system\" data-panel=\"agents\">" (render-agent-activity) "</section>"
-                   "<section class=\"tabpanel\" data-panel-of=\"system\" data-panel=\"shortcuts\">" (render-shortcut-list) "</section>"
-                   (if ui (str (list "<section class=\"tabpanel\" data-panel-of=\"system\" data-panel=\"ui\">" (ext-render (list (second ui)) nil) "</section>")) "")
-                   "<section class=\"tabpanel\" data-panel-of=\"system\" data-panel=\"instance\">" (render-instance rest) "</section></div>")))))))
+      (str (list "<main id=\"main\" class=\"flex min-w-0 flex-1 flex-col\"><div data-tabs=\"system\" class=\"flex min-h-0 min-w-0 flex-1 flex-col\">"
+                 "<header id=\"conv-head\" class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-2\" data-ui=\"conversation-header\"><div class=\"flex min-w-0 items-center gap-2\">"
+                 "<span class=\"flex shrink-0 items-center gap-2 text-[13px] font-medium\">" (icon "chart-no-axes-gantt" "size-4 text-muted-foreground") " System</span>"
+                 "<div role=\"tablist\" class=\"inline-flex shrink-0 items-center gap-0.5\">" (system-tab "agents" "Agents") (system-tab "shortcuts" "Shortcuts")
+                 (if ui (system-tab "ui" "UI changes") "") (system-tab "instance" "Instance") "</div></div><div class=\"ml-auto flex items-center gap-1\"></div></header>"
+                 "<div id=\"system-scroll\" class=\"min-h-0 flex-1 overflow-x-hidden overflow-y-auto\">"
+                 "<div data-panel-of=\"system\" data-panel=\"agents\">" (render-agent-activity) "</div>"
+                 "<section data-panel-of=\"system\" data-panel=\"shortcuts\" class=\"surface mx-auto max-w-6xl px-3 py-3 md:px-5\">" (render-shortcut-list) "</section>"
+                 (if ui (str (list "<section data-panel-of=\"system\" data-panel=\"ui\" class=\"surface mx-auto max-w-6xl px-3 py-3 md:px-5\">" (ext-render (list (second ui)) nil) "</section>")) "")
+                 "<section data-panel-of=\"system\" data-panel=\"instance\" class=\"surface mx-auto max-w-6xl px-3 py-3 md:px-5\">" (render-instance rest) "</section></div></div></main>"))))))
 
 (def render-instance (fn (sections)
   (str (list "<dl class=\"kv\">"
@@ -563,57 +694,93 @@
                  (list (dict) nil) events)))
     (append (second r) (map-list (fn (c) (list c (get (car r) c) now)) (map-keys (car r)))))))
 
+(def seg-button (fn (group key label cls) (str (list "<button type=\"button\" class=\"tab " cls "\" data-tab=\"" key "\">" label "</button>"))))
+(def event-sources (list "all" "events" "tools" "model" "actions" "services" "reactors"))
 (def render-agent-activity (fn ()
   (let ((events (activity-events (activity-records))) (now (clock/epoch-ms)))
-    (let ((runs (activity-runs events now)) (running (count (filter busy? (conv-ids)))))
-      (str (list "<div class=\"activity\"><div class=\"act-head\"><b>Agents</b><span class=\"muted\">" running " running</span><span style=\"flex:1\"></span>"
-                 "<span class=\"seg\" data-tabs=\"timeline\"><button class=\"btn ghost tab\" data-tab=\"30\">30m</button><button class=\"btn ghost tab\" data-tab=\"120\">2h</button><button class=\"btn ghost tab\" data-tab=\"1440\">24h</button></span></div>"
-                 (str (map-list (fn (mins) (str (list "<div class=\"timeline\" data-panel-of=\"timeline\" data-panel=\"" mins "\">" (render-timeline runs now (* mins 60000)) "</div>"))) (list 30 120 1440)))
-                 "<div class=\"act-head\" style=\"margin-top:16px\"><b>All events</b><span class=\"seg\" data-tabs=\"evsrc\">"
-                 (str (map-list (fn (src) (str (list "<button class=\"btn ghost tab\" data-tab=\"" src "\">" src "</button>"))) (list "all" "events" "tools" "model")))
-                 "</span><label class=\"muted\"><input type=\"checkbox\" data-errors-only> errors only</label>"
-                 "<input class=\"ev-filter\" placeholder=\"filter text\" data-filter=\"#events\"></div>"
-                 "<div id=\"events\" class=\"events\">"
+    (let ((runs (activity-runs events now)) (running (count (filter busy? (conv-ids)))) (waiting (count (open-questions))))
+      (str (list "<section class=\"activity mx-auto max-w-6xl px-3 py-3 md:px-5\"><div class=\"rounded-lg border border-border/70 bg-card/40\" data-tabs=\"timeline\">"
+                 "<div class=\"flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70 px-3 py-2 font-mono text-[11px] text-muted-foreground\"><span class=\"section-label\">Agents</span>"
+                 "<span data-running=\"" running "\" class=\"flex items-center gap-1.5\"><span class=\"inline-block size-1.5 rounded-full bg-brand" (if (< 0 running) " animate-pulse-dot" "") "\"></span>" running " running</span>"
+                 (if (< 0 waiting) "<span class=\"flex items-center gap-1.5 text-amber-700 dark:text-amber-300\"><span class=\"inline-block size-1.5 rounded-full bg-amber-400\"></span>waits on you</span>" "")
+                 "<div role=\"radiogroup\" aria-label=\"Agent timeline window\" class=\"flex shrink-0 items-center rounded-md border-border/70 border-0 p-0 gap-0.5 ml-auto\">"
+                 (seg-button "timeline" "30" "30m" "flex h-6 items-center gap-1 font-mono text-[11px] text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-ring data-checked:bg-accent data-checked:text-foreground data-disabled:cursor-not-allowed data-disabled:opacity-40 rounded-md px-2 focus-visible:ring-1") (seg-button "timeline" "120" "2h" "flex h-6 items-center gap-1 font-mono text-[11px] text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-ring data-checked:bg-accent data-checked:text-foreground data-disabled:cursor-not-allowed data-disabled:opacity-40 rounded-md px-2 focus-visible:ring-1") (seg-button "timeline" "1440" "24h" "flex h-6 items-center gap-1 font-mono text-[11px] text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-ring data-checked:bg-accent data-checked:text-foreground data-disabled:cursor-not-allowed data-disabled:opacity-40 rounded-md px-2 focus-visible:ring-1") "</div></div>"
+                 (str (map-list (fn (mins) (str (list "<div class=\"px-3\" data-panel-of=\"timeline\" data-panel=\"" mins "\">" (render-timeline runs now (* mins 60000)) "</div>"))) (list 30 120 1440)))
+                 "</div></section>"
+                 "<section class=\"mx-auto max-w-6xl px-3 pb-6 md:px-5\"><details open class=\"group/stream\"><summary class=\"flex w-full cursor-pointer items-center gap-1.5 py-1.5 section-label hover:text-foreground\">" (icon "chevron-right" "size-3 transition-transform group-open/stream:rotate-90") "All events</summary>"
+                 "<div class=\"rounded-lg border border-border/70 bg-card/40\"><div class=\"flex flex-wrap items-center gap-1 px-3 py-2\"><div role=\"radiogroup\" aria-label=\"Event source\" data-tabs=\"evsrc\" class=\"flex min-w-0 shrink flex-wrap items-center gap-1\">"
+                 (str (map-list (fn (src) (seg-button "evsrc" src src "flex items-center gap-1 text-muted-foreground hover:text-foreground data-checked:bg-accent data-checked:text-foreground data-disabled:cursor-not-allowed data-disabled:opacity-40 h-6 shrink-0 rounded-md px-2 font-mono text-[10.5px] transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring hover:bg-accent/60")) event-sources))
+                 "</div><label class=\"errors-toggle cursor-pointer inline-flex items-center justify-center gap-2 whitespace-nowrap focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 h-6 shrink-0 rounded-md px-2 font-mono text-[10.5px] transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring font-normal text-muted-foreground hover:bg-accent/60 data-pressed:bg-error/15 data-pressed:text-error\"><input type=\"checkbox\" hidden data-errors-only>errors only</label>"
+                 "<div class=\"ml-auto flex h-6 min-w-0 items-center gap-1.5 rounded-md border border-border/70 px-2 max-md:w-full md:w-56\">" (icon "search" "size-3 shrink-0 text-muted-foreground")
+                 "<input aria-label=\"Filter event text\" placeholder=\"filter text\" data-filter=\"#events\" class=\"w-full min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-[11px] outline-none placeholder:text-muted-foreground/60\"></div></div>"
+                 "<ul id=\"events\" class=\"events flex flex-col\">"
                  (str (map-list render-event (take (reverse events) 300)))
-                 "</div></div>"))))))
+                 "</ul></div></details></section>"))))))
 (def render-timeline (fn (runs now span)
   (let ((from (- now span)))
     (let ((lanes (dedupe (map-list car (filter (fn (r) (< from (third r))) runs)))))
-      (if (empty? lanes) "<p class=\"muted\">No agent ran in this window.</p>"
-          (str (list "<div class=\"tl-axis\"><span>-" (duration-text (/ span 1000)) "</span><span>now</span></div>"
-                     (str (map-list (fn (c)
-                                      (str (list "<div class=\"tl-lane\"><a class=\"tl-name\"" (nav-attrs c) ">" (e (conv-title c)) " <span class=\"muted\">#" c " · " (e (state-text c)) "</span></a><div class=\"tl-track\">"
-                                                 (str (map-list (fn (r) (let ((a (max2 from (second r))))
-                                                                          (str (list "<i style=\"left:" (permille-pct (/ (* 1000 (- a from)) span)) ";width:max(2px," (permille-pct (/ (* 1000 (- (third r) a)) span)) ")\" title=\""
-                                                                                     (e (clock-time (second r))) "–" (e (clock-time (third r))) "\"></i>"))))
-                                                                (filter (fn (r) (if (= (car r) c) (< from (third r)) #f)) runs)))
-                                                 "</div></div>")))
-                                    lanes)))))))))
+      (str (list "<div class=\"flex md:gap-3\"><span class=\"md:w-56 md:shrink-0\"></span><div class=\"relative h-5 min-w-0 flex-1 font-mono text-[10px] text-muted-foreground/70 tabular-nums\">"
+                 (str (map-list (fn (k) (str (list "<span style=\"left: " (permille-pct (/ (* k 1000) 6)) ";\" class=\"absolute top-1 -translate-x-1/2\">-" (axis-label (/ (* span (- 6 k)) 360000)) "</span>"))) (list 1 2 3 4 5)))
+                 "<span style=\"left: 100%;\" class=\"absolute top-1 translate-x-[-100%] rounded-sm bg-brand/15 px-1 text-brand\">now</span></div></div>"
+                 (if (empty? lanes) "<p class=\"py-3 font-mono text-[11px] text-muted-foreground\">No agent ran in this window.</p>"
+                     (str (list "<ul class=\"relative\">"
+                                (str (map-list (fn (c)
+                                                 (str (list "<li data-depth=\"0\" data-lane=\"" c "\" class=\"relative border-b border-border/50 last:border-b-0\"><div class=\"flex flex-col gap-1 py-1.5 md:flex-row md:items-center md:gap-3\">"
+                                                            "<div class=\"group flex min-w-0 items-center gap-2 md:w-56 md:shrink-0\"><a" (nav-attrs c) " title=\"Open #" c "\" class=\"flex min-w-0 flex-1 items-center justify-start gap-2 rounded-md text-left\">"
+                                                            (agent-mark (if (= c *standing*) "ultimate" "branch") (quote sm) (presence-of c))
+                                                            "<span class=\"flex min-w-0 flex-1 flex-col\"><span class=\"truncate text-[12.5px] leading-5 font-semibold text-foreground\">" (e (lane-title c)) "<span class=\"ml-1.5 font-mono text-[10px] font-normal text-muted-foreground/70\">#" c "</span></span>"
+                                                            "<span class=\"flex min-w-0 items-center gap-1.5 font-mono text-[10px] leading-4 text-muted-foreground\"><span class=\"truncate" (if (= (presence-of c) (quote waiting)) " text-amber-700 dark:text-amber-300" "") "\">" (e (state-text c)) "</span></span></span></a></div>"
+                                                            "<div data-timeline class=\"relative h-7 min-w-0 md:flex-1\">"
+                                                            (str (map-list (fn (k) (str (list "<span style=\"left: " (permille-pct (/ (* k 1000) 6)) ";\" class=\"absolute inset-y-0 w-px bg-border/50\"></span>"))) (list 1 2 3 4 5)))
+                                                            "<span style=\"left: calc(100% - 1px);\" class=\"absolute inset-y-0 w-px bg-brand/40\"></span>"
+                                                            (str (map-list (fn (r) (let ((a (max2 from (second r))))
+                                                                                     (str (list "<span style=\"left: " (permille-pct (/ (* 1000 (- a from)) span)) "; width: max(3px, " (permille-pct (/ (* 1000 (- (third r) a)) span)) ");\" title=\""
+                                                                                                (e (clock-time (second r))) "–" (e (clock-time (third r))) "\" class=\"absolute top-1 bottom-1 rounded-sm bg-brand/25 ring-1 ring-inset ring-brand/40\"></span>"))))
+                                                                           (filter (fn (r) (if (= (car r) c) (< from (third r)) #f)) runs)))
+                                                            "</div></div></li>")))
+                                               lanes))
+                                "</ul>")))))))))
+(def axis-label (fn (m) (if (< m 60) (say (list m "m")) (if (= (- m (* (/ m 60) 60)) 0) (say (list (/ m 60) "h")) (say (list (/ m 60) "h" (- m (* (/ m 60) 60)) "m"))))))
+(def lane-title (fn (c) (if (= c *standing*) "Ultimate" (conv-title c))))
 (def permille-pct (fn (m) (say (list (/ m 10) "." (- m (* (/ m 10) 10)) "%"))))
+(def event-icon (fn (src err)
+  (if err (icon "zap" "mt-[3px] size-3 shrink-0 text-destructive")
+  (if (= src "events") (icon "zap" "mt-[3px] size-3 shrink-0 text-brand")
+  (if (= src "tools") (icon "wrench" "mt-[3px] size-3 shrink-0 text-muted-foreground")
+  (if (= src "model") (icon "sparkles" "mt-[3px] size-3 shrink-0 text-muted-foreground")
+  (if (= src "services") (icon "plug" "mt-[3px] size-3 shrink-0 text-muted-foreground")
+      (icon "mouse-pointer-click" "mt-[3px] size-3 shrink-0 text-muted-foreground"))))))))
 (def render-event (fn (ev)
-  (str (list "<div class=\"item ev" (if (sixth ev) " err" "") "\" data-src=\"" (third ev) "\"><span class=\"mono muted\">" (e (clock-time (car ev))) "</span>"
-             "<span class=\"ev-label\">" (e (fourth ev)) "</span>"
-             (if (second ev) (str (list "<a class=\"mention\"" (nav-attrs (second ev)) ">#" (second ev) "</a>")) "<span></span>")
-             "<span class=\"ev-detail\">" (e (fifth ev)) "</span></div>"))))
+  (str (list "<li class=\"ev" (if (sixth ev) " err" "") "\" data-src=\"" (third ev) "\"><div class=\"flex min-w-0 items-start gap-1.5 px-3 py-[3px] font-mono text-[10.5px] leading-[18px] text-muted-foreground hover:bg-muted/40\">"
+             "<span class=\"inline-flex min-w-0 flex-1 items-start gap-1.5\"" (attr "title" (fifth ev)) "><time class=\"w-14 shrink-0 tabular-nums text-muted-foreground/60\">" (e (clock-time (car ev))) "</time>"
+             (event-icon (third ev) (sixth ev))
+             "<span class=\"ev-label min-w-0 truncate md:shrink-0 " (if (sixth ev) "text-destructive" "text-foreground/85") "\">" (e (fourth ev)) "</span>"
+             "<span class=\"ev-detail min-w-0 flex-1 truncate text-muted-foreground/70 max-md:hidden\">" (e (fifth ev)) "</span></span>"
+             (if (if (second ev) (conv-exists? (second ev)) #f) (str (list "<a" (nav-attrs (second ev)) " title=\"Open #" (second ev) "\" class=\"inline-flex min-w-0 max-w-[40%] shrink items-center\">" (ref-chip (second ev)) "</a>")) "")
+             "</div></li>"))))
 
 (def render-memory (fn (filter-text)
   (let ((m (conv-field *root* 'memory)))
-    (surface-main "memory"
-      (str (list "<div style=\"display:flex;align-items:baseline;gap:12px\"><h2>Memory</h2><span class=\"muted\">What every new branch starts from</span><span style=\"flex:1\"></span>"
-                 (if (ext-on? "dream") "<button class=\"btn\" data-post=\"/api/dream-start\" title=\"Process what Ultimate learned: a journal and proposals for you to decide\">Dream</button>" "")
-                 "</div>"
-                 (if (empty? (map-keys m)) "<p class=\"muted\">No memories yet. @ultimate keeps what future branches need here as work lands.</p>"
-                     (str (map-list (fn (kind)
-                                      (let ((slugs (filter (fn (s) (= (car (get m s)) kind)) (sort-by (fn (x) x) (map-keys m)))))
-                                        (if (empty? slugs) ""
-                                            (str (list "<h3>" (e (memory-heading kind)) " · " (count slugs) "</h3>"
-                                                       (str (map-list (fn (s) (let ((entry (get m s)))
-                                                                                (str (list "<div class=\"memory-item\"><span class=\"slug\">" (e s) "</span> · <b>" (e (second entry)) "</b>"
-                                                                                           "<span class=\"muted mono\" style=\"float:right;font-size:11px\">" (e (fourth entry)) "</span>"
-                                                                                           "<div class=\"md\">" (md (third entry)) "</div></div>"))))
-                                                                      slugs)))))))
-                                    '(decision fact lesson archive))))
-                 (tally-html)))))))
+    (str (list "<main id=\"main\" class=\"flex min-w-0 flex-1 flex-col\"><header id=\"conv-head\" class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-2\" data-ui=\"conversation-header\">"
+               "<button type=\"button\" data-action=\"sidebar\" aria-label=\"Toggle sidebar\" title=\"Toggle the sidebar (⌘B)\" class=\"" icon-button-class "\">" (icon "panel-left" "size-4") "</button>"
+               "<div class=\"flex min-w-0 items-center gap-2\"><span class=\"flex shrink-0 items-center gap-2 text-[13px] font-medium\">" (icon "brain" "size-4 text-muted-foreground") "Memory</span></div><div class=\"ml-auto flex items-center gap-1\"></div></header>"
+               "<div id=\"memory-scroll\" data-lineage-memory-surface class=\"min-h-0 flex-1 overflow-y-auto\"><div class=\"mx-auto w-full max-w-(--reading-width,46rem) px-3 sm:px-6 pt-4 pb-10\">"
+               "<div class=\"flex items-center justify-between gap-2 border-b border-border/60 py-2\"><span class=\"text-[11px] text-muted-foreground\">What every new branch starts from</span>"
+               (if (ext-on? "dream") (str (list "<button type=\"button\" data-dream-open data-post=\"/api/dream-start\" title=\"Process what Ultimate learned: a journal and proposals for you to decide\" class=\"shrink-0 justify-center whitespace-nowrap outline-none focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 -mx-1.5 flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-normal text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none\">" (icon "moon" "size-3 text-brand") "Dream</button>")) "")
+               "</div><section data-lineage-memory=\"1\">"
+               (if (empty? (map-keys m)) "<p class=\"py-8 text-[12.5px] text-muted-foreground\">No memories yet. @ultimate keeps what future branches need here as work lands.</p>"
+                   (str (map-list (fn (kind)
+                                    (let ((slugs (filter (fn (s) (= (car (get m s)) kind)) (sort-by (fn (x) x) (map-keys m)))))
+                                      (if (empty? slugs) ""
+                                          (str (list "<h3 class=\"section-label mt-5 mb-1.5\">" (e (memory-heading kind)) " · " (count slugs) "</h3>"
+                                                     (str (map-list (fn (s) (let ((entry (get m s)))
+                                                                              (str (list "<div class=\"memory-item border-b border-border/50 py-2.5\"><div class=\"flex items-baseline gap-2\"><span class=\"slug font-mono text-[11px] text-muted-foreground\">" (e s) "</span>"
+                                                                                         "<span class=\"text-[13px] font-medium text-foreground\">" (e (second entry)) "</span>"
+                                                                                         "<span class=\"ml-auto font-mono text-[10.5px] text-muted-foreground/70\">" (e (fourth entry)) "</span></div>"
+                                                                                         "<div class=\"markdown mt-1 text-[13px] leading-relaxed text-foreground/85\">" (md (third entry)) "</div></div>"))))
+                                                                    slugs)))))))
+                                  '(decision fact lesson archive))))
+               "</section>" (tally-html) "</div></div></main>")))))
 ; The tree tally: each branch's abstract (extensions/summaries.agel).
 (def tally-branches (fn () (filter (fn (c) (some? (conv-field c 'sum-abstract))) (branches))))
 (def tally-html (fn ()
@@ -640,33 +807,45 @@
             (split (= (choice "review-layout" "split") "split")))
         (let ((files (if (= (text/trim diff) "") nil (cdr (text/split (cat "\n" diff) "\ndiff --git ")))))
           (let ((stats (map-list diff-file-stats files)))
-            (surface-main "review"
-              (str (list "<div class=\"review-bar\"><h2>Review</h2>" (review-picker ws-conv)
-                         "<span class=\"muted mono\"><span class=\"add-text\">+" (fold (fn (a x) (+ a (second x))) 0 stats) "</span> <span class=\"del-text\">−" (fold (fn (a x) (+ a (third x))) 0 stats) "</span> · "
-                         (count files) " file" (if (= (count files) 1) "" "s") " · " (e (short-path cwd)) "</span><span style=\"flex:1\"></span>"
-                         "<span class=\"seg\"><button class=\"btn ghost" (if split " on" "") "\" data-post=\"/api/choose\" data-arg-key=\"review-layout\" data-arg-value=\"split\" title=\"Side by side diff\">split</button>"
-                         "<button class=\"btn ghost" (if split "" " on") "\" data-post=\"/api/choose\" data-arg-key=\"review-layout\" data-arg-value=\"unified\" title=\"Unified diff\">unified</button></span></div>"
-                         (if (empty? files) (str (list "<p class=\"muted\">No changes · " (if ws-conv (e (conv-title ws-conv)) "Uncommitted changes") "</p>"))
-                             (str (list "<div class=\"review-body\"><nav class=\"review-files\">"
-                                        (str (map-list (fn (x) (str (list "<a href=\"#f-" (e (anchor-id (car x))) "\"><span>" (e (car x)) "</span><span class=\"mono\"><span class=\"add-text\">+" (second x) "</span> <span class=\"del-text\">−" (third x) "</span></span></a>"))) stats))
-                                        "</nav><div class=\"review-diffs\">"
-                                        (str (map-list (fn (f) (if split (render-diff-file-split f) (render-diff-file f comments))) files))
-                                        "</div></div>")))
-                         (if (empty? comments) ""
-                             (str (list "<form class=\"card\" data-form=\"/api/review-send\"><div class=\"card-body\" style=\"display:flex;gap:10px;align-items:center\">"
-                                        (count comments) " comment" (if (= (count comments) 1) "" "s") " pending · to "
-                                        "<select name=\"to\">" (str (map-list (fn (c) (str (list "<option value=\"" c "\">#" c " · " (e (conv-title c)) "</option>"))) (cons *standing* (branches)))) "</select>"
-                                        "<span style=\"flex:1\"></span><button type=\"button\" class=\"btn ghost\" data-post=\"/api/review-discard\">Discard</button>"
-                                        "<button class=\"btn primary\">Send review (" (count comments) ")</button></div></form>")))))))))))))
+            (str (list "<main id=\"main\" class=\"flex min-w-0 flex-1 flex-col\"><header id=\"conv-head\" class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-2\" data-ui=\"conversation-header\">"
+                       "<div class=\"review-bar flex min-w-0 items-center gap-2\"><span class=\"flex shrink-0 items-center gap-2 text-[13px] font-medium\">" (icon "file-diff" "size-4 text-muted-foreground") "<span class=\"max-md:hidden\">Review</span></span>"
+                       (review-picker ws-conv)
+                       "<span class=\"shrink-0 font-mono text-[11.5px] text-muted-foreground\"><span class=\"text-diff-add\">+" (fold (fn (a x) (+ a (second x))) 0 stats) "</span> <span class=\"text-diff-del\">−" (fold (fn (a x) (+ a (third x))) 0 stats) "</span>"
+                       "<span class=\"max-md:hidden\"> · " (count files) " file" (if (= (count files) 1) "" "s") "</span></span>"
+                       "<div role=\"group\" aria-label=\"Diff layout\" class=\"data-[orientation=vertical]:flex-col flex shrink-0 items-center gap-0 rounded-md border border-border/70 p-0.5\">"
+                       "<button type=\"button\" " (if split "data-pressed " "") "data-post=\"/api/choose\" data-arg-key=\"review-layout\" data-arg-value=\"split\" title=\"Side by side diff\" class=\"shrink-0 items-center justify-center whitespace-nowrap outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-pressed:bg-accent data-pressed:text-foreground flex h-6 gap-1 rounded-sm px-1.5 font-mono text-[11px] font-normal text-muted-foreground transition-colors hover:text-foreground\">" (icon "columns-2" "size-3.5") "<span class=\"max-lg:hidden\">split</span></button>"
+                       "<button type=\"button\" " (if split "" "data-pressed ") "data-post=\"/api/choose\" data-arg-key=\"review-layout\" data-arg-value=\"unified\" title=\"Unified diff\" class=\"shrink-0 items-center justify-center whitespace-nowrap outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-pressed:bg-accent data-pressed:text-foreground flex h-6 gap-1 rounded-sm px-1.5 font-mono text-[11px] font-normal text-muted-foreground transition-colors hover:text-foreground\">" (icon "rows-3" "size-3.5") "<span class=\"max-lg:hidden\">unified</span></button></div>"
+                       "</div><div class=\"ml-auto flex items-center gap-1\"></div></header>"
+                       "<div class=\"review-layout flex min-h-0 flex-1\">"
+                       (if (empty? files) ""
+                           (str (list "<nav class=\"review-files w-64 shrink-0 overflow-y-auto border-r border-border/70 bg-sidebar py-1.5\">"
+                                      (str (map-list (fn (x) (str (list "<a href=\"#f-" (e (anchor-id (car x))) "\" title=\"" (e (car x)) "\" class=\"mx-1.5 flex items-center justify-start gap-2 rounded-md px-2 py-1 hover:bg-sidebar-accent/60\">"
+                                                                        "<span class=\"w-2.5 shrink-0 font-mono text-[10.5px] text-muted-foreground\">" (if (= (third x) 0) (if (< 0 (second x)) "M" "M") "M") "</span>"
+                                                                        "<span class=\"min-w-0 flex-1 truncate font-mono text-[12px] text-foreground/90\">" (e (car x)) "</span>"
+                                                                        "<span class=\"shrink-0 font-mono text-[11px] tabular-nums\"><span class=\"text-diff-add\">+" (second x) "</span> <span class=\"text-diff-del\">−" (third x) "</span></span></a>"))) stats))
+                                      "</nav>")))
+                       "<div class=\"flex min-w-0 flex-1 flex-col\"><div id=\"review-scroll\" class=\"min-h-0 flex-1 overflow-y-auto\"><div class=\"review-diffs space-y-3 p-3 md:p-4\">"
+                       (if (empty? files) (str (list "<p class=\"py-10 text-center text-[13px] text-muted-foreground\">No changes · " (if ws-conv (e (conv-title ws-conv)) "Uncommitted changes") "</p>"))
+                           (str (map-list (fn (f) (if split (render-diff-file-split f) (render-diff-file f comments))) files)))
+                       (if (empty? comments) ""
+                           (str (list "<form class=\"flex items-center gap-2.5 rounded-md border border-border/70 bg-card/60 px-3 py-2 text-[13px]\" data-form=\"/api/review-send\">"
+                                      (count comments) " comment" (if (= (count comments) 1) "" "s") " pending · to "
+                                      "<select name=\"to\" class=\"rounded-md border border-border/70 bg-background px-2 py-1\">" (str (map-list (fn (c) (str (list "<option value=\"" c "\">#" c " · " (e (conv-title c)) "</option>"))) (cons *standing* (branches)))) "</select>"
+                                      "<span class=\"flex-1\"></span><button type=\"button\" class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\" data-post=\"/api/review-discard\">Discard</button>"
+                                      "<button class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 bg-primary text-primary-foreground hover:bg-primary/90 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 relative isolate touch-manipulation overflow-hidden select-none [-webkit-touch-callout:none] max-md:h-11 max-md:px-4\">Send review (" (count comments) ")</button></form>")))
+                       "</div></div></div></div></main>")))))))))
 
 ; What to review: the project's uncommitted changes, or a branch's work in
 ; its worktree against the base it started from.
 (def review-picker (fn (ws-conv)
   (let ((ws (filter (fn (c) (some? (conv-field c 'workspace))) (branches))))
-    (str (list "<select class=\"review-pick\" onchange=\"location.search=this.value\" title=\"Choose what to review\">"
-               "<option value=\"?surface=review&conversation=" *standing* "\"" (if ws-conv "" " selected") ">Uncommitted changes</option>"
-               (str (map-list (fn (c) (str (list "<option value=\"?surface=review&conversation=" c "\"" (if (= c ws-conv) " selected" "") ">#" c " · " (e (conv-title c)) "</option>"))) ws))
-               "</select>")))))
+    (str (list "<details class=\"review-pick relative\"><summary title=\"Choose what to review\" class=\"flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-border/70 px-2 font-mono text-[12px] hover:bg-accent/60 cursor-pointer list-none\">"
+               "<span class=\"shrink-0 text-foreground/90\">" (if ws-conv (say (list "#" ws-conv)) "uncommitted") "</span>"
+               "<span class=\"min-w-0 truncate font-sans text-[12.5px] text-muted-foreground max-md:hidden\">" (if ws-conv (e (conv-title ws-conv)) "Uncommitted changes") "</span>" (icon "chevron-down" "size-3 shrink-0 opacity-60") "</summary>"
+               "<div class=\"absolute top-8 left-0 z-30 flex min-w-64 flex-col rounded-md border border-border bg-popover p-1 shadow-lg\">"
+               "<a href=\"?surface=review&conversation=" *standing* "\" data-nav class=\"flex items-center gap-2 rounded-sm px-2 py-1.5 font-mono text-[12px] hover:bg-accent\"><span class=\"text-foreground/90\">uncommitted</span><span class=\"font-sans text-[12.5px] text-muted-foreground\">Uncommitted changes</span></a>"
+               (str (map-list (fn (c) (str (list "<a href=\"?surface=review&conversation=" c "\" data-nav class=\"flex items-center gap-2 rounded-sm px-2 py-1.5 font-mono text-[12px] hover:bg-accent\"><span class=\"text-foreground/90\">#" c "</span><span class=\"truncate font-sans text-[12.5px] text-muted-foreground\">" (e (conv-title c)) "</span></a>"))) ws))
+               "</div></details>")))))
 
 (def diff-file-name (fn (ls) (let ((plus (find-first (fn (l) (starts-with? l "+++ ")) ls))) (if (if plus (not (= plus "+++ /dev/null")) #f) (text-after plus "+++ b/") (let ((minus (find-first (fn (l) (starts-with? l "--- ")) ls))) (if minus (text-after minus "--- a/") (car ls)))))))
 (def anchor-id (fn (name) (text/replace-all (text/replace-all name "/" "-") "." "-")))
@@ -685,7 +864,7 @@
 (def render-diff-file (fn (chunk comments)
   (let ((ls (lines chunk)))
     (let ((name (diff-file-name ls)))
-      (str (list "<div class=\"diff-file\"" (attr "id" (cat "f-" (anchor-id name))) "><div class=\"fh\"><b>" (e name) "</b></div><pre>"
+      (str (list "<div class=\"diff-file\"" (attr "id" (cat "f-" (anchor-id name))) "><div class=\"fh\">" (icon "file-diff" "size-3.5 text-muted-foreground") "<span class=\"truncate\">" (e name) "</span></div><pre>"
                  (str (diff-lines ls name 0 comments nil))
                  "</pre></div>"))))))
 
@@ -694,7 +873,7 @@
 (def render-diff-file-split (fn (chunk)
   (let ((ls (lines chunk)))
     (let ((name (diff-file-name ls)))
-      (str (list "<div class=\"diff-file split\"" (attr "id" (cat "f-" (anchor-id name))) "><div class=\"fh\"><b>" (e name) "</b></div><pre>"
+      (str (list "<div class=\"diff-file split\"" (attr "id" (cat "f-" (anchor-id name))) "><div class=\"fh\">" (icon "file-diff" "size-3.5 text-muted-foreground") "<span class=\"truncate\">" (e name) "</span></div><pre>"
                  (str (split-rows (drop-while (fn (l) (not (starts-with? l "@@"))) ls) name 0 0 nil nil nil))
                  "</pre></div>"))))))
 (def hunk-old-start (fn (l) (or2 (text->int (car (split-once (or2 (second (split-once l "-")) "") ","))) 0)))
@@ -809,14 +988,24 @@
 (def total-usage (fn (pick) (fold (fn (acc c) (+ acc (pick (usage-of c)))) 0 (conv-ids))))
 (def total-cost (fn () (fold (fn (acc c) (+ acc (fifth (usage-of c)))) 0 (conv-ids))))
 
+(def status-chip-class "-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70")
+;; Output tokens a second over the last 30 s, from the journal's usage records.
+(def token-rate (fn ()
+  (let ((now (clock/epoch-ms)) (evs (activity-events (activity-records))))
+    (/ (fold (fn (acc ev) (if (if (= (fourth ev) "usage") (< (- now (car ev)) 30000) #f) (+ acc (or2 (text->int (car (text/split (text-after (fifth ev) " ↓") " "))) 0)) acc)) 0 evs) 30))))
 (def render-statusbar (fn ()
-  (let ((working (count (filter busy? (conv-ids)))))
-    (str (list "<footer id=\"statusbar\"><span>" working " agent" (if (= working 1) "" "s") "</span><span class=\"mono\" title=\"Tokens in and out, all conversations\">↑" (kilo (total-usage car)) " ↓" (kilo (total-usage second)) "</span><span title=\"Spend at list prices\">" (dollars (total-cost)) "</span>"
-               "<span class=\"spacer\"></span>"
+  (let ((working (count (filter busy? (conv-ids)))) (armed (count (filter automation-on? (automations)))))
+    (str (list "<footer id=\"statusbar\" data-ui=\"status-line\" class=\"status-line flex h-7 shrink-0 items-center gap-4 overflow-hidden border-t border-border/70 bg-sidebar px-3 font-mono text-[11.5px] text-muted-foreground\">"
+               "<div class=\"flex min-w-0 flex-1 items-center gap-3 overflow-hidden whitespace-nowrap\">"
+               "<span aria-label=\"Output token rate\">↓" (token-rate) " tok/s</span>"
+               "<span aria-label=\"Running agents\" class=\"tabular-nums\">" working " agent" (if (= working 1) "" "s") "</span>"
+               "<span aria-label=\"Global spend\" title=\"Tokens in and out and spend at list prices, all conversations\">↑" (kilo (total-usage car)) " ↓" (kilo (total-usage second)) " " (dollars (total-cost)) "</span></div>"
+               "<div class=\"flex shrink-0 items-center gap-3 whitespace-nowrap\">"
                (ext-render (live-fns *status-items*) nil)
-               "<span>" (count (filter automation-on? (automations))) " automations</span>"
-               "<span>" (count (st 'queue)) " landing</span>"
-               "<span><span class=\"live-dot\"></span><span id=\"conn-label\">live</span></span><span>gen " (generation) "</span></footer>")))))
+               (if (= armed 0) "" (str (list "<a href=\"#\" data-post=\"/api/panel?tab=automations\" title=\"" armed " armed\" class=\"" status-chip-class "\"><span class=\"inline-block size-1.5 shrink-0 rounded-full bg-success\"></span>" armed " automation" (if (= armed 1) "" "s") "</a>")))
+               (let ((q (count (st 'queue)))) (if (= q 0) "" (say (list "<span>" q " landing</span>"))))
+               "<span class=\"flex items-center gap-1.5\"><span class=\"live-dot size-1.5 rounded-full bg-success\"></span><span id=\"conn-label\">live</span><span class=\"text-muted-foreground/70\">gen " (generation) "</span></span>"
+               "</div></footer>")))))
 
 ; ---- palette, dialogs, keys
 
@@ -902,7 +1091,7 @@
 
 (def render-main (fn (page)
   (let ((s (get page 'surface)))
-    (if (= s "inbox") (render-inbox)
+    (if (= s "inbox") (render-inbox page)
         (if (= s "system") (render-system)
             (if (= s "memory") (render-memory nil)
                 (if (= s "review") (render-review page)
@@ -912,7 +1101,7 @@
 (def render-page (fn (page)
   (str (list "<!doctype html><html lang=\"en\" class=\"dark\"><head><meta charset=\"utf-8\">"
              "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-             "<title>" (e (page-title page)) "</title><link rel=\"stylesheet\" href=\"/ui.css\">"
+             "<title>" (e (page-title page)) "</title><link rel=\"stylesheet\" href=\"/ref.css\"><link rel=\"stylesheet\" href=\"/ui.css\">"
              (str *head-extra*) "<link rel=\"stylesheet\" href=\"/ext.css\"><link rel=\"icon\" href=\"/favicon.svg\"></head><body>"
              "<div class=\"shell\">" (render-topbar page) (render-sidebar page) (render-main page) (render-panel page) (render-statusbar) "</div>"
              (render-palette) (render-dialog page) "<div class=\"toasts\" id=\"toasts\"></div>"

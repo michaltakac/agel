@@ -1,11 +1,11 @@
 ; read-aloud: a speaker on each agent message that reads it aloud with the
 ; browser's speech voice; one player for the page.
 (defextension "read-aloud" "A speaker on each agent message reads it aloud." #t)
-(defentry (fn (c entry) "<button type=\"button\" class=\"icon-btn speak\" title=\"Read aloud\" data-action=\"speak\">🔊</button>"))
+(defentry (fn (c entry) (str (list "<button type=\"button\" class=\"speak inline-flex shrink-0 items-center justify-center gap-2 text-sm font-medium whitespace-nowrap outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 rounded p-0.5 transition-colors hover:text-foreground\" title=\"Read aloud\" aria-label=\"Read aloud\" data-action=\"speak\">" (icon "volume-2" "size-3") "</button>"))))
 (defclient "Ultimate.actions.speak = (el) => {
   const s = window.speechSynthesis; if (!s) return;
   if (s.speaking) { s.cancel(); if (Ultimate.speaking === el) { Ultimate.speaking = null; return; } }
-  const md = el.closest('.entry')?.querySelector('.md'); if (!md) return;
+  const md = el.closest('.entry')?.querySelector('.markdown'); if (!md) return;
   const u = new SpeechSynthesisUtterance(md.innerText); u.rate = 1.05;
   u.onend = () => { el.classList.remove('on'); Ultimate.speaking = null; };
   el.classList.add('on'); Ultimate.speaking = el; s.speak(u);

@@ -5,8 +5,8 @@
 (def paused? (fn () (if (ext-on? "pause") (choice "paused" #f) #f)))
 (defaction "pause" (fn (body page) (choose! "paused" (not (paused?))) (toast! (if (paused?) "Paused: nothing new starts until Play." "Playing."))))
 ; Always on the status line, as the original's Pause button is.
-(defstatus (fn () (if (paused?) "<span class=\"warn-text\"><a href=\"#\" data-post=\"/api/pause\">⏸ paused · play</a></span>"
-                      (if (ext-on? "pause") "<a href=\"#\" class=\"muted\" data-post=\"/api/pause\" title=\"Pause or continue all work (⌘⇧P)\">Pause</a>" ""))))
+(defstatus (fn () (if (paused?) (str (list "<a href=\"#\" data-post=\"/api/pause\" data-pause=\"paused\" title=\"Paused: continue all work (⌘⇧P)\" class=\"-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70 text-amber-700 dark:text-amber-300\">" (icon "play" "size-3") "<span class=\"max-md:hidden\">Paused · continue</span></a>"))
+                      (if (ext-on? "pause") (str (list "<a href=\"#\" data-post=\"/api/pause\" data-pause=\"running\" title=\"Pause or continue all work (⌘⇧P)\" class=\"-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70\">" (icon "pause" "size-3") "<span class=\"max-md:hidden\">Pause</span></a>")) ""))))
 (defcommand "Ultimate" "Pause or play everything" "post:/api/pause" "⌘ ⇧ P")
 (defkey "mod+shift+p" "post:/api/pause")
 (defhold paused?)

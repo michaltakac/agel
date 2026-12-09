@@ -1,7 +1,7 @@
 ; dictation: a mic button in the composer records speech and puts its
 ; transcript at the cursor (the browser's speech recognition).
 (defextension "dictation" "A mic button in the composer: speak, and the transcript lands at the cursor." #t)
-(defcomposer (fn (c page) "<button type=\"button\" class=\"icon-btn mic\" title=\"Dictate (⌘ D)\" data-action=\"dictate\">🎙</button>"))
+(defcomposer (fn (c page) (str (list "<button type=\"button\" class=\"mic flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground\" title=\"Dictate (⌘ D)\" aria-label=\"Dictate\" data-action=\"dictate\">" (icon "mic" "size-3.5") "</button>"))))
 (defkey "mod+d" "action:dictate")
 (defclient "Ultimate.actions.dictate = (el) => {
   const R = window.SpeechRecognition || window.webkitSpeechRecognition;

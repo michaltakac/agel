@@ -83,13 +83,17 @@
 (defstatus (fn ()
   (let ((rs (readings)))
     (if (empty? rs) ""
-        (str (list "<button type=\"button\" class=\"limits-chip\" data-post=\"/api/dialog\" data-arg-name=\"limits\" title=\"Subscription limits\">"
-                   (text/join (map-list (fn (r) (let ((w (top-window (third (second r)))))
-                                                  (str (list "<span class=\"" (if (fourth w) "warn-text" (if (< 79 (second w)) "warn-text" "")) "\">"
-                                                             (e (provider-name (car r))) " " (second w) "%</span>"))))
-                                        (reverse rs))
-                              " · ")
+        (str (list "<button type=\"button\" class=\"limits-chip -mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70\" data-limits=\"ok\" data-post=\"/api/dialog\" data-arg-name=\"limits\" title=\"Subscription usage limits\">"
+                   (str (map-list (fn (r) (let ((w (top-window (third (second r)))))
+                                            (str (list "<span class=\"flex items-center gap-1\"" (attr "title" (provider-name (car r))) "><span class=\"flex w-6\"><span class=\"relative h-1.5 w-full overflow-hidden rounded-full bg-muted\">"
+                                                       "<span class=\"absolute inset-y-0 left-0 rounded-full bg-current opacity-70 " (if (if (fourth w) #t (< 79 (second w))) "text-amber-500" "text-foreground/60") "\" style=\"width: " (second w) "%;\"></span></span></span>"
+                                                       "<span class=\"tabular-nums\">" (second w) "%</span></span>"))))
+                                  (limits-shown rs)))
                    "</button>"))))))
+;; The original shows the provider the instance runs on; the others are in the dialog.
+(def limits-shown (fn (rs)
+  (let ((mine (filter (fn (r) (contains? (lower-ascii (provider-name (car r))) (if (contains? *provider* "claude") "claude" (if (contains? *provider* "codex") "chatgpt" *provider*)))) rs)))
+    (if (empty? mine) (list (car (reverse rs))) mine))))
 (def reset-text (fn (at)
   (if (< at 1) "" (let ((secs (/ (- at (clock/epoch-ms)) 1000))) (if (< secs 1) "resets now" (cat "resets in " (duration-text secs)))))))
 (defdialog "limits" (fn (page)

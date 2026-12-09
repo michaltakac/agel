@@ -13,7 +13,7 @@
 (on 'boot (fn (x) (check-update)))
 (on 'tick (fn (now) (if (< 3600000 (- (clock/ms) *update-checked*)) (check-update) nil)))
 (defstatus (fn ()
-  (if (< 0 *behind*) (say (list "<span><a href=\"#\" data-post=\"/api/update\">↑ update (" *behind* " commit" (if (= *behind* 1) "" "s") ")</a></span>")) "")))
+  (if (< 0 *behind*) (str (list "<a href=\"#\" data-post=\"/api/update\" data-update title=\"Updates to the Ultimate clone\" class=\"-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70\">" (icon "arrow-down" "size-3") *behind* " new<span class=\"max-md:hidden\"> · update</span></a>")) "")))
 (defaction "update" (fn (body page)
   (let ((r (proc/run (list "git" "pull" "--ff-only" "-q") (path-join *clone* "..") nil 120000)))
     (if (= (get r 'code) 0)

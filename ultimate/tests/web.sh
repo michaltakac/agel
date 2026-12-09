@@ -69,7 +69,9 @@ wait_for 'waits on you' "$work/events"
 call=$(grep -o 'data-arg-call="[^"]*"' "$work/events" | head -1 | sed 's/data-arg-call="//; s/"$//')
 expect "$(get /api/state)" '"questions": *1' "state (one open question)"
 inbox=$(get '/?surface=inbox')
-expect "$inbox" 'Waiting on you · 1 · oldest first' "inbox (header)"
+expect "$inbox" 'Waiting on you · <span class="text-amber-700 dark:text-amber-300">1</span>' "inbox (header)"
+expect "$inbox" 'oldest first' "inbox (order)"
+expect "$inbox" 'data-inbox-item' "inbox (detail pane)"
 expect "$inbox" 'data-open-branch' "inbox (open in branch)"
 expect "$inbox" 'data-undo' "inbox (undo window on the card)"
 
@@ -89,10 +91,10 @@ expect "$journal" 'entry-at' "journal (timestamps)"
 expect "$journal" 'friend' "journal (the answer)"
 system=$(get '/?surface=system')
 expect "$system" 'data-tab="shortcuts"' "system (tabs)"
-expect "$system" 'class="tl-track"' "system (agent timeline)"
+expect "$system" 'data-timeline' "system (agent timeline)"
 expect "$system" 'run started' "system (event log)"
 expect "$system" 'data-src="tools"' "system (tool events)"
 review=$(get '/?surface=review')
-expect "$review" 'class="review-bar"' "review (bar)"
+expect "$review" 'class="review-bar ' "review (bar)"
 expect "$review" 'review-layout' "review (split or unified)"
 echo "web: ok ($(grep -c 'event: patch' "$work/events") patches)"

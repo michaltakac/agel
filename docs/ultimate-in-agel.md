@@ -210,13 +210,13 @@ is left; missing: not ported):
 
 | Extension | State | Here | Notes |
 |---|---|---|---|
-| agent, sidebar, theme, notices, status-line | done | `web.agel` | Same regions and CSS tokens, dark and light |
-| inbox | partial | `web.agel` | "Waiting on you · N · oldest first", each item's agent, branch, kind and wait time, Open in branch, j/k, ⇧↵ to send the picks, ⇧O to open the branch. Only questions are listed (the original also lists proposals and failures); no "Talk it through" |
-| system, activity | done | `web.agel` | Tabs Agents, Shortcuts, UI changes and Instance. Agents: an agent timeline over 30 min, 2 h or 24 h (runs are the spans between a conversation's `ready` records) and the event log with all, events, tools and model sources, errors only and a text filter, read from the last 256 KiB of the journal |
+| agent, sidebar, theme, notices, status-line | done | `web.agel`, `icons.agel`, `web/ref.css` | The original's compiled stylesheet (`web/ref.css`, MIT, with its Inter font inlined) and its markup and utility classes, so each region looks as it does there, dark and light; its lucide icons in `icons.agel` |
+| inbox | partial | `web.agel` | Two panes as the original's: the list ("Waiting on you · N", oldest first; each row's agent, branch, kind, wait and question) and the selected item (the asking message, Open in branch, the card); j/k move the selection, ⇧↵ sends the picks, ⇧O opens the branch. Only questions are listed (the original also lists proposals and failures); "Talk it through" opens the branch that asked instead of forking a side chat |
+| system, activity | done | `web.agel` | Full width without the sidebar, as the original's. Tabs Agents, Shortcuts, UI changes and Instance. Agents: an agent timeline over 30 min, 2 h or 24 h with the original's axis and lanes (runs are the spans between a conversation's `ready` records) and the event log with the original's source chips (all, events, tools, model, actions, services, reactors; the journal has records for the first four), errors only and a text filter, read from the last 256 KiB of the journal |
 | conversations, lineage, messages, entries | done | `forest.agel`, `store.agel`, `extensions/summaries.agel` | A summary model writes each branch's title, summary and feature when it starts, when it is steered and when it hands work to a subagent, and an activity line after each final reply, with the original's prompts and limits (80, 420, 32 characters and three words, 160); the sidebar shows the feature, the title, the activity and the summary on hover. The model is `summaryModel` in settings (`off` turns it off), else Claude Haiku through Claude Code, else the conversation's model. The calls run one at a time through a hidden conversation, so each is in the journal. A reply also refreshes the branch's tree-tally abstract (Ask, Diverged, State, Areas, Open) from its original intent and the previous abstract; the Memory surface and `/tally` show it |
 | subagents, workspaces, codemode, coding-tools, prompt, self | done | core | Commits made through `bash` carry `Ultimate-Conversation:` (`extensions/commit-trailer.agel`) |
 | questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel` | |
-| review | done | `web.agel` | A picker between uncommitted changes and each branch with a workspace, total and per-file +/− counts, a file list, split or unified layout (kept as a choice). Line comments are typed in a prompt box, not an inline editor |
+| review | done | `web.agel` | Full width with its own file list, as the original's. A picker between uncommitted changes and each branch with a workspace, total and per-file +/− counts, split or unified layout (kept as a choice), hatched cells where one side has no line. Line comments are typed in a prompt box, not an inline editor; the diff is Agel's own, not the original's diffs component |
 | dream | done | `extensions/dream.agel`, `chapters.agel`, `skills/dream` | The original's flow: the two dream automations open "Start dreaming now?" on @ultimate (Start, In 2 hours, Tomorrow 9:00, Skip) and ask it to park a handoff (`dream "park"`), and hold themselves while an ask, a dream or a prepared chapter is pending; Start (or ⌘K Dream…) wakes @ultimate with `[dream.requested]` and the next branch it starts is the dream; once that is concluded, "The dream is done" offers Fall asleep…, @ultimate prepares the next chapter (`dream "prepare"`: name, three learned lines, a handover of at most 12 000 characters, with the open conversations it does not name), and Fall asleep (refused while anything works) builds the seed (memory, open to-dos, open questions, choices, the ids to continue from), takes a final cloud backup when cloud is on (skipped with its reason otherwise), and switches. **Chapters**: one journal per chapter (`<home>/journal.agel` is the first, later ones in `<home>/chapters/<name>/`, listed in `chapters.json`), a switch is `pending-chapter.json` and a restart through the supervisor, the new chapter applies its seed once (conversation and entry ids continue), wakes @ultimate with `[dream.chapter]`, starts its first backup, and shows a morning card with Back to the previous chapter; ⌘K Chapters… lists them with Switch, the status line names a later chapter, and `dream "read"` / `dream "continue"` reach a conversation of another chapter (continued as a branch with a recap). `dream "stats"` and ⌘K Tool stats… report each tool's calls, failures and mean time over the last 7 days, the 20 most frequent errors with their newest conversations, and the tools never called, as the original's `stats` action does. Difference: the original re-creates automations and scripts from the seed; this port's automations are settings, so they carry over by themselves |
 | models | done | `extensions/models.agel`, `extensions/families.agel` | Model and effort per conversation (`⌘M`); subconversations inherit. Model families as the original's: default ("Ultimate"), review, fast, tiny, design and chat built in, more added in the Families dialog (model, thinking, color, remove; the agents and features on each, and pinned definitions); agent definitions name one (`family:`), a `model` pin wins; summaries run on tiny and previews on fast unless assigned elsewhere or pinned (`summaryModel`, `instance.model`); layers from the user's settings, `model-families.json` (this project's entry, the first save also `recent`) and the project's settings; a family whose provider has no login runs the same model id on one that has, else the default family; the model dialog picks a family and the chip names it. A conversation whose model's provider has no login switches when its next input is placed: the same id on a provider with a login (a subscription only to a subscription), else its definition's pin, else the instance's model; with none it keeps the model and says so once (a `model-fallback` record and a system entry). A reply on another model or thinking level than the one before gets a divider (`ran` records only the changes). The catalogue refresh from pi.dev is under Pi's API-key providers |
 | claude-code | done | `model.agel`, `claude-native.agel` | The Claude subscription, as the original's provider drives Claude Code: native tools through an "sdk" MCP server answered over the control protocol, one warm process per conversation, its Claude Code session resumed after restarts and swaps; streams, rate-limit readings for `limits`; its own tools and the user's MCP servers off. Models from every logged-in provider share one picker (`provider/model`) |
@@ -274,6 +274,22 @@ through Claude Code) and compared surface by surface. Fixed in this round:
 - Memory has the original's subtitle, empty text and Dream button;
 - Review, System and Inbox as in the table above.
 
+A second round made the port look like the original rather than like it.
+The page loads the original's compiled stylesheet (`web/ref.css`, served
+before `web/ui.css`, whose rules sit in a lower cascade layer so the
+utility classes win) and the regions are written with the original's
+markup and classes, taken from its rendered DOM: the title bar and surface
+tabs, the sidebar (project block with its colour swatch, @ultimate's mark
+with its presence dot, Inbox row with the oldest wait, the Lander,
+In flight, Active automations, Landed and Concluded sections), the
+conversation header, the pinned prompt bar, message cards with hover
+actions, the question card (lettered options, a check on the chosen one,
+"my pick", the note box, the key hints, Talk it through, Dismiss, Send),
+the composer (Normal / Side chat, the model chip with its family dot, the
+attach, record and dictate buttons, the send arrow), the status line
+(token rate, agents, spend, Pause, automations, update, warm, the limit
+bar, live and generation), the two-pane Inbox, System, Review and Memory.
+
 Still different:
 
 - **Confinement** goes further than the original. Pi Durable's `bash`
@@ -288,7 +304,9 @@ Still different:
   cannot be written. `tests/confine.sh` checks it on both seeds on macOS;
   the `bwrap` path has not been run.
 - Inbox lists questions only; the original also lists proposals and
-  failed runs and has "Talk it through".
+  failed runs, and its "Talk it through" forks a side chat where the
+  port's opens the asking branch.
+- The original's popovers (model, pause, limits, warm) open dialogs here.
 - The footer shows no token rate (↓ tok/s) and no notice of updates to
   the Ultimate clone.
 - Skills the original ships that the port lacks: archive,

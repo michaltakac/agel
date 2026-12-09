@@ -34,7 +34,8 @@
       (let ((l (net/listen port))) (if l l (listen-from (+ port 1) last))))))
 
 (def load-static (fn ()
-  (def *static* (dict "/ui.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/ui.css")))
+  (def *static* (dict "/ref.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/ref.css")))
+                      "/ui.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/ui.css")))
                       "/ui.js" (list "text/javascript; charset=utf-8" (fs/read (path-join *clone* "web/ui.js")))
                       "/favicon.svg" (list "image/svg+xml" (favicon))
                       "/ext.js" (list "text/javascript; charset=utf-8" (text/join *client-js* "\n"))
@@ -196,6 +197,7 @@
   (let ((c (text->int (get-or q "conversation" ""))) (s (get-or q "surface" nil)))
     (fields page (list 'view (if (if c (conv-exists? c) #f) c (or2 (get page 'view) *standing*))
                        'surface (if s s (if c "agent" (or2 (get page 'surface) "agent")))
+                       'item (text->int (get-or q "item" ""))
                        'panel (or2 (get page 'panel) "todos")
                        'target (or2 (get page 'target) "normal")
                        'dialog (if (has-key? page 'dialog) (get page 'dialog) (default-dialog)))))))
@@ -294,7 +296,7 @@
         (list (cons (patch "title" "" title) (car acc))
               (assoc (second acc) 'sent (assoc (get (second acc) 'sent) 'title title)))))))
 
-(def mainkey (fn (page) (list (get page 'surface) (get page 'view) (get page 'target))))
+(def mainkey (fn (page) (list (get page 'surface) (get page 'view) (get page 'target) (get page 'item))))
 
 (def main-patches (fn (acc)
   (let ((page (second acc)))

@@ -2,7 +2,7 @@
 ; into one video (the browser's MediaRecorder) and attaches it like any
 ; other file, so an agent can ask the video tool about it.
 (defextension "screen-recorder" "Record the screen and mic into a video attached to the message." #t)
-(defcomposer (fn (c page) "<button type=\"button\" class=\"icon-btn rec\" title=\"Record the screen\" data-action=\"record\">⏺</button>"))
+(defcomposer (fn (c page) (str (list "<button type=\"button\" class=\"rec flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground\" title=\"Record the screen\" aria-label=\"Record the screen\" data-action=\"record\">" (icon "screen-share" "size-3.5") "</button>"))))
 (defclient "Ultimate.actions.record = async (el) => {
   if (Ultimate.recorder) { Ultimate.recorder.stop(); return; }
   try {
