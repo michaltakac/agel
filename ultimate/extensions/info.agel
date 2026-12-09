@@ -11,7 +11,7 @@
                "<dt>conversation</dt><dd>#" c " · " (e (conv-title c)) "</dd>"
                "<dt>checkout</dt><dd>" (e (short-path (conv-cwd c))) "</dd>"
                "<dt>branch</dt><dd>" (e (git-branch (conv-cwd c))) "</dd>"
-               "<dt>model</dt><dd>" (e *provider*) " · " (e (model-label (conv-model c))) (let ((x (conv-effort c))) (if (= x "") "" (cat " · " (e x)))) "</dd>"
+               "<dt>model</dt><dd>" (e (conv-provider c)) " · " (e (model-label (conv-model-full c))) (let ((x (conv-effort c))) (if (= x "") "" (cat " · " (e x)))) "</dd>"
                "<dt>host</dt><dd>" (e (host-name)) "</dd>"
                "<dt>project</dt><dd>" (e (short-path *project*)) "</dd>"
                "<dt>state</dt><dd>" (e (short-path *home*)) "</dd>"

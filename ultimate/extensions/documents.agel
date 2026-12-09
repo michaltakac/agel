@@ -1,0 +1,51 @@
+; documents: the shown conversation's extension documents in the right
+; panel: each piece of state an extension keeps on the conversation (goal,
+; plan, to-dos, usage, compaction, limits, queued follow-ups…), through its
+; extension's renderer when one is registered (defdocument), else as a
+; tree. Which ones are open is kept per kind. Nothing here edits them.
+(defextension "documents" "The conversation's extension documents in the right panel, rendered or as a tree." #t)
+
+; Conversation fields that are the core's, not documents.
+(def core-fields (list 'entries 'id 'kind 'agent 'title 'starter 'parent 'owner 'cwd 'status 'ready 'turns 'branch 'standing 'created 'memory 'watchers 'workspace))
+(def *doc-renderers* nil)   ; (ext kind title render) where render takes (value c)
+(def defdocument (fn (kind title render) (def *doc-renderers* (cons (list *current-ext* kind title render) *doc-renderers*))))
+
+(def tree-html (fn (v depth)
+  (let ((t (type-of v)))
+    (if (= t 'map)
+        (if (empty? (map-keys v)) "<span class=\"muted\">{}</span>"
+            (str (list "<ul class=\"tree\">" (str (map-list (fn (k) (str (list "<li><span class=\"tk\">" (e (if (= (type-of k) 'string) k (agel/print k))) "</span> " (tree-html (get v k) (+ depth 1)) "</li>"))) (map-keys v))) "</ul>")))
+        (if (= t 'list)
+            (if (empty? v) "<span class=\"muted\">[]</span>"
+                (if (< 5 depth) (str (list "<span class=\"mono\">" (e (clip (agel/print v) 200)) "</span>"))
+                    (str (list "<ol class=\"tree\">" (str (map-list (fn (x) (str (list "<li>" (tree-html x (+ depth 1)) "</li>"))) (take v 50)))
+                               (if (< 50 (count v)) (str (list "<li class=\"muted\">… " (- (count v) 50) " more</li>")) "") "</ol>"))))
+            (str (list "<span class=\"tv mono\">" (e (clip (if (= t 'string) v (agel/print v)) 400)) "</span>")))))))
+
+(defpanel "documents" "Documents" (fn (page)
+  (let ((c (get page 'view)))
+    (let ((fields (filter (fn (k) (not (member? k core-fields))) (map-keys (conv c)))))
+      (let ((rendered (filter (fn (r) (if (ext-on? (car r)) (member? (second r) fields) #f)) *doc-renderers*)))
+        (let ((plain (filter (fn (k) (not (any? (fn (r) (= (second r) k)) rendered))) fields)))
+          (if (empty? fields) "<p class=\"muted\">This conversation has no extension documents yet.</p>"
+              (str (list (str (map-list (fn (r) (str (list "<details class=\"doc\" data-doc=\"" (e (symbol->text (second r))) "\"" (if (choice (cat "doc-open:" (symbol->text (second r))) #t) " open data-open=\"1\"" " data-open=\"0\"") ">"
+                                                          "<summary>" (e (third r)) "</summary>"
+                                                          (with-handler (* p) (str (list "<div class=\"card error\">" (e (get p 'message)) "</div>" (tree-html (conv-field c (second r)) 0)))
+                                                            ((fourth r) (conv-field c (second r)) c))
+                                                          "</details>")))
+                                        rendered))
+                         (str (map-list (fn (k) (str (list "<details class=\"doc\" data-doc=\"" (e (symbol->text k)) "\"" (if (choice (cat "doc-open:" (symbol->text k)) #f) " open data-open=\"1\"" " data-open=\"0\"") ">"
+                                                           "<summary class=\"mono\">" (e (symbol->text k)) "</summary>" (tree-html (conv-field c k) 0) "</details>")))
+                                        plain)))))))))))
+
+(defdocument 'usage "Token use" (fn (u c)
+  (if (not (= (type-of u) 'list)) "<p class=\"muted\">No model calls yet.</p>"
+  (str (list "<dl class=\"info\"><dt>input</dt><dd>" (car u) "</dd><dt>output</dt><dd>" (second u) "</dd><dt>cache read</dt><dd>" (third u) "</dd><dt>cache write</dt><dd>" (fourth u)
+             "</dd><dt>cost</dt><dd>$" (micro->decimal (fifth u)) "</dd></dl>")))))
+(defdocument 'compacted "Compaction" (fn (v c)
+  (if (= (type-of v) 'list)
+      (str (list "<p class=\"muted\">Entries up to " (car v) " are summarized for the model.</p><div class=\"md\">" (md (text-of (second v))) "</div>"))
+      "<p class=\"muted\">Not compacted: the model sees every entry.</p>")))
+
+(defclient "document.addEventListener('toggle', (e) => { const d = e.target; if (d.matches && d.matches('details[data-doc]') && d.open !== (d.dataset.open === '1')) { d.dataset.open = d.open ? '1' : '0'; Ultimate.post('/api/choose', { key: 'doc-open:' + d.dataset.doc, value: d.open }); } }, true);")
+(defcss "details.doc{border-bottom:1px solid var(--border);padding:6px 0}details.doc summary{cursor:pointer;font-size:12px}ul.tree,ol.tree{margin:4px 0 4px 14px;padding:0;font-size:12px}.tk{color:var(--muted-foreground);font-family:var(--font-mono)}.tv{word-break:break-word}")

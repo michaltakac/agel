@@ -61,7 +61,7 @@
 
 (def render-entry (fn (e)
   (let ((role (entry-role e)) (p (entry-payload e)))
-    (if (= role 'user) (cat "[user]\n" (car p))
+    (if (= role 'user) (cat "[user]\n" (if (second p) (cat (second p) (cat "\n" (car p))) (car p)))
     (if (= role 'assistant) (cat "[assistant]\n" (car p))
     (if (= role 'tool) (say (list "[result " (car p) " " (second p) (if (fourth p) " error" "") "]\n" (third p)))
     (if (= role 'note) (say (list "[note]\nNote from #" (car p) ": " (second p)))
@@ -153,7 +153,18 @@
                     (if (= effort "") nil (list "--effort" effort)))))))
 
 ; A conversation's model and effort: its own choice, else the instance's.
-(def conv-model (fn (c) (let ((v (if (nil? c) nil (choice (cat "model:" (int->text c)) nil)))) (if (nil? v) *model* v))))
+; A model is "id" (on the instance's provider) or "provider/id", so one
+; conversation can run on a subscription while another runs elsewhere.
+(def conv-model-full (fn (c) (let ((v (if (nil? c) nil (choice (cat "model:" (int->text c)) nil)))) (if (nil? v) *model* v))))
+(def known-provider? (fn (p) (if (member? p (list "claude-code" "openai" "scripted")) #t (has-key? *providers* p))))
+(def model-provider (fn (m)
+  (let ((at (text/find m "/" 0)))
+    (if (nil? at) *provider* (let ((p (text-slice m 0 at))) (if (known-provider? p) p *provider*))))))
+(def model-id (fn (m)
+  (let ((at (text/find m "/" 0)))
+    (if (nil? at) m (if (known-provider? (text-slice m 0 at)) (text-slice m (+ at 1) (size m)) m)))))
+(def conv-provider (fn (c) (model-provider (conv-model-full c))))
+(def conv-model (fn (c) (model-id (conv-model-full c))))
 (def conv-effort (fn (c) (let ((v (if (nil? c) nil (choice (cat "effort:" (int->text c)) nil)))) (if (nil? v) (or2 (choice "effort" nil) "") v))))
 
 (def claude-start (fn (c system prompt start)
@@ -174,7 +185,8 @@
                     (if (if delta (= (get delta "type") "text_delta") #f)
                         (def *live* (assoc *live* c (cat (get-or *live* c "") (get delta "text"))))
                         nil))
-                  (if (= kind "result") (stream-set c 'result event) nil))))))))
+                  (if (= kind "result") (stream-set c 'result event)
+                      (if (= kind "rate_limit_event") (fire 'rate-limit (get-or event "rate_limit_info" nil)) nil)))))))))
 
 (def claude-lines (fn (c text)
   (let ((parts (text/split (cat (get (get *stream* c) 'line) text) "\n")))
@@ -227,13 +239,14 @@
 (def provider-start (fn (c system prompt start)
   (def *model-calls* (+ *model-calls* 1))
   (def *prompt-bytes* (+ *prompt-bytes* (size system) (size prompt)))
-  (if (= *provider* "claude-code") (claude-start c system prompt start)
-  (if (= *provider* "openai") (openai-start c system prompt start)
-  (if (has-key? *providers* *provider*) ((get *providers* *provider*) c system prompt start)
+  (let ((provider (conv-provider c)))
+  (if (= provider "claude-code") (claude-start c system prompt start)
+  (if (= provider "openai") (openai-start c system prompt start)
+  (if (has-key? *providers* provider) ((get *providers* provider) c system prompt start)
       (let ((reply (scripted-reply c)))
         (def *model-us* (+ *model-us* (- (clock/us) start)))
         (def *reply-bytes* (+ *reply-bytes* (size reply)))
-        (list 'ready reply)))))))
+        (list 'ready reply))))))))
 ; Providers added by extensions: name -> (fn (c system prompt start) ...).
 (def *providers* (dict))
 (def defprovider (fn (name start) (def *providers* (assoc *providers* name start))))

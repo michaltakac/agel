@@ -26,6 +26,7 @@ extensions/status.agel
 extensions/setup.agel
 extensions/health.agel
 extensions/presence.agel
+extensions/classify.agel
 extensions/phase.agel
 extensions/read-aloud.agel
 extensions/dictation.agel
@@ -39,6 +40,9 @@ extensions/debug.agel
 extensions/mcp.agel
 extensions/secrets.agel
 extensions/anthropic.agel
+extensions/subscriptions.agel
+extensions/acp.agel
+extensions/limits.agel
 extensions/fast.agel
 extensions/web-tools.agel
 extensions/browser.agel
@@ -54,4 +58,10 @@ extensions/video.agel
 extensions/keep-warm.agel
 extensions/screen-recorder.agel
 extensions/commit-trailer.agel
+extensions/sender.agel
+extensions/viewers.agel
+extensions/documents.agel
+extensions/ui-log.agel
+extensions/page-agent.agel
+extensions/push.agel
 main.agel

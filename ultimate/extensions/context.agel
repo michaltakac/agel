@@ -5,7 +5,7 @@
 
 (def context-header (fn (c)
   (let ((agent (agent-def (conv-field c 'agent))))
-    (str (list "<div class=\"context-head\">" (e (get agent "name")) " · " (e (model-label (conv-model c)))
+    (str (list "<div class=\"context-head\">" (e (get agent "name")) " · " (e (model-label (conv-model-full c)))
                " · " (count (agent-tools agent)) " tools · system prompt " (kilo (size (system-prompt c))) "B"
                " · <a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"context\">show</a></div>")))))
 

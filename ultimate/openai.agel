@@ -124,3 +124,8 @@
                                           "total_cost_usd" 0)))
                 (def *reply-bytes* (+ *reply-bytes* (size reply)))
                 reply)))))))
+
+; In the model catalogue: the endpoint's configured model.
+(defmodels "openai" "OpenAI-compatible endpoint · local"
+  (fn () (list (list "" (str (list "Endpoint default (" (openai-setting "baseUrl" "ULTIMATE_OPENAI_BASE_URL" "http://127.0.0.1:8080/v1") ")")))))
+  (fn () (list #t (openai-setting "baseUrl" "ULTIMATE_OPENAI_BASE_URL" "http://127.0.0.1:8080/v1"))))

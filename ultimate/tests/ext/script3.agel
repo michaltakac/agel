@@ -1,0 +1,12 @@
+; Scripted replies for ext.sh part 3. The first two turns run on ChatGPT
+; and Copilot (they count as turns), then a codemode classify and a slow
+; shell call, long enough for the phase classifier to answer.
+(ultimate
+  "(on ChatGPT)"
+  "(on Copilot)"
+  "Classifying.\n```call\n(codemode \"(get (get (get (classify (dict \\\"text\\\" \\\"hi\\\") (dict \\\"spam\\\" (dict \\\"type\\\" \\\"noul\\\" \\\"instructions\\\" \\\"Is text spam?\\\"))) \\\"answers\\\") \\\"spam\\\") \\\"noul\\\")\")\n(bash \"sleep 4\")\n```"
+  "Classified."
+  "Looking at your page.\n```call\n(ui \"snapshot\")\n```"
+  "Drove."
+  "Checking the page.\n```call\n(browser \"/\" (\"wait\" \"#composer-text\") (\"fill\" \"#composer-text\" \"typed by the browser tool\") (\"eval\" \"document.querySelector('#composer-text').value.toUpperCase()\") (\"click\" \"#nothing-here-at-all\"))\n```"
+  "Browsed.")

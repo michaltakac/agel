@@ -1,0 +1,86 @@
+; A fake ACP agent for tests, in Agel, speaking the Agent Client Protocol
+; on standard input and output (one JSON-RPC message per line).
+;   - initialize: protocol 1, loadSession, http MCP servers.
+;   - session/new and session/load (load replays one message of history).
+;   - session/prompt: streams "Echo: <text>" in two chunks, reports a tool
+;     call, and answers end_turn. A prompt containing "permission" first asks
+;     session/request_permission and says which option it got; one
+;     containing "slow" waits for session/cancel and answers cancelled; one
+;     containing "mcp" lists the MCP server's tools and calls `memory`
+;     through it (curl), and says what came back; one containing "file"
+;     reads a.txt through fs/read_text_file.
+(def *next* 100)
+(def *session* nil)
+(def *mcp-url* nil)
+(def *waiting* nil)   ; (kind prompt-id session) while a request of ours is out
+(def send (fn (msg) (io/print (cat (json-emit (assoc msg "jsonrpc" "2.0")) "\n"))))
+(def reply (fn (id result) (send (dict "id" id "result" result))))
+(def update (fn (sid u) (send (dict "method" "session/update" "params" (dict "sessionId" sid "update" u)))))
+(def say-chunk (fn (sid text) (update sid (dict "sessionUpdate" "agent_message_chunk" "content" (dict "type" "text" "text" text)))))
+(def ask-agent (fn (method params) (def *next* (+ *next* 1)) (send (dict "id" *next* "method" method "params" params)) *next*))
+
+(def prompt-text (fn (params) (str (map-list (fn (b) (or2 (get b "text") "")) (get-or params "prompt" nil)))))
+
+(def mcp-post (fn (body)
+  (let ((r (proc/run (list "curl" "-sS" "-X" "POST" "-H" "Content-Type: application/json" "--data-binary" "@-" *mcp-url*) nil (json-emit body) 30000)))
+    (with-handler (* p) (dict) (json-parse (get r 'out))))))
+
+(def finish-prompt (fn (id sid text)
+  (say-chunk sid "Echo: ")
+  (say-chunk sid text)
+  (update sid (dict "sessionUpdate" "tool_call" "toolCallId" "t1" "title" "Looked around" "kind" "read" "status" "completed"))
+  (reply id (dict "stopReason" "end_turn"))))
+
+(def handle (fn (msg)
+  (let ((method (get-or msg "method" nil)) (id (get-or msg "id" nil)) (params (get-or msg "params" (dict))))
+    (if (nil? method)
+        ; an answer to one of our requests
+        (if (nil? *waiting*) nil
+            (let ((w *waiting*))
+              (def *waiting* nil)
+              (if (= (car w) 'permission)
+                  (let ((outcome (get-or (get-or msg "result" (dict)) "outcome" (dict))))
+                    (finish-prompt (second w) (third w) (cat "permission " (or2 (get-or outcome "optionId" nil) (get-or outcome "outcome" "none")))))
+                  (finish-prompt (second w) (third w) (cat "file says " (text/trim (or2 (get-or (get-or msg "result" (dict)) "content" nil) "nothing")))))))
+    (if (= method "initialize")
+        (reply id (dict "protocolVersion" 1 "agentCapabilities" (dict "loadSession" #t "mcpCapabilities" (dict "http" #t)) "authMethods" nil))
+    (if (= method "session/new")
+        (begin (def *session* "sess-1") (mcp-from params) (reply id (dict "sessionId" *session*)))
+    (if (= method "session/load")
+        (begin (def *session* (get params "sessionId")) (mcp-from params)
+               (update *session* (dict "sessionUpdate" "user_message_chunk" "content" (dict "type" "text" "text" "(history)")))
+               (reply id nil))
+    (if (= method "session/cancel")
+        (if (if *waiting* (= (car *waiting*) 'slow) #f)
+            (let ((w *waiting*)) (def *waiting* nil) (reply (second w) (dict "stopReason" "cancelled")))
+            nil)
+    (if (= method "session/prompt")
+        (let ((text (prompt-text params)) (sid (get params "sessionId")))
+          (if (contains? text "permission")
+              (begin (def *waiting* (list 'permission id sid))
+                     (ask-agent "session/request_permission"
+                                (dict "sessionId" sid "toolCall" (dict "toolCallId" "t2" "title" "Delete build/" "kind" "delete")
+                                      "options" (list (dict "optionId" "allow" "name" "Allow" "kind" "allow_once")
+                                                      (dict "optionId" "deny" "name" "Deny" "kind" "reject_once")))))
+          (if (contains? text "slow")
+              (begin (say-chunk sid "Working slowly…") (def *waiting* (list 'slow id sid)))
+          (if (contains? text "file")
+              (begin (def *waiting* (list 'file id sid)) (ask-agent "fs/read_text_file" (dict "sessionId" sid "path" "a.txt")))
+          (if (contains? text "mcp")
+              (let ((tools (mcp-post (dict "jsonrpc" "2.0" "id" 1 "method" "tools/list"))))
+                (let ((names (map-list (fn (t) (get t "name")) (get-or (get-or tools "result" (dict)) "tools" nil))))
+                  (let ((called (mcp-post (dict "jsonrpc" "2.0" "id" 2 "method" "tools/call" "params" (dict "name" "memory" "arguments" (dict "args" nil))))))
+                    (finish-prompt id sid (str (list "mcp tools " (text/join names ",") " | memory said "
+                                                     (clip (or2 (get-or (car (get-or (get-or called "result" (dict)) "content" nil)) "text" nil) "nothing") 60)))))))
+              (finish-prompt id sid text))))))
+        (if id (send (dict "id" id "error" (dict "code" -32601 "message" "unknown method"))) nil))))))))))
+
+(def mcp-from (fn (params)
+  (let ((servers (get-or params "mcpServers" nil)))
+    (if (empty? servers) nil (def *mcp-url* (get (car servers) "url"))))))
+
+(def serve (fn ()
+  (let ((line (io/read-line)))
+    (if (nil? line) 0
+        (begin (if (= (text/trim line) "") nil (handle (json-parse line))) (serve))))))
+(def main (fn (args) (serve)))

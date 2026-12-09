@@ -7,6 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 host=${AGEL_HOST:-$root/target/release/agel-host}
 case "$host" in /*) ;; *) host="$root/$host" ;; esac
+sh "$here/names.sh"
 files=$(sed "s|^|$root/ultimate/|" "$root/ultimate/manifest")
 # shellcheck disable=SC2086
 $host $files "$here/check.agel" "$here/prelude-test.agel"

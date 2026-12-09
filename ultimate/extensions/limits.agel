@@ -1,0 +1,113 @@
+; limits: how much of your Claude and ChatGPT subscription limits is used,
+; in one status-line chip with a popover per subscription.
+;   - Claude: every Claude Code answer carries its rate-limit reading
+;     (stream-json `rate_limit_event`, its unifiedWindows); nothing extra is
+;     requested.
+;   - ChatGPT: after a ChatGPT answer, and once at start, it reads
+;     /backend-api/wham/usage with the ChatGPT login, as the Codex CLI does,
+;     at most every 10 minutes. A usage-limit error marks the window used up.
+; Readings are journal records on the root conversation, so every page
+; shows the same and a restart keeps the last one.
+(defextension "limits" "Claude and ChatGPT subscription limits: a status chip with a popover." #t)
+
+; A reading: (at plan windows), each window (name used-percent resets-at-ms limited?).
+(defrecord 'limits (fn (args) (update-conv 1 'limits (fn (m) (alist-set (or2 m nil) (car args) (cdr args))))))
+(def alist-set (fn (al k v) (cons (list k v) (filter (fn (p) (not (= (car p) k))) al))))
+(def readings (fn () (let ((m (conv-field 1 'limits))) (if (= (type-of m) 'list) m nil))))
+(def reading (fn (p) (let ((x (find-first (fn (r) (= (car r) p)) (readings)))) (if x (second x) nil))))
+(def put-reading (fn (p plan windows)
+  (if (empty? windows) nil
+      (let ((old (reading p)))
+        ; Only a change is recorded; the time alone is not news.
+        (if (if old (if (= (third old) windows) (= (second old) plan) #f) #f) nil
+            (commit (list (quote limits) p (clock/epoch-ms) plan windows)))))))
+
+; JSON decimals reach Agel as text ("0.18"); integers as integers.
+(def number-or (fn (v d) (if (= (type-of v) 'int) v (if (= (type-of v) 'string) (/ (decimal->micro v) 1000000) d))))
+(def scaled (fn (v scale) (if (= (type-of v) 'int) (* v scale) (if (= (type-of v) 'string) (/ (* (decimal->micro v) scale) 1000000) 0))))
+(def limit-percent (fn (v) (scaled v 100)))
+(def window-name (fn (k) (if (= k "five_hour") "5 h" (if (= k "seven_day") "7 days" (if (= k "seven_day_opus") "7 days, Opus" (text/replace-all k "_" " "))))))
+
+(on 'rate-limit (fn (info)
+  (if (= (type-of info) 'map)
+      (let ((u (get-or info "unifiedWindows" nil)))
+        (if (= (type-of u) 'map)
+            (put-reading "claude" nil
+                         (map-list (fn (k) (let ((w (get u k)))
+                                             (list (window-name k) (limit-percent (get-or w "utilization" 0)) (* 1000 (number-or (get-or w "resetsAt" 0) 0))
+                                                   (= (get-or w "status" "") "rejected"))))
+                                   (map-keys u)))
+            ; Without unified windows: the one window the event names.
+            (if (some? (get-or info "rateLimitType" nil))
+                (put-reading "claude" nil (list (list (window-name (get info "rateLimitType")) (if (= (get-or info "status" "") "rejected") 100 0)
+                                                      (* 1000 (number-or (get-or info "resetsAt" 0) 0)) (= (get-or info "status" "") "rejected"))))
+                nil)))
+      nil)))
+
+(def codex-window (fn (w)
+  (let ((len (number-or (get-or w "limit_window_seconds" 0) 0)) (used (scaled (get-or w "used_percent" 0) 1)))
+    (list (if (= len 604800) "7 days" (if (= len 18000) "5 h" (if (= len 0) "window" (str (list (/ len 3600) " h")))))
+          used (* 1000 (number-or (get-or w "reset_at" 0) 0)) (< 99 used)))))
+(def *wham-at* -1000000)
+(def read-codex-usage (fn ()
+  (if (< (- (clock/ms) *wham-at*) 600000) nil
+      (let ((cred (with-handler (* p) nil (codex-cred))))
+        (if (nil? cred) nil
+          (begin
+            (def *wham-at* (clock/ms))
+            (start-job (curl-argv "GET" (cat (setting-or "codexBaseUrl" "https://chatgpt.com/backend-api") "/wham/usage")
+                                  (list (cat "Authorization: Bearer " (get cred "access")) (cat "chatgpt-account-id: " (or2 (get-or cred "accountId" nil) "")) "originator: pi")
+                                  nil)
+                       nil nil
+                       (fn (out err code)
+                         (let ((r (curl-result out)))
+                           (let ((j (if (= (car r) 200) (json-or-nil (second r)) nil)))
+                             (let ((lim (if j (get-or j "rate_limit" nil) nil)))
+                               (if (= (type-of lim) 'map)
+                                   (put-reading "chatgpt" (get-or j "plan_type" nil)
+                                                (map-list codex-window (filter (fn (w) (= (type-of w) 'map)) (list (get-or lim "primary_window" nil) (get-or lim "secondary_window" nil)))))
+                                   nil))))))))))))
+(on 'boot (fn (url) (read-codex-usage)))
+(on 'turn-end (fn (c) (if (= (conv-provider c) "codex") (read-codex-usage) nil)))
+(on 'limit-hit (fn (x)
+  (let ((err (second x)))
+    (if (if (= (car x) "ChatGPT") (= (get-or err "type" "") "usage_limit_reached") #f)
+        (let ((mins (number-or (get-or err "limit_window_minutes" 0) 0)) (at (number-or (get-or err "resets_at" 0) 0)))
+          (put-reading "chatgpt" (get-or err "plan_type" nil) (list (list (if (= mins 10080) "7 days" (if (= mins 300) "5 h" (str (list mins " min")))) 100 (* 1000 at) #t))))
+        nil))))
+
+; ---- the chip and its popover
+
+(def provider-name (fn (p) (if (= p "claude") "Claude" (if (= p "chatgpt") "ChatGPT" p))))
+(def top-window (fn (ws) (fold (fn (best w) (if (nil? best) w (if (< (second best) (second w)) w best))) nil ws)))
+(defstatus (fn ()
+  (let ((rs (readings)))
+    (if (empty? rs) ""
+        (str (list "<button type=\"button\" class=\"limits-chip\" data-post=\"/api/dialog\" data-arg-name=\"limits\" title=\"Subscription limits\">"
+                   (text/join (map-list (fn (r) (let ((w (top-window (third (second r)))))
+                                                  (str (list "<span class=\"" (if (fourth w) "warn-text" (if (< 79 (second w)) "warn-text" "")) "\">"
+                                                             (e (provider-name (car r))) " " (second w) "%</span>"))))
+                                        (reverse rs))
+                              " · ")
+                   "</button>"))))))
+(def reset-text (fn (at)
+  (if (< at 1) "" (let ((secs (/ (- at (clock/epoch-ms)) 1000))) (if (< secs 1) "resets now" (cat "resets in " (duration-text secs)))))))
+(defdialog "limits" (fn (page)
+  (dialog-frame "dialog" "Subscription limits" "Read from your providers' own answers; the bars are the share of each window used."
+                (str (list "<input type=\"hidden\" name=\"name\" value=\"\"><div class=\"steps-box\">"
+                           (str (map-list (fn (r)
+                                            (let ((x (second r)))
+                                              (str (list "<div class=\"row\"><span class=\"t\">" (e (provider-name (car r)))
+                                                         (if (second x) (str (list " · " (e (text-of (second x))))) "")
+                                                         "<small>read " (duration-text (max2 1 (/ (- (clock/epoch-ms) (car x)) 1000))) " ago</small></span></div>"
+                                                         (str (map-list (fn (w) (str (list "<div class=\"row limit-row\"><span class=\"t\">" (e (car w))
+                                                                                           "<small>" (e (reset-text (third w))) (if (fourth w) " · limit reached" "") "</small></span>"
+                                                                                           "<span class=\"limit-bar\"><i style=\"width:" (min2 100 (second w)) "%\"" (if (fourth w) " class=\"full\"" "") "></i></span>"
+                                                                                           "<span class=\"limit-pct\">" (second w) "%</span></div>")))
+                                                                        (third x)))))))
+                                          (reverse (readings))))
+                           "</div>"))
+                "Close")))
+(defcss ".limits-chip{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0 4px}
+.limit-row .t{flex:1}.limit-bar{width:140px;height:6px;border-radius:3px;background:var(--border);overflow:hidden;margin:0 10px}
+.limit-bar i{display:block;height:100%;background:var(--brand)}.limit-bar i.full{background:var(--danger,#e5484d)}.limit-pct{font-family:var(--font-mono);font-size:11px;width:40px;text-align:right}")

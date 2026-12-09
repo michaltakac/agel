@@ -227,3 +227,138 @@
 ; follow-up while the conversation is mid-turn, so it never lands between
 ; a call and its result.
 (def deliver-later (fn (c text) (submit! c text "followUp")))
+
+; A model call streamed through curl as server-sent events. on-event gets
+; (state event) for each `data:` JSON and answers the new state; state 'text
+; is the reply so far (shown live), 'usage is merged into *last-usage* at
+; the end. finish gets (state raw-output status) and answers the reply text
+; or signals model/failed.
+(def *sse* (dict))
+(def sse-op (fn (c argv stdin on-event finish start)
+  (let ((h (proc/spawn argv nil stdin)))
+    (def *live* (assoc *live* c ""))
+    (def *sse* (assoc *sse* c (dict 'line "" 'raw "" 'text "" 'usage nil 'error nil)))
+    (pending (dict 'handle h 'poll (fn () (sse-poll c h on-event finish start)))))))
+(def sse-feed (fn (c text on-event)
+  (let ((s (get *sse* c)))
+    (let ((parts (text/split (cat (get s 'line) text) "\n")))
+      (def *sse* (assoc *sse* c (fields s (list 'line (last parts) 'raw (clip (cat (get s 'raw) text) 4000)))))
+      (each (fn (line)
+              (if (starts-with? line "data: ")
+                  (let ((ev (with-handler (* p) nil (json-parse (text-slice line 6 (size line))))))
+                    (if (= (type-of ev) 'map)
+                        (let ((s2 (on-event (get *sse* c) ev)))
+                          (def *sse* (assoc *sse* c s2))
+                          (def *live* (assoc *live* c (get s2 'text))))
+                        nil))
+                  nil))
+            (take parts (- (count parts) 1)))))))
+(def sse-poll (fn (c h on-event finish start)
+  (let ((chunk (proc/read h)) (code (proc/status h)))
+    (sse-feed c (get chunk 'out) on-event)
+    (if (nil? code) nil
+        (begin
+          (sse-feed c (cat (get (proc/read h) 'out) "\n") on-event)
+          (proc/close h)
+          (let ((s (get *sse* c)))
+            (def *live* (dissoc *live* c))
+            (def *sse* (dissoc *sse* c))
+            (def *model-us* (+ *model-us* (- (clock/us) start)))
+            (let ((status (car (curl-result (text/trim (get s 'raw))))))
+              (if (some? (get s 'error)) (signal 'model/failed (get s 'error))
+                  (let ((reply (finish s (get s 'raw) status)))
+                    (if (some? (get s 'usage)) (def *last-usage* (get s 'usage)) nil)
+                    (def *reply-bytes* (+ *reply-bytes* (size reply)))
+                    reply)))))))))
+
+; A synchronous curl call for logins and token refreshes: (status body).
+(def curl-now (fn (method url headers body)
+  (let ((r (proc/run (curl-argv method url headers body) nil body 30000)))
+    (curl-result (get r 'out)))))
+(def json-or-nil (fn (text) (with-handler (* p) nil (let ((v (json-parse text))) (if (= (type-of v) 'map) v nil)))))
+; base64url (a JWT part) to text, through the system's base64.
+(def b64url-decode (fn (s)
+  (let ((std (text/replace-all (text/replace-all s "-" "+") "_" "/")))
+    (let ((pad (- 4 (- (size std) (* 4 (/ (size std) 4))))))
+      (get (proc/run (list "base64" "-d") nil (cat std (if (= pad 4) "" (text-slice "===" 0 pad))) 5000) 'out)))))
+(def jwt-claims (fn (token)
+  (let ((parts (text/split token ".")))
+    (if (< (count parts) 2) nil (json-or-nil (b64url-decode (second parts)))))))
+
+; Percent-encoding for form bodies and query strings (RFC 3986 unreserved
+; bytes pass through).
+(def url-encode (fn (s) (str (url-encode-loop s 0 nil))))
+(def url-safe-byte? (fn (b) (if (< 47 b) (if (< b 58) #t (if (< 64 b) (if (< b 91) #t (if (< 96 b) (< b 123) #f)) #f)) (member? b (list 45 46 95 126)))))
+(def url-encode-loop (fn (s i acc)
+  (if (< (- (size s) 1) i) (reverse acc)
+      (let ((b (text-byte s i)))
+        (url-encode-loop s (+ i 1)
+                         (cons (if (url-safe-byte? b) (text-slice s i (+ i 1))
+                                   (str (list "%" (text-slice "0123456789ABCDEF" (/ b 16) (+ (/ b 16) 1))
+                                              (text-slice "0123456789ABCDEF" (- b (* 16 (/ b 16))) (+ (- b (* 16 (/ b 16))) 1)))))
+                               acc))))))
+
+; The model catalogue (see model-options in ext.agel).
+(def *model-groups* nil)
+(def defmodels (fn (provider label models status)
+  (def *model-groups* (sort-by (fn (g) (or2 (index-of (car g) *model-order*) 99))
+                               (append (filter (fn (g) (not (= (car g) provider))) *model-groups*) (list (list provider label models status)))))))
+(def *model-order* (list "claude-code" "codex" "copilot" "acp" "anthropic" "openai"))
+
+; State an extension keeps in memory (not in the journal) reaches open pages
+; when it calls (repaint!).
+(def *repaints* 0)
+(def repaint! (fn () (def *repaints* (+ *repaints* 1))))
+
+; Sections extensions add to the System surface: (defsystem title render),
+; render taking no arguments.
+(def *system-sections* nil)
+(def defsystem (fn (title render) (def *system-sections* (append *system-sections* (list (list *current-ext* title render))))))
+(def live-system-sections (fn () (map-list cdr (filter (fn (x) (ext-on? (car x))) *system-sections*))))
+
+; ---- who is acting
+;
+; *request* is the page's request while its action runs (nil otherwise, so
+; anything an agent or the app does has no person). A person is
+; {login name device local} from Tailscale's identity headers (tailscale
+; serve adds them) and the browser's user agent and time zone.
+(def *request* nil)
+(def ua-device (fn (ua)
+  (let ((u (or2 ua "")))
+    (str (list (if (contains? u "iPad") "tablet" (if (if (contains? u "Mobile") #t (contains? u "Android")) "phone" (if (contains? u "Tablet") "tablet" "desktop")))
+               " "
+               (if (contains? u "Edg/") "edge" (if (contains? u "Firefox") "firefox" (if (if (contains? u "Chrome") #t (contains? u "CriOS")) "chrome" (if (contains? u "Safari") "safari" "browser"))))
+               " on "
+               (if (contains? u "Android") "android" (if (if (contains? u "iPhone") #t (contains? u "iPad")) "ios" (if (contains? u "Mac OS") "macos" (if (contains? u "Windows") "windows" (if (contains? u "Linux") "linux" "unknown"))))))))))
+(def current-person (fn ()
+  (if (nil? *request*) nil
+      (let ((login (header *request* "tailscale-user-login")))
+        (dict "login" login "name" (header *request* "tailscale-user-name")
+              "device" (ua-device (header *request* "user-agent")) "tz" (get *request* 'tz))))))
+(def person-key (fn (p) (if (nil? p) "agent" (or2 (get p "login") "local"))))
+(def person-label (fn (p)
+  (if (nil? p) "an agent"
+      (if (get p "login")
+          (str (list (or2 (get p "name") (get p "login")) " <" (get p "login") ">"))
+          "this machine's browser"))))
+; The person's local time as text, e.g. "Wed 2 Dec 2026 21:53 Europe/Vienna".
+(def person-time (fn (p)
+  (let ((tz (if p (get p "tz") nil)))
+    (let ((zone (if (if tz (not (contains? tz "'")) #f) tz nil)))
+      (let ((r (proc/run (list "sh" "-c" (cat (if zone (cat "TZ='" (cat zone "' ")) "") "date '+%a %-d %b %Y %H:%M'")) nil nil 3000)))
+        (str (list (text/trim (get r 'out)) (if zone (cat " " zone) ""))))))))
+
+; The line that tells the model who wrote a user message (sender.agel):
+; (defsender (fn () line-or-nil)), asked while a page's action runs.
+(def *sender-fns* nil)
+(def *forced-sender* nil)
+(def defsender (fn (f) (def *sender-fns* (list (owned f)))))
+(def input-sender-line (fn ()
+  (if *forced-sender* *forced-sender*
+      (if (nil? *request*) nil (let ((fs (live-fns *sender-fns*))) (if (empty? fs) nil ((car fs))))))))
+
+; A duration in seconds as text: "12 min", "3 h 5 min", "4 days 14 h".
+(def duration-text (fn (secs)
+  (if (< secs 3600) (str (list (+ 1 (/ secs 60)) " min"))
+      (if (< secs 172800) (str (list (/ secs 3600) " h " (/ (- secs (* 3600 (/ secs 3600))) 60) " min"))
+          (str (list (/ secs 86400) " days " (/ (- secs (* 86400 (/ secs 86400))) 3600) " h"))))))

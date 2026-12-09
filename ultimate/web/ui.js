@@ -13,11 +13,12 @@
   const params = () => Object.fromEntries(new URLSearchParams(location.search));
 
   // ---- talking to the server
+  const tz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (_) { return ""; } })();
   function post(url, body) {
     return fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Ultimate-Stream": stream || "" },
-      body: JSON.stringify(Object.assign({ stream }, body || {})),
+      body: JSON.stringify(Object.assign({ stream, tz }, body || {})),
     }).catch(() => {});
   }
   function dataArgs(el) {

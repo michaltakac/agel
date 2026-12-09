@@ -116,7 +116,7 @@ actions, prompt text, hooks (`boot`, `tick`, `input`, `turn-end`,
 renderers, and browser code. The Extensions panel turns any of them off
 live; their UI, prompt text and hooks drop out, their records stay.
 
-Parity with the TypeScript Ultimate (`c6c568f`), its 72 extensions by name
+Parity with the TypeScript Ultimate (`c6c568f`), its 76 extensions by name
 (done: does what the original's README says; partial: the note says what
 is left; missing: not ported):
 
@@ -129,7 +129,7 @@ is left; missing: not ported):
 | review | done | `web.agel` | Line comments are typed in a prompt box, not an inline editor |
 | dream | done | `skills/dream`, automations | Runs after 30 idle minutes and before compaction |
 | models | done | `extensions/models.agel` | Model and effort per conversation (`⌘M`); subconversations inherit |
-| claude-code | done | `model.agel` | Streams; its own tools and the user's MCP servers off |
+| claude-code | done | `model.agel` | The Claude subscription: streams, rate-limit readings for `limits`; its own tools and the user's MCP servers off. Models from every logged-in provider share one picker (`provider/model`) |
 | (Pi's Anthropic provider) | done | `extensions/anthropic.agel` | Claude API through curl, cache breakpoints, cost from usage |
 | compaction (Pi Durable) | done | `extensions/compaction.agel` | Model-written summary past `transcriptBytes`; the journal keeps every entry |
 | goal | done | `extensions/goal.agel` | `decide`, `goal-done`; `ask` answers itself while on a goal |
@@ -145,12 +145,21 @@ is left; missing: not ported):
 | instance, update, projects, tailscale | done | `extensions/*.agel` | |
 | keep-warm, fast | done | `extensions/*.agel` | Keep-warm sends `max_tokens: 0` on the anthropic provider; off by default |
 | diagrams | done | `extensions/diagrams.agel` | Flowcharts only |
-| browser, reel | partial | `extensions/browser.agel` | `screenshot` and the Reel surface; no scripted `browser` driving |
-| phase | partial | `extensions/phase.agel` | Read from the running tool, not from a classifier model |
-| push | partial | `extensions/notifications.agel` | Browser and system notifications; no Web Push (needs VAPID signing) |
-| cloud | partial | `extensions/backup.agel` | Encrypted backups (tar, openssl) to a folder or an upload URL; not the original's server protocol |
+| (Pi's subscription providers) | done | `extensions/subscriptions.agel` | The ChatGPT subscription (Codex backend) and GitHub Copilot as providers, device-code logins from the Logins dialog and Get ready, credentials in Pi's `auth.json` (mode 600); a Codex CLI login is read, never refreshed or written; only Pi-file logins can be logged out. The Claude subscription goes through Claude Code (`claude auth login`) |
+| limits | done | `extensions/limits.agel` | Claude's 5-hour and 7-day windows from Claude Code's `rate_limit_event`, ChatGPT's from `wham/usage`; a status chip and a dialog with bars; a provider's usage-limit error marks its window full |
+| classify | done | `extensions/classify.agel` | `classify` in codemode through TypeSafe (`TYPESAFE_API_KEY`, model `jev-1.14.0`); a 401/402/403 pauses calls for 15 minutes. Off by default, as in the original |
+| phase | done | `extensions/phase.agel` | Asks Jev the original's question about the running work and keeps answers at confidence ≥ 0.6; without TypeSafe, read from the running tool |
+| sender | done | `extensions/sender.agel` | `[Sender: name <login> · device · local time]` before each typed, queued or answered message, from Tailscale's identity headers, the user agent and the browser's time zone |
+| viewers | done | `extensions/viewers.agel` | Each person's last place (conversation, surface, panel) by Tailscale login; a new page opens there |
+| documents | done | `extensions/documents.agel` | The conversation's extension documents in the right panel, through a renderer when one is registered, else as a tree |
+| ui | done | `extensions/ui-log.agel` | The UI change log on the System surface: setting, before, after, who (person and device, or an agent) |
+| acp, antigravity | done | `extensions/acp.agel` | Model `acp/antigravity` (or any agent in settings `acpAgents`): one agent process per conversation over JSON-RPC on stdio, the session id in the journal and loaded after a restart, only the new message sent, Ultimate's tools over an MCP endpoint on this instance (not the agent's own read/write/bash…), permission cards with the agent's options, Stop as `session/cancel`, `fs/read_text_file` and `fs/write_text_file`; the `antigravity` tool delegates in a nested conversation with `--dangerously-skip-permissions`. No composer controls for the agent's own modes and models |
+| page-agent | done | `extensions/page-agent.agel` | `ui snapshot / query / act` runs on the user's page that shows the calling conversation (else any open page) through its event stream and answers by POST; 15-second limit that says whether the page took the request. Off by default; the original's ui-sdk facets are plain DOM controls here |
+| browser, reel | done | `extensions/browser.agel` | `screenshot`, and `browser` steps (click, fill, press, wait, eval, until, viewport, final screenshot) on one shared headless Chrome over `--remote-debugging-pipe` (perl turns its NUL-ended messages into lines both ways); every step waits up to 30 s. No `send`/`ui` steps (page-agent drives Ultimate's own controls) |
+| push | done | `extensions/push.agel` | Web Push with no payload: a VAPID JWT signed ES256 with openssl (the DER signature turned into r‖s by perl), the service worker fetches the text from `/api/push-latest`; questions, @ultimate's answers and failures, `push!` for other extensions; nothing while a page reported itself on screen in the last 15 s; 404/410 drop the subscription. No inline Reply/Approve buttons. Off by default |
+| cloud | partial | `extensions/backup.agel` | Encrypted backups (tar, openssl) to a folder or an upload URL; not the original's WebSocket protocol to its Worker (the hosts have no TLS or WebSocket client) |
 | splash | not needed | | The server answers 70 ms after start |
-| acp, antigravity, showme, page-agent, classify, limits, sender, viewers, documents, ui | missing | | External agents over ACP, narrated walkthroughs, the page-driving `ui` tool, TypeSafe classification, subscription limits, per-person identity over Tailscale, extension documents, the UI change log |
+| showme | missing | | Narrated walkthroughs recorded on a branch's running preview; the original needs Ultimate previews, which this port does not run |
 
 ## Tests
 
@@ -167,7 +176,8 @@ of them:
 | `swap.sh` | Under the supervisor: one swap that passes, then a broken prelude that is rolled back, with the conversation finishing on the restored core |
 | `events-test.agel` (34 checks) | The event words on each host: processes, sockets, `io/wait`, UTF-8 cuts and invalid bytes, 1 MB in and out, closing twice |
 | `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal |
-| `ext.sh` | Every panel, dialog and surface renders; status, manifest, attachments, secrets (never in the journal, mode 600), shortcuts, the model picker, pause and play; a hands-off goal whose turns call an MCP server written in Agel, draw a diagram and start a background test; then the anthropic provider against an Agel Messages-API endpoint, with usage, cost and compaction |
+| `names.sh` | No two manifest files define the same top-level name (Agel has one namespace), except deliberate wrappers |
+| `ext.sh` | Every panel, dialog and surface renders; status, manifest, attachments, secrets (never in the journal, mode 600), shortcuts, the model picker, pause and play; a hands-off goal whose turns call an MCP server written in Agel, draw a diagram and start a background test; then the anthropic provider against an Agel Messages-API endpoint, with usage, cost and compaction; documents, the UI change log, a Tailscale user on a phone (sender line with time zone, their own place for new pages); then, against the same endpoint standing in for OpenAI, GitHub and TypeSafe (`HOME` and Pi's directory are temporary, no real login is touched): ChatGPT and Copilot device logins and turns, the ChatGPT usage limit, `classify` from codemode and the Jev phase, the `ui` tool, `browser` driving this instance's page in a real headless Chrome (skipped without Chrome), Web Push whose VAPID signature openssl verifies and a 410 that drops the subscription, and an ACP agent written in Agel: its turn, a permission card, Ultimate's tools over MCP, a file read, Stop |
 | `web-swap.sh` | The web server under the supervisor: `(restart)`, self-test, swap, back on the same port, the conversation continues |
 | `self-test` | What the supervisor runs on a candidate core |
 

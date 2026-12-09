@@ -133,7 +133,11 @@
 (def codemode-library (fn ()
   (str (list (fs/read (path-join *clone* "prelude.agel")) "\n"
              (fs/read (path-join *clone* "codemode-lib.agel")) "\n"
-             "(def *journal* " (agel/print *journal*) ")\n"))))
+             "(def *journal* " (agel/print *journal*) ")\n"
+             (str (map-list (fn (f) (cat (f) "\n")) (live-fns *codemode-extras*)))))))
+; Source extensions add to codemode's sandbox: (defcodemode (fn () source)).
+(def *codemode-extras* nil)
+(def defcodemode (fn (f) (def *codemode-extras* (append *codemode-extras* (list (owned f))))))
 
 (deftool "codemode" #f "- (codemode source): run Agel source in a sandbox with (entries id), (recent id n), (search text), (conversations) and the host words; the last value comes back."
   (fn (ctx args)

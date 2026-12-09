@@ -27,9 +27,30 @@
   (def *provider* (effective-provider))
   (def *model* (effective-model))))
 
+; The model catalogue: each provider adds a group (provider label models
+; status), where models answers ((id label) ...) and status answers
+; (logged-in? text). A model's value is "provider/id" ("" is the
+; instance's provider and model). Extensions add groups with defmodels.
+(def claude-code-status (fn ()
+  (if (= *claude-auth* 'unknown)
+      (let ((r (proc/run (list "claude" "auth" "status" "--json") nil nil 10000)))
+        (let ((j (if (= (get r 'code) 0) (json-or-nil (get r 'out)) nil)))
+          (def *claude-auth* (if (if j (get-or j "loggedIn" #f) #f)
+                                 (list #t (str (list "Logged in" (let ((m (get-or j "authMethod" ""))) (if (= m "claude.ai") " with your Claude subscription" (if (= m "") "" (cat " · " m)))))))
+                                 (list #f (if (= (get r 'code) 127) "Claude Code is not installed" "Not logged in: run claude auth login, or Log in here"))))))
+      nil)
+  *claude-auth*))
+(def *claude-auth* 'unknown)
+(defmodels "claude-code" "Claude subscription · through Claude Code"
+  (fn () (list (list "opus" "Claude Opus · most capable") (list "sonnet" "Claude Sonnet · balanced")
+               (list "haiku" "Claude Haiku · fast, cheap") (list "fable" "Claude Fable") (list "" "Claude Code's default")))
+  claude-code-status)
+; Flat options: (value label). Models of the instance's own provider keep
+; their bare id, so earlier choices ("sonnet") still mean the same.
+(def model-value (fn (provider id) (if (= provider *provider*) id (cat provider (cat "/" id)))))
 (def model-options (fn ()
-  (list (list "haiku" "Claude Haiku · fast, cheap") (list "sonnet" "Claude Sonnet · balanced")
-        (list "opus" "Claude Opus · most capable") (list "" "Claude Code's default"))))
+  (flatten1 (map-list (fn (g) (map-list (fn (m) (list (model-value (car g) (car m)) (second m))) ((third g)))) *model-groups*))))
+(def model-group (fn (provider) (find-first (fn (g) (= (car g) provider)) *model-groups*)))
 
 ; ---- questions
 ;
@@ -73,12 +94,13 @@
 ; The user's answers as the tool result: one line per question, then the note.
 (def answer! (fn (call questions answers note)
   (commit (list 'answer call
-                (str (list (text/join (map-list (fn (i) (say (list (+ i 1) ". " (get (nth questions i) 'q) " → " (or2 (nth answers i) "(no answer)"))))
+                (str (list (let ((who (input-sender-line))) (if who (cat who "\n") ""))
+                           (text/join (map-list (fn (i) (say (list (+ i 1) ". " (get (nth questions i) 'q) " → " (or2 (nth answers i) "(no answer)"))))
                                                 (range 0 (count questions)))
                                       "\n")
                            (if (= (or2 note "") "") "" (cat "\nNote: " note))))))))
 
-(def dismiss! (fn (call) (commit (list 'answer call "The user dismissed the card without answering."))))
+(def dismiss! (fn (call) (commit (list 'answer call (let ((who (input-sender-line))) (str (list (if who (cat who "\n") "") "The user dismissed the card without answering.")))))))
 
 ; ---- to-dos
 
@@ -115,7 +137,8 @@
 
 ; ---- the follow-up queue and Stop
 
-(defrecord 'queue-input (fn (args) (update-conv (car args) 'queued (fn (q) (append q (list (second args)))))))
+; A queued follow-up is its text, or (text sender-line) when a person sent it.
+(defrecord 'queue-input (fn (args) (update-conv (car args) 'queued (fn (q) (append q (list (if (third args) (list (second args) (third args)) (second args))))))))
 (defrecord 'dequeue (fn (args) (update-conv (car args) 'queued cdr)))
 
 (def busy? (fn (c) (if (in-flight? c) #t (has-work? c))))
@@ -124,12 +147,16 @@
 ; turn); a follow-up waits until the run ends.
 (def submit! (fn (c text mode)
   (if (if (= mode "followUp") (busy? c) #f)
-      (commit (list 'queue-input c text))
+      (commit (let ((who (input-sender-line))) (if who (list 'queue-input c text who) (list 'queue-input c text))))
       (input c text))))
 
 (def deliver-queued (fn ()
   (each (fn (c) (if (if (empty? (conv-field c 'queued)) #f (not (busy? c)))
-                    (let ((text (car (conv-field c 'queued)))) (commit (list 'dequeue c)) (input c text))
+                    (let ((q (car (conv-field c 'queued))))
+                      (commit (list 'dequeue c))
+                      (if (= (type-of q) 'list)
+                          (begin (def *forced-sender* (second q)) (input c (car q)) (def *forced-sender* nil))
+                          (input c q)))
                     nil))
         (conv-ids))))
 
@@ -138,7 +165,9 @@
     (if (some? op)
         (begin
           (def *inflight* (dissoc *inflight* c))
-          (if (get op 'handle) (proc/close (get op 'handle)) nil)
+          ; 'keep: the handle is a long-lived process the op only watches (ACP)
+          (if (if (get op 'handle) (not (get op 'keep)) #f) (proc/close (get op 'handle)) nil)
+          (fire 'stop c)
           (def *live* (dissoc *live* c))
           (if (= (get op 'kind) 'tool)
               (finish-tool c (get op 'call) (get op 'name) (fail "[aborted: the user stopped the run]") (get op 'us))

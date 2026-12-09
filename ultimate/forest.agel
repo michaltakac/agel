@@ -31,7 +31,7 @@
           (root-of (or2 (conv-field c 'owner) (conv-field c 'parent)))))))
 
 (def input (fn (c text)
-  (add-entry c 'user (list text))
+  (let ((who (input-sender-line))) (add-entry c 'user (if who (list text who) (list text))))
   (fire 'input c)
   (if (conv-field c 'ready) nil (commit (list 'ready c #t)))
   (if (= (conv-field c 'status) 'concluded) (commit (list 'status c 'open)) nil)))

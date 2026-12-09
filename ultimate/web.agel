@@ -329,7 +329,7 @@
     (str (list
       "<div class=\"composer-wrap\" id=\"composer-wrap\">"
       (plan-pill c)
-      (str (map-list (fn (q) (str (list "<div class=\"queued\">⏎ queued follow-up: " (e (cut q 80)) "</div>"))) (conv-field c 'queued)))
+      (str (map-list (fn (q) (str (list "<div class=\"queued\">⏎ queued follow-up: " (e (cut (if (= (type-of q) 'list) (car q) q) 80)) "</div>"))) (conv-field c 'queued)))
       (if (if (= c *standing*) (not (choice "onboarded" #f)) #f)
           (str (list "<div class=\"starthere\"><span>✧</span><span class=\"t\"><b>Let Ultimate get familiar with " (e (basename *project*)) "</b>"
                      "<span>@ultimate walks you through how it works, helps you choose your setup and reads the project.</span></span>"
@@ -386,7 +386,7 @@
 
 (def render-conversation (fn (c page)
   (str (list "<main id=\"main\">" (render-head c)
-             "<div id=\"scroll\"><div class=\"column\">" (render-agent-bar c) (ext-render (live-fns *conv-headers*) (list c)) (render-transcript c) (render-live c) "</div></div>"
+             "<div id=\"scroll\"><div class=\"column\">" (render-agent-bar c) (render-conv-headers c) (render-transcript c) (render-live c) "</div></div>"
              (render-composer c page) "</main>"))))
 
 ; ---- surfaces
@@ -408,6 +408,8 @@
   (find-first (fn (call) (= (car call) id))
               (fold (fn (acc entry) (if (= (entry-role entry) 'assistant) (append acc (second (entry-payload entry))) acc)) nil (entries-of c)))))
 
+(def render-conv-headers (fn (c) (str (list "<div id=\"conv-headers\">" (ext-render (live-fns *conv-headers*) (list c)) "</div>"))))
+
 (def render-system (fn ()
   (surface-main "system"
     (str (list "<h2>System</h2><dl class=\"kv\">"
@@ -420,7 +422,8 @@
                "<h3>Tools</h3><p class=\"mono\" style=\"font-size:12px\">" (e (text/join *tool-order* " · ")) "</p>"
                "<h3>Agents</h3>" (str (map-list (fn (k) (let ((a (get *agents* k))) (str (list "<div class=\"memory-item\"><span class=\"slug\">" (e k) "</span> — " (e (get-or a "description" "")) "</div>")))) (map-keys *agents*)))
                "<h3>Skills</h3>" (if (empty? (map-keys *skills*)) "<p class=\"muted\">none</p>"
-                                     (str (map-list (fn (k) (str (list "<div class=\"memory-item\"><span class=\"slug\">" (e k) "</span> — " (e (get (get *skills* k) "description")) "</div>"))) (map-keys *skills*)))))))))
+                                     (str (map-list (fn (k) (str (list "<div class=\"memory-item\"><span class=\"slug\">" (e k) "</span> — " (e (get (get *skills* k) "description")) "</div>"))) (map-keys *skills*))))
+               (str (map-list (fn (x) (str (list "<h3>" (e (car x)) "</h3>" (ext-render (list (second x)) nil)))) (live-system-sections))))))))
 
 (def render-memory (fn (filter-text)
   (let ((m (conv-field *root* 'memory)))
@@ -628,18 +631,16 @@
   *claude-installed*))
 
 (def render-getready (fn ()
-  (let ((ok (claude-installed?)))
-    (str (list "<div class=\"overlay\"><form class=\"dialog\" data-form=\"/api/getready\"><button type=\"button\" class=\"close\" data-post=\"/api/dialog\" data-arg-name=\"\">✕</button>"
-               "<div class=\"wordmark\">ULTIMATE</div><h2>Get ready</h2><div class=\"muted\">Two steps and Ultimate can start working in this folder.</div>"
-               "<div class=\"steps-box\"><div class=\"row\"><span class=\"" (if ok "ok" "warn") "\">" (if ok "✓" "!") "</span><span class=\"t\">Connect a model provider"
-               "<small>" (if ok "Claude Code is installed; Ultimate uses its login." "Install Claude Code and run claude auth login in a terminal.") "</small></span>"
-               "<select name=\"provider\"><option value=\"claude-code\"" (if (= *provider* "claude-code") " selected" "") ">Claude Code</option>"
-               "<option value=\"anthropic\"" (if (= *provider* "anthropic") " selected" "") ">Claude API (key or ant auth login)</option>"
-               "<option value=\"openai\"" (if (= *provider* "openai") " selected" "") ">OpenAI-compatible (local)</option>"
-               "<option value=\"scripted\"" (if (= *provider* "scripted") " selected" "") ">Scripted (tests)</option></select></div>"
-               "<div class=\"row\"><span class=\"ok\">✓</span><span class=\"t\">Choose a model<small>@ultimate, new conversations and branches start on it.</small></span>"
-               "<select name=\"model\">" (str (map-list (fn (m) (str (list "<option" (attr "value" (car m)) (if (= *model* (car m)) " selected" "") ">" (e (second m)) "</option>"))) (model-options))) "</select></div></div>"
-               "<div style=\"display:flex;justify-content:flex-end\"><button class=\"btn primary\">Continue</button></div></form></div>")))))
+  (let ((groups (filter (fn (g) (not (= (car g) "scripted"))) *model-groups*)))
+    (let ((ready (find-first (fn (g) (car ((fourth g)))) groups)))
+      (str (list "<div class=\"overlay\"><form class=\"dialog\" data-form=\"/api/getready\"><button type=\"button\" class=\"close\" data-post=\"/api/dialog\" data-arg-name=\"\">✕</button>"
+                 "<div class=\"wordmark\">ULTIMATE</div><h2>Get ready</h2><div class=\"muted\">Two steps and Ultimate can start working in this folder.</div>"
+                 "<div class=\"steps-box\"><div class=\"row\"><span class=\"" (if ready "ok" "warn") "\">" (if ready "✓" "!") "</span><span class=\"t\">Connect a model provider"
+                 "<small>Use a subscription you have (Claude, ChatGPT, GitHub Copilot), an API key or a local model.</small></span></div>"
+                 (str (map-list login-row groups))
+                 "<div class=\"row\"><span class=\"" (if ready "ok" "warn") "\">" (if ready "✓" "·") "</span><span class=\"t\">Choose a model<small>@ultimate, new conversations and branches start on it.</small></span>"
+                 (model-select "model" (if (= *provider* "claude-code") *model* (model-value *provider* *model*)) nil) "</div></div>"
+                 "<div style=\"display:flex;justify-content:flex-end\"><button class=\"btn primary\">Continue</button></div></form></div>"))))))
 
 ; ---- the whole page
 

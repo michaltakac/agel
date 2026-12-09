@@ -1,0 +1,14 @@
+; sender: tells the model who wrote each message a person sent: their name
+; and Tailscale login, their device and their local time, one line before
+; the message, e.g.
+;   [Sender: Daniel Example <daniel@example.com> · phone chrome on android · Wed 2 Dec 2026 21:53 Europe/Vienna]
+; A message from this machine's own browser (no Tailscale login) reads
+; [Sender: this machine's browser · desktop firefox on linux · …]. It goes
+; on typed and queued messages and on answers and dismissals of question
+; cards. What agents and the app write carries no sender. The line is kept
+; with the entry, so a replay sends the same prompt.
+(defextension "sender" "Tells the model who wrote each message: name, Tailscale login, device, local time." #t)
+
+(defsender (fn ()
+  (let ((p (current-person)))
+    (if (nil? p) nil (str (list "[Sender: " (person-label p) " · " (get p "device") " · " (person-time p) "]"))))))

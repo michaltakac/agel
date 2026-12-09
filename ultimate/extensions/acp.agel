@@ -1,0 +1,246 @@
+; acp: agents that speak the Agent Client Protocol (Antigravity's `agy acp`,
+; and any other in settings "acpAgents") as models: pick "acp/antigravity"
+; and a conversation's turns go to that agent. The agent CLI owns its login,
+; history and system prompt: Ultimate sends only the new user message, never
+; a transcript. Each conversation keeps one agent process (its standard input
+; is a file Ultimate appends JSON-RPC lines to, `tail -f file | agent`); after
+; a restart the next prompt starts it again and loads the agent's session by
+; the id the journal kept.
+;
+; The agent gets Ultimate's tools (not read/write/edit/bash/… which it has
+; itself) through an MCP server on this instance (/acp/mcp?conv=N). When it
+; asks permission, the conversation shows a card with the agent's own
+; options; Stop cancels its turn (session/cancel). Delegated sessions (the
+; `antigravity` tool) run with --dangerously-skip-permissions.
+;
+; settings: {"acpAgents": {"name": {"command": "…", "args": [...], "label": "…"}}}
+; ULTIMATE_AGY_COMMAND overrides the Antigravity executable (default agy).
+(defextension "acp" "ACP agents (Antigravity and settings acpAgents) as models, with Ultimate's tools over MCP." #t)
+
+(def acp-agents (fn ()
+  (assoc (get-or *settings* "acpAgents" (dict))
+         "antigravity" (dict "command" (or2 (env/get "ULTIMATE_AGY_COMMAND") "agy") "args" (list "acp") "label" "Antigravity"))))
+(def acp-command-found? (fn (cmd)
+  (if (contains? cmd "/") (fs/exists? (car (text/split cmd " ")))
+      (= 0 (get (proc/run (list "sh" "-c" (cat "command -v " (sh-quote (car (text/split cmd " "))))) nil nil 3000) 'code)))))
+
+(defmodels "acp" "ACP agents · their own login"
+  (fn () (map-list (fn (k) (list k (get-or (get (acp-agents) k) "label" k))) (map-keys (acp-agents))))
+  (fn () (let ((n (count (filter (fn (k) (acp-command-found? (get (get (acp-agents) k) "command"))) (map-keys (acp-agents))))))
+           (list (< 0 n) (if (< 0 n) (say (list n " agent CLI" (if (= n 1) "" "s") " installed")) "no agent CLI installed")))))
+
+; ---- the journal keeps each conversation's agent session id
+(defrecord 'acp-session (fn (args) (set-conv (car args) 'acp-session (second args))))
+
+; c -> {h in buf next state session agent prompt-id text tools wait err}
+(def *acp* (dict))
+(def *acp-answers* (dict))   ; "c/id" -> response
+(def *acp-perm* (dict))      ; c -> (rpc-id title options)
+
+(def acp-set (fn (c key value) (def *acp* (assoc *acp* c (assoc (get *acp* c) key value)))))
+(def acp-send (fn (c msg) (fs/append-sync (get (get *acp* c) 'in) (cat (json-emit (assoc msg "jsonrpc" "2.0")) "\n"))))
+(def acp-request (fn (c method params)
+  (let ((id (get (get *acp* c) 'next)))
+    (acp-set c 'next (+ id 1))
+    (acp-send c (dict "id" id "method" method "params" params))
+    id)))
+
+(def acp-mcp-url (fn (c) (str (list *url* "/acp/mcp?conv=" c))))
+
+(def acp-spawn (fn (c agent delegated)
+  (let ((cfg (get (acp-agents) agent)) (in (path-join *home* (str (list "acp/" c ".in")))))
+    (fs/mkdir (path-join *home* "acp"))
+    (fs/write in "")
+    (let ((args (append (get-or cfg "args" nil) (if delegated (list "--dangerously-skip-permissions") nil))))
+      (let ((cmd (str (list "tail -n +1 -f " (sh-quote in) " | exec " (text/join (map-list sh-quote (text/split (get cfg "command") " ")) " ") " "
+                            (text/join (map-list sh-quote args) " ")))))
+        (def *acp* (assoc *acp* c (dict 'h (proc/spawn (list "/bin/sh" "-c" cmd) (conv-cwd c) nil) 'in in 'buf "" 'err "" 'next 1
+                                       'state 'init 'agent agent 'text "" 'tools nil 'prompt-id nil)))
+        (acp-request c "initialize" (dict "protocolVersion" 1
+                                          "clientCapabilities" (dict "fs" (dict "readTextFile" #t "writeTextFile" #t) "terminal" #f)
+                                          "clientInfo" (dict "name" "ultimate-agel" "version" "0.1"))))))))
+
+(def acp-pump (fn (c)
+  (let ((s (get *acp* c)))
+    (if (if s (some? (get s 'h)) #f)
+        (let ((chunk (proc/read (get s 'h))))
+          (let ((parts (text/split (cat (get s 'buf) (get chunk 'out)) "\n")))
+            (def *acp* (assoc *acp* c (fields s (list 'buf (last parts) 'err (clip (cat (get s 'err) (get chunk 'err)) 4000)))))
+            (each (fn (line) (if (= (text/trim line) "") nil (acp-handle c (with-handler (* p) nil (json-parse line))))) (take parts (- (count parts) 1)))
+            (if (some? (proc/status (get s 'h))) (def *acp* (assoc *acp* c (fields (get *acp* c) (list 'state 'exited 'h nil)))) nil)))
+        nil))))
+
+(def acp-update (fn (c u)
+  (let ((kind (get-or u "sessionUpdate" "")))
+    (if (= kind "agent_message_chunk")
+        (let ((t (get-or (get-or u "content" (dict)) "text" "")))
+          (acp-set c 'text (cat (get (get *acp* c) 'text) t))
+          (def *live* (assoc *live* c (get (get *acp* c) 'text))))
+    (if (if (= kind "tool_call") #t (= kind "tool_call_update"))
+        (let ((id (get-or u "toolCallId" "")) (tools (get (get *acp* c) 'tools)))
+          (let ((old (find-first (fn (t) (= (car t) id)) tools)))
+            (let ((title (or2 (get-or u "title" nil) (if old (second old) "tool"))) (status (or2 (get-or u "status" nil) (if old (third old) "pending"))))
+              (acp-set c 'tools (append (filter (fn (t) (not (= (car t) id))) tools) (list (list id title status)))))))
+        nil)))))
+
+(def acp-handle (fn (c msg)
+  (if (not (= (type-of msg) 'map)) nil
+  (let ((method (get-or msg "method" nil)) (id (get-or msg "id" nil)) (params (get-or msg "params" (dict))))
+    (if (nil? method)
+        (def *acp-answers* (assoc *acp-answers* (str (list c "/" id)) msg))
+    (if (= method "session/update") (acp-update c (get-or params "update" (dict)))
+    (if (= method "session/request_permission")
+        (begin (def *acp-perm* (assoc *acp-perm* c (list id (get-or (get-or params "toolCall" (dict)) "title" "a tool call") (get-or params "options" nil))))
+               (repaint!))
+    (if (= method "fs/read_text_file")
+        (let ((p (resolve-path (dict 'cwd (conv-cwd c)) (get params "path"))))
+          (acp-send c (if (fs/exists? p) (dict "id" id "result" (dict "content" (fs/read p)))
+                          (dict "id" id "error" (dict "code" -32002 "message" (cat "no such file: " p))))))
+    (if (= method "fs/write_text_file")
+        (begin (fs/write (resolve-path (dict 'cwd (conv-cwd c)) (get params "path")) (get params "content"))
+               (acp-send c (dict "id" id "result" nil)))
+        (if id (acp-send c (dict "id" id "error" (dict "code" -32601 "message" (cat "Ultimate does not offer " method)))) nil))))))))))
+
+(def acp-answer (fn (c id)
+  (let ((key (str (list c "/" id))))
+    (if (has-key? *acp-answers* key)
+        (let ((m (get *acp-answers* key))) (def *acp-answers* (dissoc *acp-answers* key)) m)
+        nil))))
+(def acp-error-text (fn (m) (text-of (get-or (get-or m "error" (dict)) "message" "error"))))
+
+(def acp-tools-text (fn (tools)
+  (if (empty? tools) ""
+      (str (list (unlines (map-list (fn (t) (str (list "> ⚙ " (second t) " · " (third t)))) tools)) "\n\n")))))
+
+; The newest user message, with its sender line: all the agent is sent.
+(def acp-prompt-text (fn (c)
+  (let ((u (find-first (fn (e) (= (entry-role e) 'user)) (conv-field c 'entries))))
+    (if (nil? u) "" (let ((p (entry-payload u))) (if (second p) (cat (second p) (cat "\n" (car p))) (car p)))))))
+
+; One turn: start or reuse the process, bring up its session, send the
+; prompt, answer when the agent says the turn ended.
+(def acp-start (fn (c system prompt start)
+  (let ((agent (conv-model c)))
+    (if (nil? (get (acp-agents) agent)) (signal 'model/failed (cat "No ACP agent named " agent))
+        (begin
+          (if (if (get *acp* c) (= (get (get *acp* c) 'state) 'exited) #t) (acp-spawn c agent (= (conv-field c 'kind) 'subagent)) nil)
+          (acp-set c 'text "")
+          (acp-set c 'tools nil)
+          (def *live* (assoc *live* c ""))
+          (let ((text (acp-prompt-text c)) (deadline (+ (clock/ms) 3600000)) (init-id 1))
+            (pending (dict 'handle (get (get *acp* c) 'h) 'keep #t
+                           'poll (fn ()
+                                   (acp-pump c)
+                                   (let ((s (get *acp* c)))
+                                     (if (= (get s 'state) 'exited) (signal 'model/failed (str (list "The agent exited: " (clip (get s 'err) 600))))
+                                     (if (= (get s 'state) 'init)
+                                         (let ((m (acp-answer c init-id)))
+                                           (if (nil? m) nil
+                                               (if (has-key? m "error") (signal 'model/failed (cat "ACP initialize: " (acp-error-text m)))
+                                                   (let ((old (conv-field c 'acp-session)) (servers (list (dict "type" "http" "name" "ultimate" "url" (acp-mcp-url c) "headers" nil))))
+                                                     (acp-set c 'state 'opening)
+                                                     (acp-set c 'open-id
+                                                              (if (if old (get-or (get-or (get m "result") "agentCapabilities" (dict)) "loadSession" #f) #f)
+                                                                  (begin (acp-set c 'session old) (acp-request c "session/load" (dict "sessionId" old "cwd" (conv-cwd c) "mcpServers" servers)))
+                                                                  (acp-request c "session/new" (dict "cwd" (conv-cwd c) "mcpServers" servers))))
+                                                     nil))))
+                                     (if (= (get s 'state) 'opening)
+                                         (let ((m (acp-answer c (get s 'open-id))))
+                                           (if (nil? m) nil
+                                               (if (has-key? m "error") (signal 'model/failed (cat "ACP session: " (acp-error-text m)))
+                                                   (begin
+                                                     (if (get s 'session) nil
+                                                         (let ((sid (get (get m "result") "sessionId")))
+                                                           (acp-set c 'session sid)
+                                                           (commit (list 'acp-session c sid))))
+                                                     ; history the agent replays on load is not this turn's text
+                                                     (acp-set c 'text "")
+                                                     (acp-set c 'state 'ready)
+                                                     nil))))
+                                     (if (nil? (get s 'prompt-id))
+                                         (begin (acp-set c 'prompt-id (acp-request c "session/prompt" (dict "sessionId" (get s 'session) "prompt" (list (dict "type" "text" "text" text)))))
+                                                nil)
+                                         (let ((m (acp-answer c (get s 'prompt-id))))
+                                           (if (nil? m) (if (< deadline (clock/ms)) (signal 'model/failed "The agent did not finish its turn in an hour.") nil)
+                                               (begin
+                                                 (acp-set c 'prompt-id nil)
+                                                 (def *acp-perm* (dissoc *acp-perm* c))
+                                                 (if (has-key? m "error") (signal 'model/failed (cat "ACP: " (acp-error-text m)))
+                                                     (let ((reply (cat (acp-tools-text (get (get *acp* c) 'tools)) (get (get *acp* c) 'text))))
+                                                       (def *model-us* (+ *model-us* (- (clock/us) start)))
+                                                       (def *reply-bytes* (+ *reply-bytes* (size reply)))
+                                                       (if (= (get-or (get m "result") "stopReason" "") "cancelled") (cat reply "\n\n(cancelled)") reply))))))))))))))))))))
+
+(defprovider "acp" acp-start)
+
+; Stop cancels the agent's turn; the process and its session stay.
+(on 'stop (fn (c)
+  (let ((s (get *acp* c)))
+    (if (if s (get s 'prompt-id) #f)
+        (begin
+          (let ((perm (get *acp-perm* c)))
+            (if perm (acp-send c (dict "id" (car perm) "result" (dict "outcome" (dict "outcome" "cancelled")))) nil))
+          (def *acp-perm* (dissoc *acp-perm* c))
+          (acp-send c (dict "method" "session/cancel" "params" (dict "sessionId" (get s 'session))))
+          (acp-set c 'prompt-id nil))
+        nil))))
+(on 'tick (fn (now) (each (fn (c) (if (in-flight? c) nil (acp-pump c))) (map-keys *acp*))))
+
+; ---- permission cards
+(defheader (fn (c)
+  (let ((perm (get *acp-perm* c)))
+    (if (nil? perm) ""
+        (str (list "<div class=\"card ask acp-perm\"><div class=\"card-head\">The agent asks permission</div><p>" (e (second perm)) "</p><div class=\"row\">"
+                   (str (map-list (fn (o) (str (list "<button type=\"button\" class=\"btn" (if (starts-with? (get-or o "kind" "") "allow") " primary" "") "\" data-post=\"/api/acp-permission\""
+                                                     (attr "data-arg-conversation" c) (attr "data-arg-option" (get o "optionId")) ">" (e (get-or o "name" (get o "optionId"))) "</button>")))
+                                  (third perm)))
+                   "</div></div>"))))))
+(defaction "acp-permission" (fn (body page)
+  (let ((c (arg-int body "conversation")) (option (text-of (arg body "option"))))
+    (let ((perm (get *acp-perm* c)))
+      (if (nil? perm) nil
+          (begin (acp-send c (dict "id" (car perm) "result" (dict "outcome" (dict "outcome" "selected" "optionId" option))))
+                 (def *acp-perm* (dissoc *acp-perm* c))
+                 (repaint!)))))))
+
+; ---- Ultimate's tools for the agent, over MCP (streamable HTTP, JSON answers)
+(def acp-own-tools (list "read" "write" "edit" "bash" "grep" "find" "ls" "web_search" "web_fetch" "subagent" "antigravity"))
+(def acp-tool-names (fn (c)
+  (let ((agent (with-handler (* p) nil (agent-def (or2 (conv-field c 'agent) "ultimate")))))
+    (filter (fn (n) (if (member? n acp-own-tools) #f (if agent (member? n (agent-tools agent)) #t))) *tool-order*))))
+(def acp-mcp-answer (fn (id result) (response 200 "application/json" (json-emit (dict "jsonrpc" "2.0" "id" id "result" result)) nil)))
+(def acp-tool-result (fn (id r)
+  (acp-mcp-answer id (dict "content" (list (dict "type" "text" "text" (text-of (car r)))) "isError" (if (second r) #t #f)))))
+(defpostroute "/acp/mcp" (fn (request)
+  (let ((c (text->int (or2 (get (get request 'query) "conv") "0"))) (msg (with-handler (* p) (dict) (json-parse (get request 'body)))))
+    (let ((id (get-or msg "id" nil)) (method (get-or msg "method" "")) (params (get-or msg "params" (dict))))
+      (if (not (conv-exists? c)) (text-response 404 "no such conversation")
+      (if (= method "initialize")
+          (acp-mcp-answer id (dict "protocolVersion" "2025-06-18" "capabilities" (dict "tools" (dict)) "serverInfo" (dict "name" "ultimate" "version" "0.1")))
+      (if (nil? id) (response 202 "text/plain" "" nil)
+      (if (= method "tools/list")
+          (acp-mcp-answer id (dict "tools" (map-list (fn (n) (dict "name" n "description" (get (get *tools* n) 'doc)
+                                                                   "inputSchema" (dict "type" "object" "properties" (dict "args" (dict "type" "array" "description" "the tool's arguments, in order")))))
+                                                     (acp-tool-names c))))
+      (if (= method "tools/call")
+          (let ((name (get-or params "name" "")) (args (get-or (get-or params "arguments" (dict)) "args" nil)))
+            (if (not (member? name (acp-tool-names c))) (acp-tool-result id (fail (cat "No Ultimate tool named " name)))
+                (let ((r (with-handler (* p) (fail (str (list "The tool failed: " (get p 'message) ". Rerun it if needed."))) ((get (get *tools* name) 'run) (dict 'conv c 'cwd (conv-cwd c) 'call (str (list "acp-" c "-" id))) (if (= (type-of args) 'list) args nil)))))
+                  (if (pending? r)
+                      (let ((op (second r)))
+                        (dict 'poll (fn () (let ((x (with-handler (* p) (fail (str (list "The tool failed: " (get p 'message) ". Check for partial effects before retrying."))) ((get op 'poll)))))
+                                             (if (nil? x) nil (acp-tool-result id x))))))
+                      (acp-tool-result id r)))))
+          (response 200 "application/json" (json-emit (dict "jsonrpc" "2.0" "id" id "error" (dict "code" -32601 "message" "unknown method")))))))))))))
+
+; ---- the antigravity tool: a delegated ACP conversation, nested under the caller
+(deftool "antigravity" #f "- (antigravity task): hand a task to Antigravity in its own conversation and get its answer."
+  (fn (ctx args)
+    (let ((caller (get ctx 'conv)) (task (arg-text args 0 "antigravity")))
+      (let ((child (memo (str (list "antigravity:" (get ctx 'call)))
+                         (fn () (let ((id (new-conv 'subagent "ultimate" (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
+                                  (choose! (cat "model:" (int->text id)) "acp/antigravity")
+                                  (input id task)
+                                  id)))))
+        (pending (dict 'handle nil 'child child
+                       'poll (fn () (if (if (has-work? child) #t (in-flight? child)) nil (subagent-answer child "antigravity")))))))))

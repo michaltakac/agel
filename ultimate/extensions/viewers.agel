@@ -1,0 +1,26 @@
+; viewers: several people on one Ultimate without moving each other's
+; screen. Every page already keeps its own navigation (shown conversation,
+; surface, right panel and side mode); this keeps each person's last place,
+; by Tailscale login (this machine's browser counts as one person), so a
+; page they open next starts there and never where someone else was.
+; Everything else stays one shared state: conversations, inputs, cards,
+; reviews. Saved in the home's viewers.json.
+(defextension "viewers" "Each person (Tailscale login) keeps their own place: new pages open where they were." #t)
+
+(def viewers-file (fn () (path-join *home* "viewers.json")))
+(def *viewers* 'unread)
+(def viewers (fn ()
+  (if (= *viewers* 'unread) (def *viewers* (if (fs/exists? (viewers-file)) (or2 (json-or-nil (fs/read (viewers-file))) (dict)) (dict))) nil)
+  *viewers*))
+(on 'navigate (fn (page)
+  (let ((who (person-key (current-person))))
+    (if (= who "agent") nil
+        (begin
+          (def *viewers* (assoc (viewers) who (dict "view" (get page 'view) "surface" (get page 'surface) "panel" (get page 'panel) "target" (get page 'target))))
+          (fs/write (viewers-file) (json-emit *viewers*)))))))
+(defstartpage (fn ()
+  (let ((nav (get-or (viewers) (person-key (current-person)) nil)))
+    (if (nil? nav) (dict)
+        (let ((c (get-or nav "view" nil)))
+          (dict 'view (if (if (= (type-of c) 'int) (conv-exists? c) #f) c nil) 'surface (get-or nav "surface" nil)
+                'panel (get-or nav "panel" nil) 'target (get-or nav "target" nil)))))))

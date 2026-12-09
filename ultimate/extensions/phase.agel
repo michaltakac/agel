@@ -1,6 +1,9 @@
-; phase: what each agent is doing right now (exploring, editing,
-; verifying…) next to its name. The original asks a classifier model; this
-; one reads the running tool and the conversation's last calls.
+; phase: what each agent is doing right now (exploring, planning, editing,
+; verifying, fixing, delegating, wrapping up) next to its name. With
+; classify set up (TYPESAFE_API_KEY), Jev is asked after each tool round
+; over the latest request, the last 15 calls and the agent's latest text,
+; as the original does; an answer below 0.6 confidence keeps the earlier
+; phase of that run. Without it, the phase is read from the running tool.
 (defextension "phase" "What each working agent is doing now: exploring, editing, verifying." #t)
 
 (def call-phase (fn (name form)
@@ -13,7 +16,62 @@
                         (if (any? (fn (w) (contains? cmd w)) '("grep" "rg " "ls" "find " "cat " "sed -n" "head" "tail")) "exploring" "running"))))
               (if (member? name '("branch" "subagent")) "delegating"
                   (if (= name "ask") "asking" nil)))))))
+(def phase-question
+  (dict "type" "choice"
+        "instructions" "A coding agent is working on `request`. `recentTools` are its latest tool calls, oldest first; the last ones are what it is doing right now. `agentSaid` is its latest message. Which phase of the work is the agent in right now?"
+        "criteria" (dict "exploring" "Reading code, searching, looking things up or inspecting the running app to understand the problem; nothing changed yet in this stretch."
+                         "planning" "Deciding the approach: writing a plan, epic or tasks, or briefing others, before implementation starts."
+                         "editing" "Making the change: writing or editing files to implement the request, including sed -i, scripted rewrites and patches."
+                         "verifying" "Checking finished work: running tests, type checks, builds, screenshots or reviews to confirm it works."
+                         "fixing" "Iterating after a failure: a check, test or review failed and the agent is correcting the work and rerunning it."
+                         "delegating" "Starting, steering or waiting on subagents or workers that do the work."
+                         "wrapping_up" "Finishing: committing, landing, submitting or pushing the work, or reporting results.")))
+
+; The run's entries since its request, oldest first.
+(def run-entries (fn (es acc)
+  (if (empty? es) acc
+      (if (= (entry-role (car es)) 'user) (cons (car es) acc) (run-entries (cdr es) (cons (car es) acc))))))
+(def call-summary (fn (call)
+  (let ((form (second call)))
+    (dict "tool" (call-name call) "input" (clip (str (map-list (fn (x) (cat (if (= (type-of x) 'string) x (agel/print x)) " ")) (cdr form))) 300)))))
+(def phase-state (fn (c)
+  (let ((run (run-entries (conv-field c 'entries) nil)))
+    (let ((calls (flatten1 (map-list (fn (e) (if (= (entry-role e) 'assistant) (second (entry-payload e)) nil)) run)))
+          (said (find-first (fn (e) (= (entry-role e) 'assistant)) (reverse run))))
+      (dict "request" (clip (if (if run (= (entry-role (car run)) 'user) #f) (car (entry-payload (car run))) "") 1500)
+            "recentTools" (map-list call-summary (take-last calls 15))
+            "agentSaid" (clip (if said (car (entry-payload said)) "") 1500))))))
+
+(def *jev-phases* (dict))   ; c -> (asked-entry-id phase run-id)
+(def *phase-asking* (dict))
+(def last-entry-id (fn (c) (let ((es (conv-field c 'entries))) (if (empty? es) 0 (entry-id (car es))))))
+(def run-id (fn (c) (let ((u (find-first (fn (e) (= (entry-role e) 'user)) (conv-field c 'entries)))) (if u (entry-id u) 0))))
+(on 'tick (fn (now)
+  (if (classify-ready?)
+      (each (fn (c)
+              (let ((at (last-entry-id c)) (p (get-or *jev-phases* c nil)))
+                (if (if (busy? c) (if (has-key? *phase-asking* c) #f (if p (not (= (car p) at)) #t)) #f)
+                    (begin
+                      (def *phase-asking* (assoc *phase-asking* c #t))
+                      (classify-async (phase-state c) (dict "phase" phase-question)
+                                      (fn (answer err)
+                                        (def *phase-asking* (dissoc *phase-asking* c))
+                                        (let ((a (if answer (get (get answer "answers") "phase") nil)) (old (get-or *jev-phases* c nil)) (run (run-id c)))
+                                          (let ((sure (if a (< 599999 (decimal->micro (get-or a "confidence" "0"))) #f)))
+                                            (def *jev-phases* (assoc *jev-phases* c (list at (if sure (text/replace-all (get a "choice") "_" " ")
+                                                                                         (if (if old (= (third old) run) #f) (second old) nil))
+                                                                                  run)))
+                                            (repaint!))))))
+                    nil)))
+            (conv-ids))
+      nil)))
+
 (defphase (fn (c)
+  (let ((p (get-or *jev-phases* c nil)))
+    (if (if (classify-ready?) (if p (if (some? (second p)) (= (third p) (run-id c)) #f) #f) #f) (second p)
+        (heuristic-phase c)))))
+
+(def heuristic-phase (fn (c)
   (let ((op (get *inflight* c)))
     (if (nil? op) nil
         (if (= (get op 'kind) 'tool) (call-phase (get op 'name) (second (get op 'call)))

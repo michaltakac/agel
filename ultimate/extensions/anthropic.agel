@@ -86,3 +86,9 @@
                         (get s 'text)))))))))))
 
 (def micro->decimal (fn (m) (str (list (/ m 1000000) "." (zero-pad (- m (* (/ m 1000000) 1000000)) 6)))))
+
+(defmodels "anthropic" "Claude API · pay per token"
+  (fn () (list (list "claude-opus-5-5" "Claude Opus 5.5") (list "claude-sonnet-5-5" "Claude Sonnet 5.5")
+               (list "claude-haiku-5-5" "Claude Haiku 5.5") (list "claude-fable-5-2" "Claude Fable 5.2")))
+  (fn () (if (secret "ANTHROPIC_API_KEY") (list #t "API key set (ANTHROPIC_API_KEY)")
+             (list #f "Add ANTHROPIC_API_KEY in Secrets, or run ant auth login"))))

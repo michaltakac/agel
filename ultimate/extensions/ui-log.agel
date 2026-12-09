@@ -1,0 +1,25 @@
+; ui: the UI change log on the System surface: every change to stored UI
+; state (choices: models, effort, shortcuts, extensions on or off, open
+; documents…), who made it (a person with their device, or an agent) and
+; the value before and after. Opening and closing things that are not
+; stored is not recorded. Turning this off hides the log; changes are still
+; recorded.
+(defextension "ui" "The UI change log on the System surface: who changed which setting, before and after." #t)
+
+(defrecord 'ui-changed (fn (args) (update-conv 1 'ui-log (fn (l) (take (cons args (if (= (type-of l) 'list) l nil)) 300)))))
+(def *ui-choose* choose!)
+(def choose! (fn (key value)
+  (let ((before (choice key nil)))
+    (if (= before value) nil
+        (let ((p (current-person)))
+          (*ui-choose* key value)
+          (commit (list 'ui-changed (clock/epoch-ms) key before value (person-label p) (if p (get p "device") ""))))))))
+(defsystem "UI changes" (fn ()
+  (let ((log (conv-field 1 'ui-log)))
+    (if (not (= (type-of log) 'list)) "<p class=\"muted\">No changes yet.</p>"
+        (str (list "<table class=\"ui-log\"><tr><th>when</th><th>setting</th><th>before</th><th>after</th><th>by</th></tr>"
+                   (str (map-list (fn (x) (str (list "<tr><td class=\"mono\">" (e (person-time-at (car x))) "</td><td class=\"mono\">" (e (second x)) "</td><td>" (e (clip (agel/print (third x)) 60)) "</td><td>" (e (clip (agel/print (fourth x)) 60)) "</td><td>" (e (fifth x)) (if (= (nth x 5) "") "" (str (list " <span class=\"muted\">· " (e (nth x 5)) "</span>"))) "</td></tr>")))
+                                  (take log 100)))
+                   "</table>"))))))
+(def person-time-at (fn (ms) (let ((ago (/ (- (clock/epoch-ms) ms) 1000))) (if (< ago 60) "just now" (cat (duration-text ago) " ago")))))
+(defcss "table.ui-log{border-collapse:collapse;font-size:12px;width:100%}table.ui-log td,table.ui-log th{border-bottom:1px solid var(--border);padding:3px 6px;text-align:left;vertical-align:top}")
