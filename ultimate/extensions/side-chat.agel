@@ -45,7 +45,9 @@
          (commit (list 'side-info s (list c (side-last-id c) 0 nil)))
          s))))
 
-(def side-submit! (fn (c text)
+(def side-submit! (fn (c text) (side-submit-as! c text "typed")))
+;; how: "typed" or "spoken" (a voice turn: the transcript of a recording)
+(def side-submit-as! (fn (c text how)
   (let ((fresh (nil? (side-of c))) (prev (get (map-of 'side-last) c)))
     (let ((s (open-side! c)))
       (let ((digest (if fresh nil (side-digest c (second (side-info s))))))
@@ -57,12 +59,12 @@
                          "\n"))
               "")
           (if digest (str (list "<caught_up source=\"" c "\">\n" digest "\n</caught_up>\n\n")) "")
-          "[typed] " text))))))))
+          "[" how "] " text))))))))
 
 ;; The user's words in a fork turn, without the context around them.
 (def side-user-text (fn (t)
-  (let ((at (text/find t "[typed] " 0))) (if at (text-slice t (+ at 8) (size t))
-      (let ((at2 (text/find t "</conversation>" 0))) (if at2 (text/trim (text-after-line (text-slice t (+ at2 15) (size t)))) t))))))
+  (let ((at (text/find t "[typed] " 0)) (sp (text/find t "[spoken] " 0))) (if at (text-slice t (+ at 8) (size t)) (if sp (cat "🎙 " (text-slice t (+ sp 9) (size t)))
+      (let ((at2 (text/find t "</conversation>" 0))) (if at2 (text/trim (text-after-line (text-slice t (+ at2 15) (size t)))) t)))))))
 
 ; ---- handoff
 
@@ -133,7 +135,7 @@
     (if (nil? s)
         (str (list "<p class=\"muted\">Press <kbd>Tab</kbd> in the composer to start a side chat about this conversation. It starts from its last exchange, catches up on what it does, can read and run quick checks but not edit, and hands work off when you ask.</p>"
                    (if prev (str (list "<div class=\"muted\" style=\"font-size:12px\">The last side chat #" (car prev) " ended: " (e (cut (second prev) 400)) "</div>")) "")))
-        (str (list "<div class=\"side-head\"><span>Side chat #" s " · from #" c "</span><button class=\"btn ghost\" data-post=\"/api/side-end\"" (attr "data-arg-conversation" c) " aria-label=\"End the side chat\">✕</button></div>"
+        (str (list (side-head c s #f)
                    "<div class=\"md\" style=\"font-size:13px\">"
                    (str (map-list (fn (b)
                                     (let ((en (third b)))
@@ -146,8 +148,74 @@
                                                                  ""))
                                                            "<div class=\"bubble\" style=\"margin:8px 0\">" (e (side-user-text t)) "</div>"))))
                                           (if (= (entry-role en) 'assistant)
-                                              (str (list "<div style=\"margin:8px 0\">" (md (strip-calls (car (entry-payload en)))) "</div>"))
+                                              (str (list "<div class=\"markdown side-reply\" style=\"margin:8px 0\" data-side-reply=\"" s ":" (entry-id en) "\">" (md (strip-calls (car (entry-payload en)))) "</div>"))
                                               ""))))
                                   (conv-blocks s)))
                    (if (busy? s) "<div class=\"live\"><span class=\"pulse\"></span><span class=\"shimmer\">thinking…</span></div>" "")
                    "</div>"))))))
+
+; ---- the window: docked in the panel or floating, voice turns, spoken replies
+
+(def side-floating? (fn (page) (if (= (choice "side-float" "") "float") #t (not (= (or2 (get page 'surface) "agent") "agent")))))
+(def side-head (fn (c s floating)
+  (str (list "<div class=\"side-head\"><span class=\"side-title\">Side chat #" s " · from #" c "</span><span class=\"side-tools\">"
+             "<label class=\"side-speak\" title=\"Read replies aloud\"><input type=\"checkbox\" data-side-speak" (if (= (choice "side-speak" "on") "on") " checked" "") "> Speak replies</label>"
+             "<button type=\"button\" class=\"btn ghost side-mic\" data-action=\"side-talk\" data-conv=\"" c "\" aria-label=\"Talk to the side chat\" title=\"Talk (Ctrl/⌘ ⇧ Space)\">" (icon "mic" "size-3.5") "</button>"
+             (if floating
+                 (str (list "<button type=\"button\" class=\"btn ghost\" data-post=\"/api/side-float\" data-arg-mode=\"dock\" title=\"Dock beside the conversation\">Dock</button>"))
+                 (str (list "<button type=\"button\" class=\"btn ghost\" data-post=\"/api/side-float\" data-arg-mode=\"float\" title=\"Float the window\">Pop out</button>")))
+             "<button type=\"button\" class=\"btn ghost\" data-post=\"/api/side-toggle\" title=\"Hide (Ctrl/⌘ ⇧ V); the side chat keeps going\" aria-label=\"Hide the side chat\">–</button>"
+             "<button class=\"btn ghost\" data-post=\"/api/side-end\"" (attr "data-arg-conversation" c) " aria-label=\"End the side chat\">✕</button></span></div>"))))
+
+(defoverlay (fn (page)
+  (let ((c (get page 'view)))
+    (if (if (if c (conv-exists? c) #f) (if (side-of c) (if (= (choice "side-hidden" "") "") (side-floating? page) #f) #f) #f)
+        (let ((html (render-plain-side c)))
+          (str (list "<section class=\"side-float\" data-side-float aria-label=\"Side chat\">"
+                     (text/replace-all html "data-arg-mode=\"float\" title=\"Float the window\">Pop out" "data-arg-mode=\"dock\" title=\"Dock beside the conversation\">Dock")
+                     "<form class=\"side-float-form\" data-form=\"/api/side-say\" data-clear" (attr "data-arg-conversation" c) ">"
+                     "<input name=\"text\" autocomplete=\"off\" placeholder=\"Type, or talk with the mic…\"></form></section>")))
+        ""))))
+
+(defaction "side-say" (fn (body page)
+  (let ((text (text/trim (text-of (or2 (arg body "text") "")))) (c (page-conv body page)))
+    (if (if (= text "") #t (nil? c)) nil
+        (begin (side-submit-as! c text (if (= (text-of (or2 (arg body "spoken") "")) "") "typed" "spoken"))
+               (if (side-floating? page) nil (set-page page 'panel "side")))))))
+(defaction "side-float" (fn (body page)
+  (if (= (text-of (arg body "mode")) "float") (choose! "side-float" "float")
+      (begin (choose! "side-float" "") (choose! "side-hidden" "") (set-page page 'surface "agent") (set-page page 'panel "side")))))
+(defaction "side-toggle" (fn (body page)
+  (if (= (choice "side-hidden" "") "") (choose! "side-hidden" "hidden")
+      (begin (choose! "side-hidden" "") (if (side-floating? page) nil (set-page page 'panel "side"))))))
+(defkey "mod+shift+v" "post:/api/side-toggle")
+(defcommand "Side chat" "Side chat: open or hide" "post:/api/side-toggle" "")
+
+(defclient "(() => {
+  const post = (u, b) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+  const seen = new Set(); let primed = false; let users = -1;
+  const speakOn = () => document.querySelector('[data-side-speak]')?.checked !== false;
+  const scan = () => {
+    const replies = [...document.querySelectorAll('[data-side-reply]')];
+    const u = document.querySelectorAll('.side-head ~ .md .bubble, [data-side-float] .bubble').length;
+    if (users >= 0 && u > users && Ultimate.speech?.key?.startsWith('side:')) Ultimate.speech.stop();   // a new turn interrupts the reply
+    users = u;
+    for (const r of replies) { const id = r.dataset.sideReply; if (seen.has(id)) continue; seen.add(id);
+      if (primed && speakOn() && Ultimate.speech?.playText) Ultimate.speech.playText('side:' + id, r, r.innerText); }
+    primed = true; };
+  Ultimate.onPatch(scan); setTimeout(scan, 0);
+  document.addEventListener('change', (e) => { if (e.target.matches?.('[data-side-speak]')) {
+    post('/api/choose', { key: 'side-speak', value: e.target.checked ? 'on' : 'off' }); if (!e.target.checked && Ultimate.speech?.key?.startsWith('side:')) Ultimate.speech.stop(); } });
+  const sideConv = () => document.querySelector('[data-action=side-talk]')?.dataset.conv;
+  Ultimate.sideTalk = (conv) => { if (Ultimate.speech?.key?.startsWith('side:')) Ultimate.speech.stop();
+    Ultimate.dictation?.talk((text) => post('/api/side-say', { conversation: conv, text, spoken: 'yes' })); };
+  Ultimate.actions['side-talk'] = (el) => { const conv = el?.dataset?.conv || sideConv(); if (!conv) return;
+    if (Ultimate.dictation?.rec) { Ultimate.actions.dictate(); return; } Ultimate.sideTalk(conv); };
+})();")
+
+(defcss ".side-head{display:flex;align-items:center;gap:6px}.side-head .side-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-tools{display:flex;align-items:center;gap:2px}.side-speak{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--muted-foreground);margin-right:4px}
+.side-float{position:fixed;right:16px;bottom:44px;z-index:45;width:min(26rem,calc(100vw - 32px));max-height:min(36rem,70vh);display:flex;flex-direction:column;border:1px solid var(--border);border-radius:12px;background:var(--card);box-shadow:0 10px 30px rgba(0,0,0,.3);overflow:hidden}
+.side-float>.side-head{padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px}.side-float>.md{flex:1;overflow:auto;padding:4px 12px}
+.side-float-form{border-top:1px solid var(--border);padding:8px}.side-float-form input{width:100%;background:var(--background);border:1px solid var(--border);border-radius:8px;padding:6px 8px;color:var(--foreground);font:inherit;font-size:13px}
+@media (max-width:640px){.side-float{left:0;right:0;bottom:0;width:auto;border-radius:12px 12px 0 0;max-height:75vh}}")

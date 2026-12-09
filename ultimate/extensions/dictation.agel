@@ -126,10 +126,10 @@
   const transcribe = async (blob) => { show('busy');
     try { const audio = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.readAsDataURL(blob); });
       const res = await fetch('/api/transcribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ audio, mimeType: blob.type }) }).then((r) => r.json());
-      if (res.error) throw new Error(res.error);
+      if (res.error) throw new Error(res.error); const sink = D.sink; D.sink = null;
       for (;;) { await new Promise((ok) => setTimeout(ok, 400));
         const s = await fetch('/api/transcribe?take=' + res.take).then((r) => r.json());
-        if (s.pending) continue; if (s.error) throw new Error(s.error); insert(s.text); break; }
+        if (s.pending) continue; if (s.error) throw new Error(s.error); if (sink) sink(s.text); else insert(s.text); break; }
     } catch (e) { Ultimate.toast?.(e.message) ?? alert(e.message); } finally { show('idle'); } };
   const start = async () => {
     const r = root(); if (r?.querySelector('.mic[data-unavailable]')) { Ultimate.toast?.(r.querySelector('.mic').title); return; }
@@ -138,7 +138,7 @@
     const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
     D.rec = new MediaRecorder(D.stream, type ? { mimeType: type } : {}); D.chunks = []; D.cancel = false;
     D.rec.ondataavailable = (e) => e.data.size && D.chunks.push(e.data);
-    D.rec.onstop = () => { const blob = new Blob(D.chunks, { type: D.rec.mimeType || type || 'audio/webm' }); const cancelled = D.cancel; D.rec = null; stopAll(); tone(false);
+    D.rec.onstop = () => { if (D.cancel) D.sink = null; const blob = new Blob(D.chunks, { type: D.rec.mimeType || type || 'audio/webm' }); const cancelled = D.cancel; D.rec = null; stopAll(); tone(false);
       if (cancelled || !blob.size) show('idle'); else transcribe(blob); };
     try { const a = new AudioContext(), src = a.createMediaStreamSource(D.stream), an = a.createAnalyser(); an.fftSize = 512; src.connect(an); D.meter = a;
       const buf = new Uint8Array(an.fftSize); const loop = () => { if (!D.meter) return; an.getByteTimeDomainData(buf);
@@ -146,7 +146,12 @@
     D.started = Date.now(); D.rec.start(250); tone(true); show('rec');
     D.timer = setInterval(() => { const s = Math.floor((Date.now() - D.started) / 1000); const c = root()?.querySelector('.dict-clock'); if (c) c.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
       if (s >= 300) D.rec?.stop(); }, 250); };
-  Ultimate.actions.dictate = () => { if (D.rec) D.rec.stop(); else start(); };
+  // a sink (Side chat) takes the transcript instead of the composer
+  D.talk = (sink) => { if (D.rec) { D.rec.stop(); return; } D.sink = sink; start(); };
+  Ultimate.actions.dictate = () => { if (D.rec) { D.rec.stop(); return; }
+    const side = document.querySelector('[data-ui=side-chat-switch][data-pressed]') || (document.activeElement?.closest?.('[data-side-float]')) || (!document.activeElement?.matches?.('textarea, input') && document.querySelector('[data-side-float]'));
+    if (side && Ultimate.sideTalk && document.querySelector('[data-action=side-talk]')) { Ultimate.sideTalk(document.querySelector('[data-action=side-talk]').dataset.conv); return; }
+    D.sink = null; start(); };
   Ultimate.actions['dictate-cancel'] = () => { if (D.rec) { D.cancel = true; D.rec.stop(); } };
   Ultimate.actions['dictate-settings'] = (el) => { const m = root()?.querySelector('.dict-menu'); if (!m) return; m.hidden = !m.hidden;
     if (!m.hidden) { const r = (el?.getBoundingClientRect ? el : root().querySelector('.dict-cog')).getBoundingClientRect(); m.style.bottom = (innerHeight - r.top + 6) + 'px'; m.style.right = Math.max(8, innerWidth - r.right) + 'px'; } };

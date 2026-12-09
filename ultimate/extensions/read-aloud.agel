@@ -155,7 +155,8 @@
   const words = (t) => t.split(/\\s+/).filter(Boolean).length;
   // ---- the highlight: find each sentence in the message by its letters and digits
   const norm = (s) => s.toLowerCase().replace(/[^\\p{L}\\p{N}]/gu, '');
-  const locate = () => { P.ranges = []; const md = P.el?.closest('.entry')?.querySelector('.markdown'); if (!md) return;
+  const rootOf = () => P.root || P.el?.closest('.entry')?.querySelector('.markdown');
+  const locate = () => { P.ranges = []; const md = rootOf(); if (!md) return;
     const map = [], tw = document.createTreeWalker(md, NodeFilter.SHOW_TEXT, { acceptNode: (n) => n.parentElement.closest('pre, .not-prose, .tool, [data-tool]') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
     let flat = ''; for (let n = tw.nextNode(); n; n = tw.nextNode()) { const v = n.nodeValue; for (let i = 0; i < v.length; i++) { const c = norm(v[i]); if (c) { flat += c; for (let k = 0; k < c.length; k++) map.push([n, i]); } } }
     let from = 0; for (const s of P.sents) { const k = norm(s.text); const at = k ? flat.indexOf(k, from) : -1;
@@ -183,7 +184,7 @@
     try { const url = await fetchAudio(i, gen); if (gen !== P.gen) return; if (i + 1 < P.sents.length) fetchAudio(i + 1, gen).catch(() => {});
       const a = (P.audio = new Audio(url)); a.playbackRate = rate(); a.onended = done; P.state = 'reading'; bar(); await a.play();
     } catch (e) { if (gen !== P.gen) return; P.state = 'failed'; P.error = e.message; bar(); } };
-  const stop = () => { P.gen++; speechSynthesis?.cancel(); if (P.audio) { P.audio.pause(); P.audio = null; } P.state = 'idle'; P.key = null; P.fetches = {};
+  const stop = () => { P.gen++; speechSynthesis?.cancel(); if (P.audio) { P.audio.pause(); P.audio = null; } P.state = 'idle'; P.key = null; P.root = null; P.fetches = {};
     document.querySelectorAll('.speak.on').forEach((b) => b.classList.remove('on')); mark(); bar(); };
   const pause = () => { if (P.state === 'paused') { P.state = 'reading'; if (P.audio) P.audio.play(); else if (speechSynthesis.paused) speechSynthesis.resume(); else playAt(P.at); }
     else if (P.state === 'reading' || P.state === 'preparing') { P.state = 'paused'; if (P.audio) P.audio.pause(); else speechSynthesis.pause(); } bar(); };
@@ -198,7 +199,7 @@
   const bar = () => { let b = document.getElementById('speech-bar');
     if (P.state === 'idle') { if (b) b.remove(); return; }
     if (!b) { b = document.createElement('div'); b.id = 'speech-bar'; document.body.appendChild(b);
-      b.addEventListener('click', (e) => { const t = e.target.closest('[data-sp]'); if (!t) return; const a = t.dataset.sp;
+      b.addEventListener('click', (e) => { const t = e.target.closest('[data-sp]'); if (!t) return; const a = t.dataset.sp; if (a === 'open' && P.root) { P.root.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
         if (a === 'stop') stop(); else if (a === 'pause') pause(); else if (a === 'retry') playAt(P.at); else if (a === 'speed') options(t); else if (a === 'open') P.el?.closest('.entry')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
         else { const [k, d] = a.split(':'); skip(k, +d); } }); }
     const left = P.sents.slice(P.at).reduce((n, s) => n + words(s.text), 0) / (2.6 * rate());
@@ -210,10 +211,11 @@
       + (P.state === 'failed' ? btn('retry', 'Resume', '↻') : btn('para:-1', 'Previous paragraph', '⏮') + btn('sentence:-1', 'Previous sentence', '‹') + btn('pause', P.state === 'paused' ? 'Resume' : 'Pause', P.state === 'paused' ? '▶' : '❚❚') + btn('sentence:1', 'Next sentence', '›') + btn('para:1', 'Next paragraph', '⏭'))
       + btn('stop', 'Stop', '■') + '</span></div><div class=\"sp-progress\"><span style=\"width:' + (P.sents.length ? (100 * P.at / P.sents.length) : 0) + '%\"></span></div>';
     place(); media(); };
-  const place = () => { const b = document.getElementById('speech-bar'), w = document.getElementById('composer-wrap'); if (!b) return;
+  const place = () => { const b = document.getElementById('speech-bar'), w = P.root?.closest('[data-side-float]') || document.getElementById('composer-wrap'); if (!b) return;
     if (!w) { b.style.left = '50%'; b.style.bottom = '16px'; b.style.transform = 'translateX(-50%)'; b.style.width = 'min(44rem, 92vw)'; return; }
     const r = w.getBoundingClientRect(); b.style.transform = ''; b.style.left = (r.left + 12) + 'px'; b.style.width = Math.max(240, r.width - 24) + 'px'; b.style.bottom = (innerHeight - r.top + 4) + 'px'; };
-  addEventListener('resize', place); Ultimate.onPatch(() => { place(); if (P.state !== 'idle' && P.el && !document.contains(P.el)) { const n = document.querySelector('.speak[data-conv=\"' + P.el.dataset.conv + '\"][data-entry=\"' + P.el.dataset.entry + '\"]'); if (n) { P.el = n; n.classList.add('on'); } locate(); mark(); } });
+  addEventListener('resize', place); Ultimate.onPatch(() => { place(); if (P.state !== 'idle' && P.root && !document.contains(P.root)) { P.root = document.querySelector('[data-side-reply=\"' + (P.key || '').slice(5) + '\"]'); locate(); mark(); }
+    if (P.state !== 'idle' && P.el && !document.contains(P.el)) { const n = document.querySelector('.speak[data-conv=\"' + P.el.dataset.conv + '\"][data-entry=\"' + P.el.dataset.entry + '\"]'); if (n) { P.el = n; n.classList.add('on'); } locate(); mark(); } });
   const media = () => { const m = navigator.mediaSession; if (!m) return; try { m.metadata = new MediaMetadata({ title: 'Read aloud', artist: 'Ultimate' });
     m.setActionHandler('pause', pause); m.setActionHandler('play', pause); m.setActionHandler('stop', stop); } catch (e) {} };
   // ---- the Speech settings popover (shared with Side chat)
@@ -231,6 +233,11 @@
       else if (P.state !== 'idle') playAt(P.at); });
     setTimeout(() => document.addEventListener('click', function off(e) { if (!o.contains(e.target) && !e.target.closest('[data-sp=speed], [data-action=speech-options]')) { o.remove(); document.removeEventListener('click', off); } }), 0); };
   Ultimate.speechOptions = options;
+  // for other extensions (Side chat speaks its replies as written): play a text whose sentences are found in root
+  P.playText = async (key, root, text) => { stop(); P.key = key; P.el = null; P.root = root; P.state = 'preparing'; bar();
+    try { await loadCfg(); if (P.key !== key) return; P.parts = [text]; P.sents = sentencesOf(text).map((t) => ({ text: t, part: 0 }));
+      if (!P.sents.length) return stop(); locate(); playAt(0); } catch (e) { P.state = 'failed'; P.error = e.message; bar(); } };
+  P.stop = () => stop();
   // ---- the speaker
   Ultimate.actions.speak = async (el) => {
     const key = el.dataset.conv + ':' + el.dataset.entry;
@@ -242,8 +249,8 @@
       if (!P.sents.length) throw new Error('Nothing to read in this message.'); locate(); playAt(0);
     } catch (e) { P.state = 'failed'; P.error = e.message; bar(); } };
   // while the bar holds a message, a click on it plays from there (never starts reading)
-  document.addEventListener('click', (e) => { if (P.state === 'idle' || !P.el || e.target.closest('a, button, pre')) return;
-    const md = P.el.closest('.entry')?.querySelector('.markdown'); if (!md || !md.contains(e.target)) return;
+  document.addEventListener('click', (e) => { if (P.state === 'idle' || !(P.el || P.root) || e.target.closest('a, button, pre')) return;
+    const md = rootOf(); if (!md || !md.contains(e.target)) return;
     const pos = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null; if (!pos) return;
     const i = P.ranges.findIndex((r) => r && r.isPointInRange(pos.startContainer, pos.startOffset)); if (i >= 0) playAt(i); });
 })();")

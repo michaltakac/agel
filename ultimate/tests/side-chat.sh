@@ -64,4 +64,26 @@ post /api/side '{"text": "Where were we?", "conversation": "2"}'
 wait_for 'Fresh fork, I remember the summary.' "$j"
 grep -q 'side 2 [4-9]' "$j" || fail "no new fork"
 grep -q '<previous_side_chat>' "$j" || fail "the summary was not carried forward"
+# ---- 5. voice and the window: a spoken turn, Pop out, hide, Dock
+post /api/side-say '{"text": "Is the summary right?", "conversation": "2", "spoken": "yes"}'
+wait_for 'Yes, spoken turn heard.' "$j"
+grep -q '\[spoken\] Is the summary right?' "$j" || fail "the voice turn is not marked spoken"
+page=$(curl -s "$url/?conversation=2&panel=side")
+printf '%s' "$page" | grep -c '🎙 Is the summary right?' >/dev/null || fail "the spoken turn is not shown as spoken"
+printf '%s' "$page" | grep -c 'data-action="side-talk"' >/dev/null || fail "no mic in the side chat"
+printf '%s' "$page" | grep -c 'data-side-speak checked' >/dev/null || fail "replies should be spoken by default"
+printf '%s' "$page" | grep -c 'data-side-reply="' >/dev/null || fail "replies are not marked for speaking"
+printf '%s' "$page" | grep -c 'data-side-float' >/dev/null && fail "the window floats while docked"
+printf '%s' "$(curl -s "$url/?conversation=2&surface=inbox")" | grep -c 'data-side-float' >/dev/null || fail "the window does not float on other surfaces"
+post /api/side-float '{"mode": "float"}'
+page=$(curl -s "$url/?conversation=2")
+printf '%s' "$page" | grep -c 'data-side-float' >/dev/null || fail "Pop out did not float the window"
+printf '%s' "$page" | grep -c 'data-arg-mode="dock"' >/dev/null || fail "the floating window has no Dock"
+post /api/side-toggle '{}'
+curl -s "$url/?conversation=2" | grep -c 'data-side-float' >/dev/null && fail "hide did not hide the window"
+post /api/side-toggle '{}'
+curl -s "$url/?conversation=2" | grep -c 'data-side-float' >/dev/null || fail "open did not bring the window back"
+post /api/side-float '{"mode": "dock"}'
+curl -s "$url/?conversation=2" | grep -c 'data-side-float' >/dev/null && fail "Dock did not dock the window"
+grep -q 'extension render' "$work/out" && fail "an extension failed to render: $(grep 'extension render' "$work/out" | head -2)"
 echo "side-chat: ok"

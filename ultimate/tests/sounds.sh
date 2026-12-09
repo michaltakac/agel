@@ -32,7 +32,7 @@ start() {
   sleep 1
 }
 stop() { for p in $pid $spid; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null || true; done; pid=""; spid=""; }
-post() { curl -s --max-time 30 -H 'Content-Type: application/json' -d "$2" "$url$1"; }
+post() { curl -s --max-time 30 -H "Content-Type: application/json" -d "$2" "$url$1" || true; }
 wait_for() { n=0; until grep -q "$1" "$2" 2>/dev/null; do n=$((n + 1)); [ $n -lt 300 ] || fail "timed out waiting for '$1'"; sleep 0.1; done; }
 count() { grep -c "$1" "$work/events" 2>/dev/null || true; }
 
@@ -63,7 +63,7 @@ wait_for '"kind":"failed"' "$work/events"
 id=$(post /api/narrate '{"text": "Ultimate has a question."}' | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 [ -n "$id" ] || fail "narrate did not start"
 n=0; while :; do r=$(curl -s "$url/api/narrate?id=$id"); case "$r" in *pending*) n=$((n+1)); [ $n -lt 100 ] || fail "narrate timed out"; sleep 0.1;; *) break;; esac; done
-pcm=$(printf '%s' "$r" | sed -n 's/.*"pcm":"\([^"]*\)".*/\1/p' | base64 -d)
+pcm=$(printf "%s" "$r" | sed -n "s/.*\"pcm\":\"\([^\"]*\)\".*/\1/p" | base64 -d 2>/dev/null || true)
 [ "$pcm" = "PCM:Ultimate has a question." ] || fail "local voice: $r"
 stop
 printf '{}' > "$work/user/settings.json"

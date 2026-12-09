@@ -1101,6 +1101,11 @@
       (cat (str (list "<div class=\"overlay popover-layer\" data-popover=\"" name "\"><form class=\"dialog popover-card\""))
            (text-slice html (size "<div class=\"overlay\"><form class=\"dialog\"") (size html)))
       html)))
+;; (defoverlay (fn (page) html)): windows over the page outside the shell
+;; (Side chat's floating window), patched like the dialog.
+(def *overlays* nil)
+(def defoverlay (fn (f) (def *overlays* (append *overlays* (list (owned f))))))
+(def render-overlays (fn (page) (str (list "<div id=\"overlays\">" (ext-render (live-fns *overlays*) (list page)) "</div>"))))
 (def render-dialog (fn (page)
   (str (list "<div id=\"dialog\">"
              (if (= (get page 'dialog) "getready") (render-getready) (as-popover (or2 (get page 'dialog) "") (ext-dialog (or2 (get page 'dialog) "") page)))
@@ -1148,7 +1153,7 @@
              "<title>" (e (page-title page)) "</title><link rel=\"stylesheet\" href=\"/ref.css\"><link rel=\"stylesheet\" href=\"/ui.css\">"
              (str *head-extra*) "<link rel=\"stylesheet\" href=\"/ext.css\"><link rel=\"icon\" href=\"/favicon.svg\"></head><body>"
              "<div class=\"shell\">" (render-topbar page) (render-sidebar page) (render-main page) (render-panel page) (render-statusbar) "</div>"
-             (render-palette) (render-dialog page) "<div class=\"toasts\" id=\"toasts\"></div>"
+             (render-palette) (render-dialog page) (render-overlays page) "<div class=\"toasts\" id=\"toasts\"></div>"
              "<script type=\"application/json\" id=\"keys\">" (keymap) "</script>"
              "<script src=\"/ui.js\"></script><script src=\"/ext.js\"></script></body></html>"))))
 

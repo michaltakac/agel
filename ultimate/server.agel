@@ -298,7 +298,8 @@
                                        'statusbar (render-statusbar) "statusbar")
                                'panel (render-panel page) "panel")
                        'dialog (render-dialog page) "dialog")))
-      (title-patch (main-patches acc))))))
+      (let ((acc (region acc 'overlays (render-overlays page) "overlays")))
+      (title-patch (main-patches acc)))))))
 
 (def title-patch (fn (acc)
   (let ((title (page-title (second acc))))
