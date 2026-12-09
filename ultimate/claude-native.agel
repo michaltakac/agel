@@ -286,8 +286,9 @@
                            (or2 (get w 'usage) (dict)))))
             (warm-set! c 'counted (if (= state 'idle) nil (usage-plus (or2 (get w 'counted) (dict)) usage)))
             (def *usage* (cons (list usage (if (= state 'idle) (get-or answer "total_cost_usd" nil) nil) (if (= state 'idle) (get-or answer "duration_api_ms" nil) nil)) *usage*))
-            ; the cost comes with the result, for the whole query: on its last step
-            (def *last-usage* (dict "usage" usage "total_cost_usd" (if (= state 'idle) (get-or answer "total_cost_usd" nil) nil)))
+            ; each step priced from its tokens at list prices, as the original
+            ; shows cost (Claude Code reports it only when the query ends)
+            (def *last-usage* (dict "usage" usage "total_cost_usd" (native-step-cost (conv-model c) usage)))
             (session-answered! c (dict "usage" usage))
             (warm-set! c 'state state)
             (if (= state 'idle) (warm-set! c 'idle-at (clock/epoch-ms)) nil)
@@ -297,6 +298,13 @@
               (def *reply-bytes* (+ *reply-bytes* (size reply)))
               reply)))))))
 
+(def native-step-cost (fn (model usage)
+  (let ((row (find-first (fn (r) (= (car r) (window-id model))) (fold (fn (acc p) (append acc (fifth p))) nil pi-catalog))))
+    (if (nil? row) nil
+        (let ((p (cdr (cdr (cdr row)))))
+          (micro->decimal (/ (+ (* (usage-int (get-or usage "input_tokens" 0)) (car p)) (* (usage-int (get-or usage "output_tokens" 0)) (second p))
+                                (* (usage-int (get-or usage "cache_creation_input_tokens" 0)) (third p)) (* (usage-int (get-or usage "cache_read_input_tokens" 0)) (fourth p)))
+                             1000)))))))
 (def usage-keys (list "input_tokens" "output_tokens" "cache_read_input_tokens" "cache_creation_input_tokens"))
 (def usage-plus (fn (a b) (fold (fn (m k) (assoc m k (+ (usage-int (get-or a k 0)) (usage-int (get-or b k 0))))) (dict) usage-keys)))
 (def usage-minus (fn (a b) (fold (fn (m k) (assoc m k (max2 0 (- (usage-int (get-or a k 0)) (usage-int (get-or b k 0)))))) (dict) usage-keys)))

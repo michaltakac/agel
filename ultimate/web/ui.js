@@ -151,11 +151,30 @@
     g?.querySelectorAll("[name]").forEach((x) => { if (x.type !== "checkbox" || x.checked) fields[x.name] = x.value; });
     post(t.dataset.post, Object.assign(fields, dataArgs(t)));
   });
+  let pendingAnswer = null;
+  function flushAnswer() { if (pendingAnswer) { clearTimeout(pendingAnswer.timer); pendingAnswer.fire(); } }
+  function undoAnswer() { if (pendingAnswer) { clearTimeout(pendingAnswer.timer); pendingAnswer.f.classList.remove("undo"); pendingAnswer = null; } }
+  document.addEventListener("click", (e) => { if (e.target.closest("[data-undo-cancel]")) undoAnswer(); });
+  document.addEventListener("keydown", (e) => {
+    if (!pendingAnswer) return;
+    if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); undoAnswer(); }
+    else if (e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); flushAnswer(); }
+  }, true);
   document.addEventListener("submit", (e) => {
     const f = e.target.closest("form[data-form]"); if (!f) return;
     e.preventDefault();
     const body = Object.fromEntries(new FormData(f));
     if (e.submitter?.name) body[e.submitter.name] = e.submitter.value;
+    // An answer waits 3 s before it goes, as the original's: Esc or Undo
+    // takes it back, Enter or Send again sends it now.
+    if (f.dataset.undo !== undefined) {
+      if (pendingAnswer) { flushAnswer(); return; }
+      const args = Object.assign(dataArgs(f), body);
+      const fire = () => { pendingAnswer = null; f.classList.remove("undo"); post(f.dataset.form, args); };
+      pendingAnswer = { f, fire, timer: setTimeout(fire, 3000) };
+      f.classList.add("undo");
+      return;
+    }
     post(f.dataset.form, Object.assign(dataArgs(f), body));
     if (f.dataset.clear !== undefined) { f.reset(); localStorage.removeItem("draft." + location.search); }
   });
@@ -197,7 +216,49 @@
   window.addEventListener("popstate", () => post("/api/view", params()));
 
   // Elements the server just drew may need the page's touch.
+  // Tabs: a [data-tabs=name] group of .tab[data-tab] buttons shows the
+  // [data-panel-of=name] panel whose data-panel matches; the choice is kept
+  // per tab (sessionStorage) and survives patches. The event log's source
+  // tabs and "errors only" filter its rows the same way.
+  function tabsInit() {
+    document.querySelectorAll("[data-tabs]").forEach((box) => {
+      const name = box.dataset.tabs;
+      const tabs = [...box.querySelectorAll(".tab[data-tab]")].filter((t) => t.closest("[data-tabs]") === box);
+      if (!tabs.length) return;
+      const saved = sessionStorage.getItem("tab." + name);
+      const cur = tabs.some((t) => t.dataset.tab === saved) ? saved : tabs[0].dataset.tab;
+      tabs.forEach((t) => t.classList.toggle("on", t.dataset.tab === cur));
+      document.querySelectorAll('[data-panel-of="' + name + '"]').forEach((p) => { p.hidden = p.dataset.panel !== cur; });
+      if (name === "evsrc") { const ev = $("#events"); if (ev) ev.dataset.show = cur; }
+    });
+    const ev = $("#events"), only = document.querySelector("[data-errors-only]");
+    if (ev && only) { only.checked = sessionStorage.getItem("events.errors") === "1"; ev.classList.toggle("errors-only", only.checked); }
+  }
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest(".tab[data-tab]"); if (!t) return;
+    const box = t.closest("[data-tabs]"); if (!box) return;
+    sessionStorage.setItem("tab." + box.dataset.tabs, t.dataset.tab); tabsInit();
+  });
+  document.addEventListener("change", (e) => {
+    if (e.target.matches("[data-errors-only]")) { sessionStorage.setItem("events.errors", e.target.checked ? "1" : "0"); tabsInit(); }
+  });
+  // Inbox keys, as the original's: j/k move between items, Shift+Enter sends
+  // the current card with its picks, Shift+O opens its branch.
+  let inboxAt = 0;
+  function inboxItems() { return [...document.querySelectorAll(".inbox .inbox-item")]; }
+  function inboxMark() { const it = inboxItems(); it.forEach((x, i) => x.classList.toggle("current", i === inboxAt)); if (it[inboxAt]) it[inboxAt].scrollIntoView({ block: "nearest" }); }
+  document.addEventListener("keydown", (e) => {
+    const items = inboxItems(); if (!items.length) return;
+    const typing = e.target.closest("input, textarea, select, [contenteditable]");
+    if (typing && !(e.shiftKey && e.key === "Enter")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!e.shiftKey && (e.key === "j" || e.key === "k")) { inboxAt = Math.max(0, Math.min(items.length - 1, inboxAt + (e.key === "j" ? 1 : -1))); inboxMark(); e.preventDefault(); }
+    else if (e.shiftKey && e.key === "Enter") { const f = items[Math.min(inboxAt, items.length - 1)].querySelector("form.question"); if (f) { e.preventDefault(); f.requestSubmit(); } }
+    else if (e.shiftKey && (e.key === "O" || e.key === "o")) { const a = items[Math.min(inboxAt, items.length - 1)].querySelector("[data-open-branch]"); if (a) { e.preventDefault(); a.click(); } }
+  });
   function wire() {
+    if (inboxItems().length) { inboxAt = Math.min(inboxAt, inboxItems().length - 1); inboxMark(); }
+    tabsInit();
     const c = $("#composer-text");
     if (c && !c.dataset.wired) { c.dataset.wired = "1"; const d = localStorage.getItem("draft." + location.search); if (d && !c.value) c.value = d; grow(c); }
   }

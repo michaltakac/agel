@@ -210,11 +210,13 @@ is left; missing: not ported):
 
 | Extension | State | Here | Notes |
 |---|---|---|---|
-| agent, sidebar, inbox, system, activity, theme, notices, status-line | done | `web.agel` | Same regions and CSS tokens, dark and light |
+| agent, sidebar, theme, notices, status-line | done | `web.agel` | Same regions and CSS tokens, dark and light |
+| inbox | partial | `web.agel` | "Waiting on you · N · oldest first", each item's agent, branch, kind and wait time, Open in branch, j/k, ⇧↵ to send the picks, ⇧O to open the branch. Only questions are listed (the original also lists proposals and failures); no "Talk it through" |
+| system, activity | done | `web.agel` | Tabs Agents, Shortcuts, UI changes and Instance. Agents: an agent timeline over 30 min, 2 h or 24 h (runs are the spans between a conversation's `ready` records) and the event log with all, events, tools and model sources, errors only and a text filter, read from the last 256 KiB of the journal |
 | conversations, lineage, messages, entries | done | `forest.agel`, `store.agel`, `extensions/summaries.agel` | A summary model writes each branch's title, summary and feature when it starts, when it is steered and when it hands work to a subagent, and an activity line after each final reply, with the original's prompts and limits (80, 420, 32 characters and three words, 160); the sidebar shows the feature, the title, the activity and the summary on hover. The model is `summaryModel` in settings (`off` turns it off), else Claude Haiku through Claude Code, else the conversation's model. The calls run one at a time through a hidden conversation, so each is in the journal. A reply also refreshes the branch's tree-tally abstract (Ask, Diverged, State, Areas, Open) from its original intent and the previous abstract; the Memory surface and `/tally` show it |
 | subagents, workspaces, codemode, coding-tools, prompt, self | done | core | Commits made through `bash` carry `Ultimate-Conversation:` (`extensions/commit-trailer.agel`) |
 | questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel` | |
-| review | done | `web.agel` | Line comments are typed in a prompt box, not an inline editor |
+| review | done | `web.agel` | A picker between uncommitted changes and each branch with a workspace, total and per-file +/− counts, a file list, split or unified layout (kept as a choice). Line comments are typed in a prompt box, not an inline editor |
 | dream | done | `extensions/dream.agel`, `chapters.agel`, `skills/dream` | The original's flow: the two dream automations open "Start dreaming now?" on @ultimate (Start, In 2 hours, Tomorrow 9:00, Skip) and ask it to park a handoff (`dream "park"`), and hold themselves while an ask, a dream or a prepared chapter is pending; Start (or ⌘K Dream…) wakes @ultimate with `[dream.requested]` and the next branch it starts is the dream; once that is concluded, "The dream is done" offers Fall asleep…, @ultimate prepares the next chapter (`dream "prepare"`: name, three learned lines, a handover of at most 12 000 characters, with the open conversations it does not name), and Fall asleep (refused while anything works) builds the seed (memory, open to-dos, open questions, choices, the ids to continue from), takes a final cloud backup when cloud is on (skipped with its reason otherwise), and switches. **Chapters**: one journal per chapter (`<home>/journal.agel` is the first, later ones in `<home>/chapters/<name>/`, listed in `chapters.json`), a switch is `pending-chapter.json` and a restart through the supervisor, the new chapter applies its seed once (conversation and entry ids continue), wakes @ultimate with `[dream.chapter]`, starts its first backup, and shows a morning card with Back to the previous chapter; ⌘K Chapters… lists them with Switch, the status line names a later chapter, and `dream "read"` / `dream "continue"` reach a conversation of another chapter (continued as a branch with a recap). `dream "stats"` and ⌘K Tool stats… report each tool's calls, failures and mean time over the last 7 days, the 20 most frequent errors with their newest conversations, and the tools never called, as the original's `stats` action does. Difference: the original re-creates automations and scripts from the seed; this port's automations are settings, so they carry over by themselves |
 | models | done | `extensions/models.agel`, `extensions/families.agel` | Model and effort per conversation (`⌘M`); subconversations inherit. Model families as the original's: default ("Ultimate"), review, fast, tiny, design and chat built in, more added in the Families dialog (model, thinking, color, remove; the agents and features on each, and pinned definitions); agent definitions name one (`family:`), a `model` pin wins; summaries run on tiny and previews on fast unless assigned elsewhere or pinned (`summaryModel`, `instance.model`); layers from the user's settings, `model-families.json` (this project's entry, the first save also `recent`) and the project's settings; a family whose provider has no login runs the same model id on one that has, else the default family; the model dialog picks a family and the chip names it. A conversation whose model's provider has no login switches when its next input is placed: the same id on a provider with a login (a subscription only to a subscription), else its definition's pin, else the instance's model; with none it keeps the model and says so once (a `model-fallback` record and a system entry). A reply on another model or thinking level than the one before gets a divider (`ran` records only the changes). The catalogue refresh from pi.dev is under Pi's API-key providers |
 | claude-code | done | `model.agel`, `claude-native.agel` | The Claude subscription, as the original's provider drives Claude Code: native tools through an "sdk" MCP server answered over the control protocol, one warm process per conversation, its Claude Code session resumed after restarts and swaps; streams, rate-limit readings for `limits`; its own tools and the user's MCP servers off. Models from every logged-in provider share one picker (`provider/model`) |
@@ -252,6 +254,50 @@ is left; missing: not ported):
 | splash | not needed | | The server answers 70 ms after start |
 | showme | done | `extensions/showme.agel`, `web/showme.js`, `web/showme-runner.js`, `agents/showme*.md` | When a branch with a running preview (the `instance` tool) asks a question: a `showme-brief` conversation rewrites the intent and question, a `showme` conversation with only `browser` and `showme_save` records a route by visible labels, and only a replay on `/?showme=<c>:<call>&verify=<token>` (the same player and in-preview runner a person gets) makes it ready. The card row (preparing, `Show me · N steps`, route changed, preview stopped, or reported), the walkthrough tab (1440 px stage scaled to fit, gliding cursor, ring and dimming, spoken lines, Back, Pause, Forward, Stop, Play, a one-use play grant), popups closed only when marked `data-showme-dismiss`, problems to the branch as notes, and repair of a broken step. The player keeps the original's pacing: a 300 to 700 ms glide at 0.6 ms a pixel, 350 ms on the target before acting, 1.2 s plus 50 ms a character to read a step, and the same waits (30 s for a target, 10 s for a step's expected state, 30 s for the preview, 60 s for an answer). The recorder explores with the `browser` tool's `snapshot` and `act` steps, which share the runner's matcher |
 
+### Side by side with the TypeScript Ultimate
+
+Both UIs were run on the same project (one Python file, Claude Haiku
+through Claude Code) and compared surface by surface. Fixed in this round:
+
+- message times are local (the browser's zone, else `date +%z`), not UTC;
+- the onboarding prompt and the dream prompts show as a labelled divider
+  with the text folded, not as a raw user message; the onboarding prompt
+  names the project, its path, the model with its context window and
+  whether it is a git repository, and the `how-ultimate-works` skill is
+  the original's five-beat walkthrough;
+- the status line's context window comes from the model catalogue (1.0M
+  for Claude Haiku 5.5, not a fixed 200k), cost is priced per step from
+  the catalogue and rounded, and the footer shows tokens in and out;
+- Pause is always in the footer;
+- an answered card drops the sender line; a sent answer can be undone for
+  3 s (Esc undoes, Enter sends at once);
+- Memory has the original's subtitle, empty text and Dream button;
+- Review, System and Inbox as in the table above.
+
+Still different:
+
+- **Confinement** goes further than the original. Pi Durable's `bash`
+  spawns the shell in the working directory with no sandbox, and the port
+  does the same by default. With settings `confineTools: true` (or
+  `ULTIMATE_CONFINE=1`), writes from `bash`, `write` and `edit` are kept
+  to the working directory, the project (so a branch's worktree can still
+  commit) and the temp directories: `bash` runs under `sandbox-exec` on
+  macOS and `bwrap` on Linux, and is refused when neither is installed;
+  `write` and `edit` refuse paths outside those roots or with `..`. Reads
+  and the network stay open, and caches outside the project (npm, pip)
+  cannot be written. `tests/confine.sh` checks it on both seeds on macOS;
+  the `bwrap` path has not been run.
+- Inbox lists questions only; the original also lists proposals and
+  failed runs and has "Talk it through".
+- The footer shows no token rate (↓ tok/s) and no notice of updates to
+  the Ultimate clone.
+- Skills the original ships that the port lacks: archive,
+  integrate-ultimate, adopt-ultimate-setup, and the ones about the
+  original's own TypeScript stack (solid-ui, pi-harness, verify-ui,
+  ui-preview-round, write-extension).
+- "Something else…" on a question card is a free-text option in both;
+  the original's card also offers per-option notes.
+
 ## Tests
 
 `sh ultimate/tests/all.sh` runs every test on one host. Set
@@ -271,6 +317,7 @@ of them:
 | `keep-warm.sh` | Against a stand-in Claude Code on PATH (its native side is Agel, `tests/keep-warm/fake-claude.agel`, run on the seed under test), twice. Native tools: one process for three turns; Ultimate answers its `initialize` and `tools/list` (bash with `command` required) and each `tools/call` with the right result; of a turn's two calls, the second is sent only after the first is answered and is answered from the journal; a reply split over two messages keeps its text. Then call blocks (`claudeNativeTools` false): the later turns resume the session. Both: the first turn starts a session (a UUID); during a slow shell step the ping falls due (`afterMs` 2 s), resumes the session without keeping it (in native mode with the same tools), its usage is counted and it is not in the journal |
 | `reflect.sh` | @ultimate calls `(reflect)` (the overview names its seed, and the Rust checks as skipped on a tree without them) and `(reflect "reflect-overview")` (file, line, source); `(check-language)` passes; a Nim seed whose `*` starts from 2 is refused at "nim seed: conformance", whichever seed Ultimate runs on; put back, the gate passes again. Needs `nim` |
 | `reload.sh` | Under the supervisor, @ultimate edits the to-do tool's empty text and calls `(reload)`: the candidate passes the self-test, the tool is redefined in the running world through `eval` with no swap, the next `(todo list)` answers with the new text, the known-good copy takes the file and `changes.agel` records it; a changed state variable (`*warm-checked*`) is refused with what needs `(restart)` |
+| `confine.sh` | With `ULTIMATE_CONFINE=1`: `write`, `edit` and `bash` write in the working directory and `/tmp`; a write outside, a `..` path, an edit outside and a `bash` write outside are refused or blocked by the sandbox, while `bash` still reads outside. Skipped when neither `sandbox-exec` nor `bwrap` is installed |
 | `host-swap.sh` | Under the supervisor, on a copy of the seed's source: @ultimate edits the host and calls `(rebuild-host)`; the rebuilt host passes the corpus and the self-test and the core's own process is then the new binary. A host whose `*` starts from 2 builds but is refused by the corpus, one that does not compile is refused at build, and the conversation finishes on generation 1. About 7 s on Rust, 5 s on Nim |
 | `events-test.agel` (40 checks) | The event words on each host: processes, an open stdin written in order and past a pipe's buffer, sockets, `io/wait`, UTF-8 cuts and invalid bytes, 1 MB in and out, closing twice |
 | `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal |

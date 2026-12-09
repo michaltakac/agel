@@ -350,8 +350,12 @@
 (def page-conv (fn (body page) (or2 (arg-int body "conversation") (or2 (get page 'view) *standing*))))
 
 (def onboarding-prompt (fn ()
-  (str (list "[onboarding] The user just opened Ultimate in " (basename *project*)
-             ". Read the how-ultimate-works skill and walk them through it."))))
+  (let ((model (conv-model *standing*)))
+    (str (list "[onboarding] The user just opened Ultimate in " (basename *project*)
+               ". Read the how-ultimate-works skill and walk them through it.\n"
+               "Project: " (basename *project*) "\nPath: " *project* "\n"
+               "Model: " (if (= model "") "default" model) " (context window " (context-window model) " tokens)\n"
+               "Git repository: " (if (fs/exists? (path-join *project* ".git")) "yes" "no"))))))
 
 (def start-onboarding (fn ()
   (choose! "onboarded" #t)

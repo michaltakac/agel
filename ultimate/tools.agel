@@ -24,6 +24,43 @@
   (let ((p (if (starts-with? path "@") (text-after path "@") path)))
     (if (starts-with? p "/") p (path-join (get ctx 'cwd) p)))))
 
+;; ---- confinement (off by default, as in the original, whose bash runs
+;; as the user in its working directory): with settings `confineTools` or
+;; ULTIMATE_CONFINE=1, writes from bash, write and edit are kept to the
+;; working directory, the project and the temp directories. bash runs under
+;; sandbox-exec on macOS and bwrap on Linux; with neither it is refused.
+;; Reads and the network stay open.
+(def confined? (fn () (or2 (if (= (type-of *settings*) 'map) (= (get *settings* "confineTools") #t) #f) (= (env/get "ULTIMATE_CONFINE") "1"))))
+(def real-dir (fn (dir)
+  (let ((r (proc/run (list "sh" "-c" "pwd -P") dir nil 5000)))
+    (if (= (get r 'code) 0) (text/trim (get r 'out)) dir))))
+(def write-roots (fn (ctx)
+  (dedupe (filter (fn (d) (if d (not (= d "")) #f))
+                  (list (real-dir (get ctx 'cwd)) (real-dir *project*) (get ctx 'cwd) *project* "/tmp" "/private/tmp" "/private/var/folders" "/dev" (env/get "TMPDIR"))))))
+(def under-dir? (fn (path dir)
+  (let ((d (if (ends-with? dir "/") (text-slice dir 0 (- (size dir) 1)) dir)))
+    (or2 (= path d) (starts-with? path (cat d "/"))))))
+(def path-allowed? (fn (ctx path)
+  (if (not (confined?)) #t
+      (if (contains? (cat path "/") "/../") #f
+          (some? (find-first (fn (d) (under-dir? path d)) (write-roots ctx)))))))
+(def outside-message (fn (path) (say (list "Refused: " path " is outside the project (tools are confined to the working directory, the project and the temp directories)"))))
+(def sb-quote (fn (t) (cat "\"" (cat (text/replace-all (text/replace-all t "\\" "\\\\") "\"" "\\\"") "\""))))
+(def bash-argv (fn (ctx command)
+  (if (not (confined?)) (list "/bin/sh" "-c" command)
+      (let ((roots (write-roots ctx)))
+        (if (fs/exists? "/usr/bin/sandbox-exec")
+            (list "/usr/bin/sandbox-exec" "-p"
+                  (str (list "(version 1)(allow default)(deny file-write*)(allow file-write*"
+                             (str (map-list (fn (d) (cat " (subpath " (cat (sb-quote d) ")"))) roots))
+                             " (literal \"/dev/null\"))"))
+                  "/bin/sh" "-c" command)
+            (if (= 0 (get (proc/run (list "sh" "-c" "command -v bwrap") nil nil 5000) 'code))
+                (append (list "bwrap" "--ro-bind" "/" "/" "--dev" "/dev" "--proc" "/proc")
+                        (append (flatten1 (map-list (fn (d) (list "--bind-try" d d)) (filter (fn (d) (not (member? d (list "/dev")))) roots)))
+                                (list "--chdir" (get ctx 'cwd) "/bin/sh" "-c" command)))
+                nil))))))
+
 (def arg-text (fn (args index name)
   (let ((v (nth args index)))
     (if (= (type-of v) 'string) v (signal 'tool/arguments (say (list name " needs text as argument " (+ index 1))))))))
@@ -47,8 +84,9 @@
 (deftool "write" #f "- (write path content): create or overwrite a file."
   (fn (ctx args)
     (let ((path (resolve-path ctx (arg-text args 0 "write"))) (content (arg-text args 1 "write")))
-      (fs/write path content)
-      (ok (say (list "Wrote " (size content) " bytes to " path))))))
+      (if (not (path-allowed? ctx path)) (fail (outside-message path))
+          (begin (fs/write path content)
+                 (ok (say (list "Wrote " (size content) " bytes to " path))))))))
 
 ; ---- edit
 
@@ -78,12 +116,13 @@
   (fn (ctx args)
     (let ((path (resolve-path ctx (arg-text args 0 "edit"))))
       (let ((text (fs/read path)))
+        (if (not (path-allowed? ctx path)) (fail (outside-message path))
         (if (nil? text) (fail (cat "No such file: " path))
             (with-handler (tool/edit problem) (fail (get problem 'message))
               (let ((spots (sort-by car (edit-locate text (edit-pairs args) path))))
                 (let ((result (edit-apply text spots 0 nil)))
                   (fs/write path result)
-                  (ok (say (list "Edited " path ": " (count spots) " replacement(s)")))))))))))
+                  (ok (say (list "Edited " path ": " (count spots) " replacement(s)"))))))))))))
 
 ; ---- bash
 
@@ -95,10 +134,12 @@
   (fn (ctx args)
     (let ((command (arg-text args 0 "bash"))
           (seconds (or2 (second args) (get-or *settings* "bashTimeoutSeconds" 600))))
-      (let ((h (proc/spawn (list "/bin/sh" "-c" command) (get ctx 'cwd) nil)) (call (get ctx 'call))
-            (deadline (+ (clock/ms) (* seconds 1000))))
-        (def *tool-live* (assoc *tool-live* call ""))
-        (pending (dict 'handle h 'poll (fn () (bash-poll ctx h call seconds deadline))))))))
+      (let ((argv (bash-argv ctx command)))
+        (if (nil? argv) (fail "Refused: tools are confined, and neither sandbox-exec nor bwrap is installed to confine bash")
+            (let ((h (proc/spawn argv (get ctx 'cwd) nil)) (call (get ctx 'call))
+                  (deadline (+ (clock/ms) (* seconds 1000))))
+              (def *tool-live* (assoc *tool-live* call ""))
+              (pending (dict 'handle h 'poll (fn () (bash-poll ctx h call seconds deadline))))))))))
 
 (def bash-poll (fn (ctx h call seconds deadline)
   (let ((chunk (proc/read h)))
