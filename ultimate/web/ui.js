@@ -75,10 +75,10 @@
   // ---- the event stream
   function connect() {
     const es = new EventSource("/events" + location.search);
-    es.addEventListener("hello", (e) => { stream = e.data; $("#statusbar")?.classList.remove("offline"); });
+    es.addEventListener("hello", (e) => { stream = e.data; document.documentElement.dataset.live = "1"; $("#statusbar")?.classList.remove("offline"); });
     es.addEventListener("patch", (e) => apply(e.data));
     es.addEventListener("heartbeat", () => {});
-    es.onerror = () => { $("#statusbar")?.classList.add("offline"); const l = $("#conn-label"); if (l) l.textContent = "reconnecting…"; };
+    es.onerror = () => { delete document.documentElement.dataset.live; $("#statusbar")?.classList.add("offline"); const l = $("#conn-label"); if (l) l.textContent = "reconnecting…"; };
   }
 
   // ---- client-only actions

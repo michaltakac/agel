@@ -31,7 +31,18 @@
 
   // Waits for the step's control; closes an onboarding or palette popup in
   // the way (data-showme-dismiss), and breaks the step on any other popup.
+  // The surface first: a step acts through the page's event stream, so
+  // nothing happens until the stream says hello.
+  async function live() {
+    const until = Date.now() + 15000
+    while (document.documentElement.dataset.live !== '1') {
+      if (Date.now() > until) return false
+      await sleep(80)
+    }
+    return true
+  }
   async function locate(step, report) {
+    if (!(await live())) return { reason: 'the preview page never connected to its server' }
     if (step.action === 'send') {
       const box = document.querySelector('#composer-text')
       if (!box) return { reason: 'there is no message box on the page' }
