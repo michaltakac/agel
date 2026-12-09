@@ -1,7 +1,7 @@
 ; browser: look at pages with headless Chrome. `screenshot` saves a PNG of a
-; URL (Ultimate's own UI included) under the state directory; the Reel
-; surface shows the screenshots a conversation took as a slideshow.
-(defextension "browser" "screenshot: a PNG of a page from headless Chrome; the Reel surface plays them back." #t)
+; URL (Ultimate's own UI included) under the state directory; the reel
+; extension plays a question's screenshots as a slideshow.
+(defextension "browser" "screenshot: a PNG of a page from headless Chrome; the reel on a question plays them back." #t)
 
 (def chrome-path (fn ()
   (find-first (fn (p) (= 0 (get (proc/run (list "test" "-x" p) nil nil 2000) 'code)))
@@ -19,7 +19,7 @@
                            (str (list "--window-size=" (or2 (second args) 1280) "," (or2 (third args) 800))) "--virtual-time-budget=4000" url)
                      nil nil
                      (fn (out err code)
-                       (if (some? (fs/size file)) (ok (str (list "Saved " file " (" (kilo (fs/size file)) "B). It shows in the Reel surface.")))
+                       (if (some? (fs/size file)) (ok (str (list "Saved " file " (" (kilo (fs/size file)) "B). Questions you ask next show it in their reel.")))
                            (fail (cat "Chrome did not save a screenshot: " (clip err 600)))))))))))
 (grant "screenshot" 'all)
 
@@ -27,12 +27,6 @@
 ; base64 data URIs (made by the system's base64), the newest twelve.
 (def png-data-uri (fn (file)
   (cat "data:image/png;base64," (text/replace-all (text/trim (get (proc/run (list "base64" "-i" file) nil nil 10000) 'out)) "\n" ""))))
-(defsurface "reel" (fn (page)
-  (let ((files (take (reverse (sort-by (fn (x) x) (filter (fn (f) (ends-with? f ".png")) (or2 (fs/list (shots-dir)) nil)))) 12)))
-    (surface-main "reel"
-               (if (empty? files) "<div class=\"muted\">No screenshots yet. Agents take them with (screenshot url).</div>"
-                   (str (list "<div class=\"reel\">" (str (map-list (fn (f) (str (list "<figure><img src=\"" (png-data-uri (path-join (shots-dir) f)) "\"><figcaption>" (e f) "</figcaption></figure>"))) files)) "</div>")))))))
-(defcss ".reel{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px} .reel img{width:100%;border:1px solid var(--border);border-radius:8px} .reel figcaption{font-size:11px;color:var(--muted-foreground)}")
 
 ; ---- browser: drive a fresh page step by step
 ;
@@ -168,7 +162,7 @@
                       (let ((end (text/find line "\"" (+ at 8))))
                         (proc/run (list "sh" "-c" (cat "base64 -d > " (sh-quote file))) nil (text-slice line (+ at 8) end) 30000))
                       nil)
-                  (browser-close call (assoc st 'lines (append (get st 'lines) (list (if (some? (fs/size file)) (str (list "Screenshot: " file " (" (kilo (fs/size file)) "B), in the Reel surface.")) "No screenshot."))))))
+                  (browser-close call (assoc st 'lines (append (get st 'lines) (list (if (some? (fs/size file)) (str (list "Screenshot: " file " (" (kilo (fs/size file)) "B), in the reel of your next question.")) "No screenshot."))))))
             (if (= phase 'close)
                 (begin (def *bst* (dissoc *bst* call))
                        (list (browser-report st) (get st 'failed)))

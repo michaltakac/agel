@@ -247,6 +247,16 @@
 (def *card-rows* nil)
 (def defcardrow (fn (f) (def *card-rows* (append *card-rows* (list (owned f))))))
 (def card-rows (fn (c id) (ext-render (live-fns *card-rows*) (list c id))))
+; (defcardextra (fn (c call-id) html)): a row inside a question card, above its footer (the reel chip).
+(def *card-extras* nil)
+(def defcardextra (fn (f) (def *card-extras* (append *card-extras* (list (owned f))))))
+(def card-extras (fn (c id) (ext-render (live-fns *card-extras*) (list c id))))
+; (deflandingextra (fn (branch) html)): a row on a landing card (the branch's reel).
+(def *landing-extras* nil)
+(def deflandingextra (fn (f) (def *landing-extras* (append *landing-extras* (list (owned f))))))
+;; the branch a "#N landed on …" line names, or nil
+(def landed-branch (fn (line) (if (starts-with? line "#") (let ((sp (text/find line " " 0))) (if sp (text->int (text-slice line 1 sp)) nil)) nil)))
+(def landing-extras (fn (line) (let ((b (landed-branch line))) (if (nil? b) "" (ext-render (live-fns *landing-extras*) (list b))))))
 (def question-card (fn (c call result)
   (cat (question-card-body c call result) (card-rows c (car call)))))
 (def question-card-body (fn (c call result)
@@ -254,7 +264,7 @@
     (if (some? result)
         (str (list "<div data-ui=\"message-card-body\" class=\"answered mt-3 overflow-hidden rounded-lg border border-border/70 bg-card/60\"><div class=\"px-3 py-2.5\">"
                    "<div class=\"flex items-center gap-2 font-mono text-[11px] text-muted-foreground\">" (icon "corner-down-right" "size-3 text-brand/70") "You answered</div>"
-                   "<div class=\"markdown mt-1.5 rounded-md border border-border/70 bg-secondary/60 px-3 py-2 text-[13px] leading-relaxed\">" (md (strip-sender (text-of (third result)))) "</div></div></div>"))
+                   "<div class=\"markdown mt-1.5 rounded-md border border-border/70 bg-secondary/60 px-3 py-2 text-[13px] leading-relaxed\">" (md (strip-sender (text-of (third result)))) "</div></div>" (card-extras c id) "</div>"))
         (str (list
           "<form class=\"question mt-3 overflow-hidden rounded-lg border border-border/70 bg-card/60\" data-ui=\"message-card-body\" data-undo data-form=\"/api/answer\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) ">"
           "<div data-questions-card><div class=\"flex items-center gap-2 px-3 pt-2.5 pb-1 font-mono text-[11px] text-muted-foreground\">" (icon "message-circle-question-mark" "size-3.5 text-brand")
@@ -271,6 +281,7 @@
           "<button type=\"button\" title=\"Close it without an answer; the agent gets a note\" data-post=\"/api/dismiss\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) " class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\">Dismiss</button>"
           "<button type=\"button\" data-undo-cancel class=\"undo-btn inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\">Undo</button>"
           "<button class=\"send-btn inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 bg-primary text-primary-foreground hover:bg-primary/90 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 relative isolate touch-manipulation overflow-hidden select-none [-webkit-touch-callout:none] max-md:h-11 max-md:px-4\" title=\"Send with a moment to undo\">Send</button></span></div></div>"
+          (card-extras c id)
           "<footer class=\"flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 px-3 py-1.5 font-mono text-[11px] text-muted-foreground\"><span class=\"rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300\">awaiting your reply</span></footer></form>"))))))
 
 (def draft-of (fn (call) (get (map-of 'drafts) call)))
@@ -402,7 +413,8 @@
         (let ((text (text-of (car p))))
           (str (list "<div class=\"card entry " (if (contains? (first-line text) "landed") "landed" "report") "\"" (attr "id" id) "><div class=\"card-head\">"
                      (if (contains? (first-line text) "landed") "✓ " "↗ ") (e (first-line text)) (entry-meta (entry-id entry) "") "</div>"
-                     "<div class=\"card-body md\">" (md (text-after-line text)) "</div></div>")))
+                     "<div class=\"card-body md\">" (md (text-after-line text)) "</div>"
+                     (if (contains? (first-line text) "landed") (landing-extras (first-line text)) "") "</div>")))
     (if (= role 'tally)
         (str (list "<div class=\"entry tally mono\"" (attr "id" id) " style=\"font-size:12px\">" (md (text-of (car p))) "</div>"))
     (if (= role 'system)
@@ -892,7 +904,12 @@
 
 ; ---- right panel
 
+;; The panel sits beside the conversation only, as in the original:
+;; Inbox, System, Review and Memory use the full width.
 (def render-panel (fn (page)
+  (if (member? (or2 (get page 'surface) "agent") '("inbox" "system" "review" "memory")) "<aside id=\"panel\" hidden></aside>"
+      (render-panel-now page))))
+(def render-panel-now (fn (page)
   (let ((tab (or2 (get page 'panel) "todos")) (c (get page 'view)))
     (str (list "<aside id=\"panel\"><nav class=\"panel-tabs\">"
                (str (map-list (fn (t) (str (list "<a href=\"#\" data-post=\"/api/panel\"" (attr "data-arg-tab" (car t)) (if (= tab (car t)) " class=\"on\"" "") ">" (second t) "</a>")))
@@ -986,6 +1003,10 @@
 (def token-rate-now (fn ()
   (let ((now (clock/epoch-ms)) (evs (activity-events (activity-records))))
     (/ (fold (fn (acc ev) (if (if (= (fourth ev) "usage") (< (- now (car ev)) 30000) #f) (+ acc (or2 (text->int (car (text/split (text-after (fifth ev) " ↓") " "))) 0)) acc)) 0 evs) 30))))
+;; status items sorted by rank, then name (a stable sort keeps
+;; registration order within one extension)
+(def status-row (fn (entries)
+  (ext-render (map-list third (sort-by car (sort-by second entries))) nil)))
 (def render-statusbar (fn ()
   (let ((working (count (filter busy? (conv-ids)))) (armed (count (filter automation-on? (automations)))))
     (str (list "<footer id=\"statusbar\" data-ui=\"status-line\" class=\"status-line flex h-7 shrink-0 items-center gap-4 overflow-hidden border-t border-border/70 bg-sidebar px-3 font-mono text-[11.5px] text-muted-foreground\">"
@@ -994,10 +1015,10 @@
                "<span aria-label=\"Running agents\" class=\"tabular-nums\">" working " agent" (if (= working 1) "" "s") "</span>"
                "<span aria-label=\"Global spend\" title=\"Tokens in and out and spend at list prices, all conversations\">↑" (kilo (total-usage car)) " ↓" (kilo (total-usage second)) " " (dollars (total-cost)) "</span></div>"
                "<div class=\"flex shrink-0 items-center gap-3 whitespace-nowrap\">"
-               (ext-render (live-fns *status-items*) nil)
-               (if (= armed 0) "" (str (list "<a href=\"#\" data-post=\"/api/panel?tab=automations\" title=\"" armed " armed\" class=\"" status-chip-class "\"><span class=\"inline-block size-1.5 shrink-0 rounded-full bg-success\"></span>" armed " automation" (if (= armed 1) "" "s") "</a>")))
-               (let ((q (count (st 'queue)))) (if (= q 0) "" (say (list "<span>" q " landing</span>"))))
-               "<span class=\"flex items-center gap-1.5\"><span class=\"live-dot size-1.5 rounded-full bg-success\"></span><span id=\"conn-label\">live</span><span class=\"text-muted-foreground/70\">gen " (generation) "</span></span>"
+               (status-row (append (status-entries)
+                                   (list (list -20 "automations" (fn () (if (= armed 0) "" (str (list "<a href=\"#\" data-post=\"/api/panel?tab=automations\" title=\"" armed " armed\" class=\"" status-chip-class "\"><span class=\"inline-block size-1.5 shrink-0 rounded-full bg-success\"></span>" armed " automation" (if (= armed 1) "" "s") "</a>")))))
+                                         (list 0 "landing" (fn () (let ((q (count (st 'queue)))) (if (= q 0) "" (say (list "<span>" q " landing</span>"))))))
+                                         (list 0 "status-line" (fn () (str (list "<span class=\"flex items-center gap-1.5\"><span class=\"live-dot size-1.5 rounded-full bg-success\"></span><span id=\"conn-label\">live</span><span class=\"text-muted-foreground/70\">gen " (generation) "</span></span>")))))))
                "</div></footer>")))))
 
 ; ---- palette, dialogs, keys

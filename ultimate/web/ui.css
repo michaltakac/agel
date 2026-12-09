@@ -237,3 +237,6 @@ details[open] > summary > .lucide-chevron-right { rotate: 90deg; }
 .dialog.popover-card select { max-width: 11rem; }
 .dialog.popover-card .steps-box { margin-top: 8px; }
 [data-scale] .q-opt:has(input:checked) { border-color: var(--brand); background: var(--brand); color: var(--brand-foreground); }
+.shell:has(> #panel[hidden]) { grid-template-columns: var(--sidebar-width) 1fr 0; }
+.shell:has(> #panel[hidden]):has(> #sidebar[hidden]), .shell.no-sidebar:has(> #panel[hidden]) { grid-template-columns: 0 1fr 0; }
+#panel[hidden] { display: none; }

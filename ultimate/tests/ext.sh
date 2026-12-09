@@ -96,7 +96,18 @@ open_stream "$work/one.events"
 for t in extensions info tasks secrets instances; do post /api/panel "{\"tab\": \"$t\"}"; done
 for d in model goal context setup shortcuts projects; do post /api/dialog "{\"name\": \"$d\"}"; done
 post /api/dialog '{"name": ""}'
-post /api/view '{"surface": "reel"}'
+post /api/view '{"surface": "inbox"}'
+# reel: a stored frame comes back as a data URI; anything outside the screenshots folder does not
+mkdir -p "$work/one-home/screenshots"
+printf '\211PNG\r\n\032\n' > "$work/one-home/screenshots/c2-1.png"
+frame=$(curl -s -H 'Content-Type: application/json' -d '{"f": "c2-1.png"}' "$url/api/reel-frame")
+expect "$frame" '"src":"data:image/png;base64,iVBORw0KGgo' "reel frame"
+code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"f": "../user/settings.json"}' "$url/api/reel-frame")
+[ "$code" = 404 ] || fail "reel frame outside the screenshots folder answered $code"
+expect "$(curl -s "$url/reel.js")" 'data-reel-chip' "reel player script"
+code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"conversation": 9999}' "$url/api/reel-branch")
+[ "$code" = 404 ] || fail "the reel of a missing branch answered $code"
+expect "$(curl -s -H 'Content-Type: application/json' -d '{"conversation": 2}' "$url/api/reel-branch")" '"earlier":0' "branch reel"
 post /api/view '{"surface": "agent", "conversation": "2"}'
 sleep 0.5
 grep -q 'extension render\|extension hook' "$work/one.out" && fail "an extension failed to render"

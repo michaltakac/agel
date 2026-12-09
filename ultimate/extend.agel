@@ -98,7 +98,16 @@
 (def *status-items* nil)
 (def defstatus (fn (render) (def *status-items* (append *status-items* (list (owned render))))))
 ; A status item shown even while its extension is off (its control turns it back on).
-(def defstatus-always (fn (render) (def *status-items* (append *status-items* (list (list nil render))))))
+(def defstatus-always (fn (render) (def *status-items* (append *status-items* (list (list nil render *current-ext*))))))
+;; The status line's order, as the original's slot orders: lower first,
+;; then by extension name; extensions not listed sit at 0.
+(def *status-ranks* (dict "dream" -100 "pause" -30 "automations" -20 "mcp" -20 "update" -20
+                          "keep-warm" -10 "limits" -10 "push" -10 "sounds" -10 "tailscale" -5 "self" 10))   ; tenths
+(def status-rank (fn (name) (get-or *status-ranks* name 0)))
+;; (rank name render) for every status item that shows now
+(def status-entries (fn ()
+  (map-list (fn (x) (let ((name (if (car x) (car x) (third x)))) (list (status-rank name) (or2 name "") (second x))))
+            (filter (fn (x) (ext-on? (car x))) *status-items*))))
 
 (def *composer-buttons* nil)
 (def defcomposer (fn (render) (def *composer-buttons* (append *composer-buttons* (list (owned render))))))

@@ -54,6 +54,7 @@ extensions/limits.agel
 extensions/fast.agel
 extensions/web-tools.agel
 extensions/browser.agel
+extensions/reel.agel
 extensions/attachments.agel
 extensions/instance.agel
 extensions/update.agel

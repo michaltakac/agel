@@ -1,0 +1,143 @@
+; reel: the screenshots a branch and its subagents took, played as a short
+; full-screen slideshow beside the question it asks you, as the original's
+; Reel extension. A "Watch the reel" chip sits on every question card with at
+; least two frames; the player autoplays with a crossfade, steps on the left
+; and right thirds (or ←/→, a swipe), pauses on the middle (or Space), has a
+; filmstrip and a remembered speed, and shows the question's card on its last
+; frame. Nothing is stored: frames are read from the transcripts on each render.
+(defextension "reel" "Plays the screenshots a branch and its subagents took as a short full-screen slideshow, beside the question it asks you." #t)
+
+(def *reel-max* 40)
+
+;; the conversation and every conversation it owns, down the tree
+(def reel-tree (fn (root)
+  (cons root (filter (fn (x) (if (= x root) #f (reel-under? x root 0))) (conv-ids)))))
+(def reel-under? (fn (x root depth)
+  (if (< 20 depth) #f
+      (let ((up (or2 (conv-field x 'owner) (conv-field x 'parent))))
+        (if (nil? up) #f (if (= up root) #t (reel-under? up root (+ depth 1))))))))
+
+;; the call form for a call id among a conversation's assistant entries
+(def reel-call-form (fn (c id)
+  (let ((hit (find-first (fn (en) (if (= (entry-role en) 'assistant) (some? (find-first (fn (call) (= (car call) id)) (second (entry-payload en)))) #f)) (entries-of c))))
+    (if hit (second (find-first (fn (call) (= (car call) id)) (second (entry-payload hit)))) nil))))
+
+;; a frame's label from the call's own arguments: its URL, width, last step
+(def reel-step (fn (name form)
+  (if (nil? form) name
+      (let ((args (cdr form)))
+        (let ((url (if (= (type-of (car args)) 'string) (car args) ""))
+              (width (if (= name "screenshot") (if (= (type-of (second args)) 'int) (cat (int->text (second args)) " px") "") ""))
+              (last-step (if (= name "browser") (let ((steps (filter (fn (s) (= (type-of s) 'list)) (cdr args)))) (if (empty? steps) nil (last steps))) nil)))
+          (let ((step (if (nil? last-step) ""
+                          (let ((s (if (= (car last-step) 'list) (cdr last-step) last-step)))
+                            (let ((kind (text-of (car s))) (value (second s)))
+                              (if (member? kind '("click" "press")) (str (list kind " \"" (text-of value) "\""))
+                              (if (= kind "fill") (str (list "fill \"" (text-of value) "\""))
+                              (if (= kind "until") "after the turn"
+                                  kind))))))))
+            (let ((parts (filter (fn (p) (not (= p ""))) (list url width step))))
+              (if (empty? parts) name (text/join parts " · ")))))))))
+
+;; the PNG a screenshot or browser result names, or nil
+(def reel-file-of (fn (text)
+  (let ((dir (cat (shots-dir) "/")))
+    (let ((at (text/find text dir 0)))
+      (if (nil? at) nil
+          (let ((end (text/find text ".png" at)))
+            (if (nil? end) nil (text-slice text at (+ end 4)))))))))
+
+;; shots in one conversation with entry ids in (from, to]: (entry file agent step)
+(def reel-shots (fn (c from to)
+  (let ((agent (cat "@" (or2 (conv-field c 'agent) "agent"))))
+    (fold (fn (acc en)
+            (let ((id (entry-id en)) (p (entry-payload en)))
+              (if (if (= (entry-role en) 'tool) (if (< from id) (if (nil? to) #t (<= id to)) #f) #f)
+                  (if (member? (second p) '("screenshot" "browser"))
+                      (let ((file (reel-file-of (text-of (third p)))))
+                        (if (nil? file) acc
+                            (append acc (list (list id file agent (reel-step (second p) (reel-call-form c (car p))))))))
+                      acc)
+                  acc)))
+          nil (entries-of c)))))
+
+;; identical images in a row collapse into one frame marked ×N
+(def reel-sums (fn (files)
+  (if (empty? files) (dict)
+      (let ((out (get (proc/run (cons "cksum" files) nil nil 10000) 'out)))
+        (fold (fn (acc line) (let ((w (text/split line " "))) (if (< 2 (count w)) (assoc acc (text/join (drop w 2) " ") (cat (car w) (cat ":" (second w)))) acc)))
+              (dict) (lines (or2 out "")))))))
+(def reel-collapse (fn (shots)
+  (let ((sums (reel-sums (filter (fn (f) (some? (fs/size f))) (map-list second shots)))))
+    (reverse (fold (fn (acc s)
+                     (let ((sum (get-or sums (second s) (second s))))
+                       (if (if (not (empty? acc)) (= (get (car acc) 'sum) sum) #f)
+                           (cons (assoc (car acc) 'count (+ 1 (get (car acc) 'count))) (cdr acc))
+                           (cons (dict 'entry (car s) 'file (second s) 'agent (third s) 'step (fourth s) 'count 1 'sum sum) acc))))
+                   nil (sort-by car shots))))))
+
+;; the window a question's reel covers: after the conversation's previous
+;; question up to the entry that asks this one
+(def reel-asks (fn (c)
+  (filter some? (map-list (fn (en) (if (= (entry-role en) 'assistant)
+                                       (let ((ids (map-list car (filter (fn (call) (if (= (type-of (second call)) 'list) (= (text-of (car (second call))) "ask") #f)) (second (entry-payload en))))))
+                                         (if (empty? ids) nil (list (entry-id en) ids)))
+                                       nil))
+                          (entries-of c)))))
+(def reel-window (fn (c call)
+  (let ((asks (reel-asks c)))
+    (let ((at (find-first (fn (a) (member? call (second a))) asks)))
+      (if (nil? at) nil
+          (let ((before (filter (fn (a) (< (car a) (car at))) asks)))
+            (list (if (empty? before) 0 (car (last before))) (car at))))))))
+
+;; (frames earlier) for a question, or for a whole branch when call is nil
+(def reel-frames (fn (c call)
+  (let ((w (if (nil? call) (list 0 nil) (reel-window c call))))
+    (if (nil? w) (list nil 0)
+        (let ((frames (reel-collapse (fold (fn (acc x) (append acc (reel-shots x (car w) (second w)))) nil (reel-tree c)))))
+          (let ((n (count frames)))
+            (if (< *reel-max* n) (list (drop frames (- n *reel-max*)) (- n *reel-max*)) (list frames 0))))))))
+
+(def reel-json (fn (c frames earlier)
+  (json-emit (dict "title" (or2 (conv-title c) (cat "#" (int->text c))) "earlier" earlier
+                   "frames" (map-list (fn (f) (dict "f" (basename (get f 'file)) "agent" (get f 'agent) "step" (get f 'step)
+                                                    "count" (get f 'count) "missing" (nil? (fs/size (get f 'file)))))
+                                      frames)))))
+
+(def reel-peek (fn (f) (str (list "<span class=\"block h-9 w-14 shrink-0 overflow-hidden rounded-sm border border-border/60 bg-terminal\"><img alt=\"\" class=\"size-full object-cover object-top\" data-reel-thumb decoding=\"async\"" (attr "data-f" (basename (get f 'file))) "></span>"))))
+
+;; the chip inside a question card
+(defcardextra (fn (c call)
+  (let ((r (reel-frames c call)))
+    (let ((frames (car r)) (earlier (second r)))
+      (if (< (count frames) 2) ""
+          (str (list "<button type=\"button\" class=\"group/reel flex h-auto w-full justify-start gap-2.5 border-t border-border/60 px-3 py-2 text-left font-mono text-[11px] font-normal whitespace-normal text-muted-foreground transition-colors hover:bg-muted/40\" data-reel-chip"
+                     (attr "aria-label" (cat "Watch the reel for message #" call)) (attr "data-reel" (reel-json c frames earlier)) (attr "data-reel-card" call) ">"
+                     "<span class=\"flex shrink-0 gap-1\">" (str (map-list reel-peek (take frames 3))) "</span>"
+                     "<span class=\"flex min-w-0 flex-col gap-0.5\"><span class=\"flex items-center gap-1.5 text-foreground/90 group-hover/reel:text-foreground\">" (icon "play" "size-3 fill-current text-brand") "Watch the reel</span>"
+                     "<span class=\"truncate\">" (count frames) " screenshots" (if (< 0 earlier) (cat " · +" (cat (int->text earlier) " earlier")) "") "</span></span></button>")))))))
+
+;; one frame's image as a data URI; only files in the screenshots folder
+(defpostroute "/api/reel-frame" (fn (request)
+  (let ((f (let ((b (with-handler (* p) nil (json-parse (get request 'body))))) (if (= (type-of b) 'map) (text-of (get-or b "f" "")) ""))))
+    (if (if (slug-file? f) (some? (fs/size (path-join (shots-dir) f))) #f)
+        (json-response 200 (dict "src" (png-data-uri (path-join (shots-dir) f))))
+        (json-response 404 (dict "error" "This screenshot is no longer stored."))))))
+(def slug-file? (fn (f) (if (ends-with? f ".png") (if (< 4 (size f)) (slug-bytes-from? f 0) #f) #f)))
+(def slug-bytes-from? (fn (f i) (if (<= (size f) i) #t (let ((b (text-byte f i))) (if (if (alnum-ish? b) #t (member? b '(45 46 95))) (slug-bytes-from? f (+ i 1)) #f)))))
+
+(defroute "/reel.js" (fn (request) (response 200 "text/javascript; charset=utf-8" (fs/read (path-join *clone* "web/reel.js")) nil)))
+(defclient "(() => { const s = document.createElement('script'); s.src = '/reel.js'; document.head.appendChild(s); })();")
+;; on a landing card: the branch's whole reel, loaded when asked for
+(deflandingextra (fn (b)
+  (if (nil? (conv-field b 'title)) ""
+      (str (list "<div class=\"px-3 pb-2\"><button type=\"button\" class=\"flex items-center gap-1.5 text-[11px] font-normal text-muted-foreground hover:text-foreground\" data-reel-branch"
+                 (attr "data-arg-conversation" b) (attr "aria-label" (cat "Watch the reel for branch #" (int->text b))) ">"
+                 (icon "film" "size-3 text-brand") "<span>Watch the branch's reel</span></button></div>")))))
+(defpostroute "/api/reel-branch" (fn (request)
+  (let ((b (let ((j (with-handler (* p) nil (json-parse (get request 'body))))) (if (= (type-of j) 'map) (get-or j "conversation" nil) nil))))
+    (let ((c (if (= (type-of b) 'string) (text->int b) b)))
+      (if (if (= (type-of c) 'int) (member? c (conv-ids)) #f)
+          (let ((r (reel-frames c nil))) (response 200 "application/json" (reel-json c (car r) (second r)) nil))
+          (json-response 404 (dict "error" "No such branch")))))))
