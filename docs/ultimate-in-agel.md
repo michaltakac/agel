@@ -467,17 +467,28 @@ onboarding off. Four runs; 20 turns per kind in each.
 
 | Median of 4 runs (range) | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Boot: spawn until `GET /` answers | 327 ms (284–338) | 272 ms (266–276) | 6 801 ms (6 725–7 648) |
-| Memory footprint of the process tree, idle | 24.2 MiB (24.2–24.5) | 21.9 MiB (21.7–22.0) | 491 MiB (487–492) |
-| … after the 40 turns | 19.0 MiB (18.6–19.4) | 16.3 MiB (16.1–16.7) | 490 MiB (488–492) |
-| Resident memory (RSS), idle / after | 35.3 / 44.4 MiB | 32.5 / 43.0 MiB | 688 / 690 MiB |
-| CPU time of the process tree, whole run | 2.3 s (2.2–2.3) | 2.2 s (2.2–2.2) | 7.7 s (7.7–7.9) |
-| Turn with one reply: median / p90 | 77 / 94 ms | 75 / 84 ms | 112 / 127 ms |
-| Turn with one shell call (two model calls): median / p90 | 129 / 143 ms | 126 / 141 ms | 188 / 199 ms |
-| Request to the model, mean bytes per call (text turns) | 13.1 KB | 13.1 KB | 55.8 KB |
-| Page: HTML / with its scripts, styles and icon | 40.1 / 344 KB | 40.0 / 344 KB | 3.9 / 1 486 KB |
-| `GET /` latency, median of 30 | 2.5 ms (9.1 before the page cache) | 2.3 ms (8.5 before) | 3.1 ms |
-| State directory after the run | 24 KB | 24 KB | 58 MB |
+| Boot: spawn until `GET /` answers | 361 ms (316–393) | 299 ms (295–307) | 6 678 ms (6 447–6 744) |
+| Memory footprint of the process tree, idle | 26.6 MiB (26.5–26.8) | 24.5 MiB (24.4–24.8) | 488 MiB (475–490) |
+| … after the 40 turns | 21.7 MiB (21.5–21.8) | 19.5 MiB (19.4–19.5) | 487 MiB (474–489) |
+| Resident memory (RSS), idle / after | 37.6 / 48.3 MiB | 35.2 / 44.6 MiB | 688 / 687 MiB |
+| CPU time of the process tree, whole run | 2.3 s (2.3–2.4) | 2.2 s (2.2–2.2) | 7.6 s (7.5–7.7) |
+| Turn with one reply: median / p90 | 83 / 105 ms | 86 / 103 ms | 111 / 123 ms |
+| Turn with one shell call (two model calls): median / p90 | 140 / 147 ms | 144 / 155 ms | 189 / 210 ms |
+| Request to the model, mean bytes per call (text turns) | 25.5 KB | 25.5 KB | 55.8 KB |
+| Page: HTML / with its scripts, styles and icon | 121 / 478 KB | 121 / 478 KB | 3.9 / 1 486 KB |
+| `GET /` latency, median of 30 | 2.5 ms | 2.4 ms | 3.1 ms |
+| State directory after the run | 48 KB | 48 KB | 58 MB |
+
+Measured on 2026-12-09 after the voice, sounds, side-chat, tester and
+dream work (65 extensions). Against the previous set the model request
+grew from 13.1 to 25.5 KB a call (the original's agent definitions for
+@ultimate and the coordinator, ported in full, and the extensions' tool
+descriptions) and the page from 40 to 121 KB of HTML and 344 to 478 KB
+in all (the read-aloud player, the sound engine, dictation and the side
+chat's window are in the page's script and markup rather than fetched
+on demand). Turns are about 6 ms slower on the reply and 11 ms on the
+shell call, boot about 30 ms; memory, CPU and `GET /` are unchanged.
+The port still sends less than half the original's prompt per call.
 
 Both sides run with every extension they ship loaded: 57 on Ultimate in
 Agel, the reference's own set. Measured after the popovers took the

@@ -8,7 +8,7 @@
 "use strict";
 (() => {
   let stream = null;
-  const handlers = {}, patched = [];
+  const handlers = {}, patched = [], beforePatched = [];
   const $ = (s, r = document) => r.querySelector(s);
   const params = () => Object.fromEntries(new URLSearchParams(location.search));
 
@@ -43,6 +43,7 @@
     if (!el) return;
     const scroller = $("#scroll"), follow = nearBottom(scroller);
     const keep = captureFocus(el);
+    const afters = beforePatched.map((f) => { try { return f(el); } catch (err) { console.error(err); return null; } }).filter(Boolean);
     // scrolled panels inside the region (Review's file list and diffs) keep their place
     const scrolled = [...el.querySelectorAll("[id].overflow-y-auto, [id].overflow-auto")].filter((x) => x.scrollTop > 0).map((x) => [x.id, x.scrollTop]);
     if (mode === "replace") el.outerHTML = html;
@@ -50,6 +51,7 @@
     else if (mode === "append") el.insertAdjacentHTML("beforeend", html);
     else if (mode === "remove") el.remove();
     restoreFocus(keep);
+    afters.forEach((f) => { try { f(); } catch (err) { console.error(err); } });
     scrolled.forEach(([id, top]) => { const x = document.getElementById(id); if (x) x.scrollTop = top; });
     if (follow && scroller) scroller.scrollTop = scroller.scrollHeight;
     wire();
@@ -99,6 +101,8 @@
     actions, post: (u, b) => post(u, b), run: (c) => run(c),
     on(name, f) { (handlers[name] = handlers[name] || []).push(f); },
     onPatch(f) { patched.push(f); },
+    // f(region) before a patch replaces it; a function it returns runs after
+    beforePatch(f) { beforePatched.push(f); },
   };
   function run(command) {
     if (!command) return;
