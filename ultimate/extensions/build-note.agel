@@ -1,0 +1,74 @@
+; build-note: the input that starts a conversation's run gets a note when
+; the build differs from the one its last run started on, as the original's
+; prompt.build: "Build changed: <old> → <new> · generation N · landed:
+; <branch title> (#N), …" (the clone's first-parent commits since then,
+; grouped by the lander merge's "from #N" or the Ultimate-Conversation
+; trailer; a commit made outside Ultimate is named by its subject). For
+; @ultimate it also names "Instructions changed: AGENTS.md, agents/x.md"
+; and "Docs changed: docs/y.md" from hashes of the clone's files. A new
+; conversation records its first build silently; a branch or child starts
+; from its parent's. The transcript draws the note as one quiet divider.
+(defextension "build-note" "Tells a conversation what changed in Ultimate's build since its last run." #t)
+
+(def *build-seen* (dict))   ; conv -> (sha generation hashes)
+(defrecord 'build-seen (fn (args) (def *build-seen* (assoc *build-seen* (car args) (cdr args)))))
+(def build-sha (fn () (with-handler (* p) "" (text/trim (or2 (get (proc/run (list "git" "-C" *clone* "rev-parse" "HEAD") nil nil 5000) 'out) "")))))
+(def build-generation (fn () (or2 (option "--generation") "1")))
+;; ((path hash) ...) for AGENTS.md, docs/*.md and agents/*.md in the clone
+(def build-hashes (fn ()
+  (let ((r (proc/run (list "sh" "-c" "cd \"$1\" && for f in AGENTS.md docs/*.md agents/*.md; do [ -f \"$f\" ] && printf '%s %s\\n' \"$(cksum < \"$f\" | tr -d ' ')\" \"$f\"; done; true" "sh" *clone*) nil nil 10000)))
+    (filter some? (map-list (fn (l) (let ((hp (split-once l " "))) (if (second hp) (list (second hp) (car hp)) nil))) (lines (or2 (get r 'out) "")))))))
+(def build-now (fn (c) (list (build-sha) (build-generation) (if (= c *standing*) (build-hashes) nil))))
+(def see-build! (fn (c now) (commit (cons 'build-seen (cons c now)))))
+
+(def landed-since (fn (old new)
+  (let ((r (proc/run (list "git" "-C" *clone* "log" "--first-parent" "--format=%s@@T@@%(trailers:key=Ultimate-Conversation,valueonly,separator=)" (str (list old ".." new))) nil nil 10000)))
+    (if (not (= (get r 'code) 0)) nil
+        (dedupe (map-list (fn (l)
+                            (let ((parts (split-once l "@@T@@")))
+                              (let ((subject (car parts)) (trailer (text/trim (or2 (second parts) ""))))
+                                (let ((n (if (contains? subject " from #") (text->int (car (split-once (text-after subject " from #") " "))) (text->int trailer))))
+                                  (if (if n (conv-exists? n) #f) (str (list (conv-title n) " (#" n ")")) subject)))))
+                          (filter (fn (l) (not (= (text/trim l) ""))) (lines (or2 (get r 'out) "")))))))))
+(def build-changed-files (fn (old new)
+  (let ((was (fold (fn (m x) (assoc m (car x) (second x))) (dict) (or2 old nil))))
+    (map-list car (filter (fn (x) (not (= (get-or was (car x) nil) (second x)))) new)))))
+(def build-note-text (fn (c seen now)
+  (let ((changed (if (if (= c *standing*) (some? (third seen)) #f) (build-changed-files (third seen) (third now)) nil)))
+    (let ((instr (filter (fn (p) (not (starts-with? p "docs/"))) changed)) (docs (filter (fn (p) (starts-with? p "docs/")) changed))
+          (sha-changed (not (= (car seen) (car now)))))
+      (if (if sha-changed #f (if (= (second seen) (second now)) (empty? changed) #f)) nil
+          (let ((landed (if (if sha-changed (if (= (car seen) "") #f (not (= (car now) ""))) #f) (landed-since (car seen) (car now)) nil)))
+            (str (list "Build changed: " (text-slice (car seen) 0 7) " → " (text-slice (car now) 0 7) " · generation " (second now)
+                       (if (empty? landed) "" (cat " · landed: " (text/join landed ", ")))
+                       (if (empty? instr) "" (cat " · Instructions changed: " (text/join instr ", ")))
+                       (if (empty? docs) "" (cat " · Docs changed: " (text/join docs ", ")))))))))))
+
+(on 'conv (fn (c)
+  (let ((parent (conv-field c 'parent)))
+    (see-build! c (if (if parent (has-key? *build-seen* parent) #f) (get *build-seen* parent) (build-now c))))))
+(on 'before-input (fn (c)
+  (if (busy? c) nil
+      (let ((now (build-now c)) (seen (get-or *build-seen* c nil)))
+        (if (nil? seen) (see-build! c now)
+            (let ((note (build-note-text c seen now)))
+              (if note (add-entry c 'system (list note)) nil)
+              (if (= seen now) nil (see-build! c now))))))))
+
+;; the divider: "↻ Reloaded · <branch> #N · … · +K more", else
+;; "↻ Instructions changed · …", else "↻ Reloaded · build a → b"
+(def build-divider (fn (text id)
+  (let ((segs (map-list text/trim (text/split text " · "))))
+    (let ((landed (find-first (fn (s) (starts-with? s "landed: ")) segs))
+          (instr (find-first (fn (s) (if (starts-with? s "Instructions changed: ") #t (starts-with? s "Docs changed: "))) segs)))
+      (str (list "<div class=\"divider entry build-note\"" (attr "id" id) (attr "title" text) ">↻ "
+                 (if landed
+                     (let ((items (text/split (text-after landed "landed: ") ", ")))
+                       (str (list "Reloaded · "
+                                  (text/join (map-list (fn (it) (let ((n (if (ends-with? it ")") (text->int (car (split-once (text-after it "(#") ")"))) nil)))
+                                                                 (if n (str (list "<span role=\"link\" class=\"hover:underline\"" (nav-attrs n) ">" (e (car (split-once it " (#"))) " #" n "</span>")) (e it))))
+                                                       (take items 3)) " · ")
+                                  (if (< 3 (count items)) (say (list " · +" (- (count items) 3) " more")) ""))))
+                     (if instr (e (car (split-once instr ":")))
+                         (let ((ab (text-after (car segs) "Build changed: "))) (e (cat "Reloaded · build " ab)))))
+                 "</div>"))))))
