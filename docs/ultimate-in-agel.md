@@ -111,9 +111,11 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
 
 ### Not ported
 
-- Pi's provider catalogue beyond these: Bedrock and Vertex. The hosts have
-  no TLS, so HTTPS goes through `curl` as a child process (the Claude API,
-  Parallel, Gemini, MCP over HTTP).
+- Pi's API-key providers other than the Claude API, Bedrock and Vertex
+  (OpenAI, Gemini, Groq, OpenRouter and the rest of pi-ai's catalogue), and
+  the original's model families, login fallback and catalogue refresh: the
+  models row below covers the chip and per-conversation choice only.
+  The hosts have no TLS, so HTTPS goes through `curl` as a child process.
 - The extensions marked missing in the table under Web UI.
 
 The port also has modes the original lacks: `serve` (a terminal prompt,
@@ -157,7 +159,7 @@ is left; missing: not ported):
 | questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel` | |
 | review | done | `web.agel` | Line comments are typed in a prompt box, not an inline editor |
 | dream | done | `extensions/dream.agel`, `chapters.agel`, `skills/dream` | The original's flow: the two dream automations open "Start dreaming now?" on @ultimate (Start, In 2 hours, Tomorrow 9:00, Skip) and ask it to park a handoff (`dream "park"`), and hold themselves while an ask, a dream or a prepared chapter is pending; Start (or ⌘K Dream…) wakes @ultimate with `[dream.requested]` and the next branch it starts is the dream; once that is concluded, "The dream is done" offers Fall asleep…, @ultimate prepares the next chapter (`dream "prepare"`: name, three learned lines, a handover of at most 12 000 characters, with the open conversations it does not name), and Fall asleep (refused while anything works) builds the seed (memory, open to-dos, open questions, choices, the ids to continue from), takes a final cloud backup when cloud is on (skipped with its reason otherwise), and switches. **Chapters**: one journal per chapter (`<home>/journal.agel` is the first, later ones in `<home>/chapters/<name>/`, listed in `chapters.json`), a switch is `pending-chapter.json` and a restart through the supervisor, the new chapter applies its seed once (conversation and entry ids continue), wakes @ultimate with `[dream.chapter]`, starts its first backup, and shows a morning card with Back to the previous chapter; ⌘K Chapters… lists them with Switch, the status line names a later chapter, and `dream "read"` / `dream "continue"` reach a conversation of another chapter (continued as a branch with a recap). `dream "stats"` and ⌘K Tool stats… report each tool's calls, failures and mean time over the last 7 days, the 20 most frequent errors with their newest conversations, and the tools never called, as the original's `stats` action does. Difference: the original re-creates automations and scripts from the seed; this port's automations are settings, so they carry over by themselves |
-| models | done | `extensions/models.agel` | Model and effort per conversation (`⌘M`); subconversations inherit |
+| models | partial | `extensions/models.agel` | Model and effort per conversation (`⌘M`); subconversations inherit. Missing: model families, the login fallback, switch dividers, catalogue refresh |
 | claude-code | done | `model.agel` | The Claude subscription: streams, rate-limit readings for `limits`; its own tools and the user's MCP servers off. Models from every logged-in provider share one picker (`provider/model`) |
 | (Pi's Anthropic provider) | done | `extensions/anthropic.agel` | Claude API through curl, cache breakpoints, cost from usage |
 | compaction (Pi Durable) | done | `extensions/compaction.agel` | Model-written summary past `transcriptBytes`; the journal keeps every entry |
@@ -175,6 +177,7 @@ is left; missing: not ported):
 | keep-warm, fast | done | `extensions/*.agel` | Keep-warm sends `max_tokens: 0` on the anthropic provider; off by default |
 | diagrams | done | `extensions/diagrams.agel` | Flowcharts only |
 | (Pi's subscription providers) | done | `extensions/subscriptions.agel` | The ChatGPT subscription (Codex backend) and GitHub Copilot as providers, device-code logins from the Logins dialog and Get ready, credentials in Pi's `auth.json` (mode 600); a Codex CLI login is read, never refreshed or written; only Pi-file logins can be logged out. The Claude subscription goes through Claude Code (`claude auth login`) |
+| (Pi's cloud providers) | done | `extensions/clouds.agel` | Amazon Bedrock (Converse; a Bedrock API key, AWS keys signed by curl's SigV4, or the AWS CLI's credential chain) and Google Vertex AI (streamed Gemini; an API key, or application default credentials with project and location), Pi's model catalogue and prices for both. Difference: Bedrock's answer arrives whole, where Pi streams ConverseStream's binary event stream |
 | limits | done | `extensions/limits.agel` | Claude's 5-hour and 7-day windows from Claude Code's `rate_limit_event`, ChatGPT's from `wham/usage`; a status chip and a dialog with bars; a provider's usage-limit error marks its window full |
 | classify | done | `extensions/classify.agel` | `classify` in codemode through TypeSafe (`TYPESAFE_API_KEY`, model `jev-1.14.0`); a 401/402/403 pauses calls for 15 minutes. Off by default, as in the original |
 | phase | done | `extensions/phase.agel` | Asks Jev the original's question about the running work and keeps answers at confidence ≥ 0.6; without TypeSafe, read from the running tool |
@@ -204,6 +207,7 @@ of them:
 | `recovery.sh` | `kill -9` in the middle of a tool call (the unsafe call answered "interrupted", the safe one rerun), then a torn journal tail |
 | `swap.sh` | Under the supervisor: one swap that passes, then a broken prelude that is rolled back, with the conversation finishing on the restored core |
 | `summaries.sh` | The scenario's branch on the scripted provider with a `summary` script: the model title, summary and feature at the start, the activity line after the final reply, the feature cut to three words, the abstract and `/tally` showing it, all through the hidden summary conversation; without a `summary` script nothing changes (`scenario.sh`) |
+| `clouds.sh` | Bedrock with an API key, with AWS keys and a session token (SigV4-signed by curl), Vertex with an API key, each against the fake model service; usage and cost recorded; the services' own errors and the missing-credentials message |
 | `host-swap.sh` | Under the supervisor, on a copy of the seed's source: @ultimate edits the host and calls `(rebuild-host)`; the rebuilt host passes the corpus and the self-test and the core's own process is then the new binary. A host whose `*` starts from 2 builds but is refused by the corpus, one that does not compile is refused at build, and the conversation finishes on generation 1. About 7 s on Rust, 5 s on Nim |
 | `events-test.agel` (34 checks) | The event words on each host: processes, sockets, `io/wait`, UTF-8 cuts and invalid bytes, 1 MB in and out, closing twice |
 | `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal |

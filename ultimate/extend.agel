@@ -315,7 +315,7 @@
 (def defmodels (fn (provider label models status)
   (def *model-groups* (sort-by (fn (g) (or2 (index-of (car g) *model-order*) 99))
                                (append (filter (fn (g) (not (= (car g) provider))) *model-groups*) (list (list provider label models status)))))))
-(def *model-order* (list "claude-code" "codex" "copilot" "acp" "anthropic" "openai"))
+(def *model-order* (list "claude-code" "codex" "copilot" "acp" "anthropic" "bedrock" "vertex" "openai"))
 
 ; State an extension keeps in memory (not in the journal) reaches open pages
 ; when it calls (repaint!).

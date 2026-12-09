@@ -42,6 +42,7 @@ extensions/mcp.agel
 extensions/secrets.agel
 extensions/anthropic.agel
 extensions/subscriptions.agel
+extensions/clouds.agel
 extensions/acp.agel
 extensions/limits.agel
 extensions/fast.agel
