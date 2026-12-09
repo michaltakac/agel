@@ -383,7 +383,7 @@ of them:
 | Test | What it proves |
 |---|---|
 | `prelude-test.agel` (26 checks) | List, text and JSON helpers, including 100 000-element lists and UTF-8 escapes |
-| `core-test.agel` (81 checks) | Layer overlay and trust, the settings deep merge, memory rules, edit rules, notes, notify, conclude and resume, replay equality, the transcript cache; question kinds, their validation, the card each draws, its form answers and the reply wording; popover helpers (durations, "ago", limit labels and levels, the warm switch) |
+| `core-test.agel` (82 checks) | Layer overlay and trust, the settings deep merge, memory rules, edit rules, notes, notify, conclude and resume, replay equality, the transcript cache; question kinds, their validation, the card each draws, its form answers and the reply wording; popover helpers (durations, "ago", limit labels and levels, the warm switch) |
 | `scenario.sh` | The end-to-end run described below, with a golden transcript |
 | `recovery.sh` | `kill -9` in the middle of a tool call (the unsafe call answered "interrupted", the safe one rerun), then a torn journal tail |
 | `swap.sh` | Under the supervisor: one swap that passes, then a broken prelude that is rolled back, with the conversation finishing on the restored core |
