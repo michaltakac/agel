@@ -13,13 +13,22 @@
 ;
 ;   AGEL_HOST="seeds/nim/agel host" ultimate/ultimate-supervised serve ...
 
-(def host-argv (fn () (text/split (or2 (env/get "AGEL_HOST") "target/release/agel-host") " ")))
+; ---- the host
+; The host the core runs on: the last host that passed a rebuild
+; (<home>/host-good, one argv per line), else AGEL_HOST.
+(def launch-host (fn () (text/split (or2 (env/get "AGEL_HOST") "target/release/agel-host") " ")))
+(def host-file (fn (name) (path-join *home* name)))
+(def read-host (fn (name)
+  (if (fs/exists? (host-file name)) (filter (fn (l) (not (= l ""))) (lines (fs/read (host-file name)))) nil)))
+(def host-argv (fn () (or2 (read-host "host-good") (launch-host))))
+(def write-host! (fn (name argv) (fs/write (host-file name) (cat (unlines argv) "\n"))))
 
 (def core-files (fn ()
   (map-list (fn (f) (path-join *clone* f))
             (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join *clone* "manifest")))))))
 
-(def core-argv (fn (args) (append (host-argv) (append (core-files) (cons "--" args)))))
+(def core-argv-on (fn (host args) (append host (append (core-files) (cons "--" args)))))
+(def core-argv (fn (args) (core-argv-on (host-argv) args)))
 
 (def good-dir (fn () (path-join *home* "core-good")))
 
@@ -33,10 +42,70 @@
   (each (fn (f) (fs/copy (path-join (good-dir) f) (path-join *clone* f)))
         (cons "manifest" (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join (good-dir) "manifest"))))))))
 
+(def self-test-on (fn (host) (proc/run (core-argv-on host (list "self-test")) nil nil 120000)))
 (def self-test-ok? (fn ()
-  (let ((run (proc/run (core-argv (list "self-test")) nil nil 120000)))
+  (let ((run (self-test-on (host-argv))))
     (if (= (get run 'code) 0) #t
         (begin (io/eprint (str (list "supervisor: self-test failed:\n" (clip (cat (get run 'out) (get run 'err)) 2000) "\n"))) #f)))))
+
+; ---- rebuilding the host
+; The core asks for it by writing <home>/host-swap before it exits 75 (the
+; rebuild-host tool). Which seed: ULTIMATE_HOST_KIND, else the launch host
+; (".../agel host" is the Nim seed). The source: --host-source, else
+; ULTIMATE_HOST_SOURCE, else the folder that holds the clone.
+(def dirname (fn (path) (text/join (reverse (cdr (reverse (text/split path "/")))) "/")))
+(def host-kind (fn ()
+  (or2 (env/get "ULTIMATE_HOST_KIND") (if (= (last (launch-host)) "host") "nim" "rust"))))
+(def host-source (fn ()
+  (absolute (or2 (option "--host-source") (or2 (env/get "ULTIMATE_HOST_SOURCE") (dirname *clone*))))))
+
+; each stage: (label argv timeout-ms); a candidate host is (argv stages)
+(def host-candidate (fn (gen)
+  (let ((src (host-source)) (dir (path-join *home* (str (list "hosts/" gen)))))
+    (if (= (host-kind) "nim")
+        (list (list (path-join dir "agel") "host")
+              (list (list "build" (list "nim" "c" "-d:release" "--hints:off" "--verbosity:0"
+                                        (cat "--nimcache:" (path-join *home* "hosts/nimcache"))
+                                        (cat "-o:" (path-join dir "agel")) (path-join src "seeds/nim/agel.nim")) 600000)
+                    (list "conformance" (list (path-join dir "agel") "conform" (path-join src "conformance/core")) 300000)))
+        (let ((target (path-join *home* "hosts/target")) (manifest (path-join src "Cargo.toml")))
+          (list (list (path-join dir "agel-host"))
+                (list (list "build" (list "cargo" "build" "--release" "--quiet" "-p" "agel-host" "--manifest-path" manifest "--target-dir" target) 1200000)
+                      (list "conformance" (list "cargo" "test" "--release" "--quiet" "-p" "agel-core" "--test" "conformance" "--manifest-path" manifest "--target-dir" target) 1200000)
+                      (list "install" (list "sh" "-c" (str (list "mkdir -p '" dir "' && cp '" target "/release/agel-host' '" dir "/agel-host'"))) 60000))))))))
+
+; Runs the stages, then Ultimate's self-test on the candidate. Answers nil
+; when it passes, else (stage output).
+(def try-host (fn (host stages)
+  (if (empty? stages)
+      (let ((run (self-test-on host)))
+        (if (= (get run 'code) 0) nil (list "self-test" (cat (get run 'out) (get run 'err)))))
+      (let ((stage (car stages)))
+        (io/eprint (str (list "supervisor: host " (car stage) "\n")))
+        (fs/mkdir (path-join *home* "hosts"))
+        (let ((run (proc/run (second stage) (host-source) nil (third stage))))
+          (if (= (get run 'code) 0) (try-host host (cdr stages))
+              (list (car stage) (cat (if (get run 'timed-out) "timed out\n" "") (cat (get run 'out) (get run 'err))))))))))
+
+(def next-host-gen (fn ()
+  (+ 1 (count (if (fs/dir? (path-join *home* "hosts")) (filter (fn (f) (text->int (trim-slash f))) (fs/list (path-join *home* "hosts"))) nil)))))
+
+; Answers the note for the conversation that asked.
+(def swap-host! (fn ()
+  (fs/remove (host-file "host-swap"))
+  (let ((gen (next-host-gen)))
+    (let ((cand (host-candidate gen)))
+      (let ((failed (try-host (car cand) (second cand))))
+        (if (nil? failed)
+            (begin
+              (write-host! "host-previous" (host-argv))
+              (write-host! "host-good" (car cand))
+              (io/eprint (str (list "supervisor: swapped to host generation " gen " (" (host-kind) ")\n")))
+              (str (list "Host changed: the " (host-kind) " host was rebuilt from " (host-source) ", passed the conformance corpus and the self-test, and the core restarted on it (host generation " gen ").")))
+            (begin
+              (fs/remove (path-join *home* (str (list "hosts/" gen))))   ; never ran; the number is free again
+              (io/eprint (str (list "supervisor: the new host failed at " (car failed) "; staying on the current host\n")))
+              (str (list "Host rebuild failed at " (car failed) "; the core restarted on the current host. Output:\n" (clip (second failed) 3000))))))))))
 
 (def backup-journal (fn ()
   (let ((dir (path-join *home* "backups")) (journal (path-join *home* "journal.agel")))
@@ -52,6 +121,8 @@
 (def supervise (fn (args generation failures note)
   (let ((code (proc/exec (core-argv (if note (append args (list "--swap-note" note)) args)) nil)))
     (if (= code 0) 0
+        (if (if (= code 75) (fs/exists? (host-file "host-swap")) #f)
+            (supervise args generation 0 (swap-host!))
         (if (= code 75)
             (if (self-test-ok?)
                 (begin (snapshot-core) (backup-journal)
@@ -64,7 +135,12 @@
                 (begin (io/eprint (str (list "supervisor: core exited " (text-of code) "; restarting\n")))
                        (clock/sleep-ms (* 500 (pow2 failures)))
                        (supervise args generation (+ failures 1) nil))
-                (begin (io/eprint "supervisor: the core keeps failing; stopping\n") 1)))))))
+                ; a rebuilt host that keeps failing: back to the one before it
+                (if (read-host "host-previous")
+                    (begin (write-host! "host-good" (read-host "host-previous")) (fs/remove (host-file "host-previous"))
+                           (io/eprint "supervisor: the core keeps failing on the rebuilt host; back to the previous host\n")
+                           (supervise args generation 0 "Host rolled back: the core kept failing on the rebuilt host, so it restarted on the previous one."))
+                    (begin (io/eprint "supervisor: the core keeps failing; stopping\n") 1)))))))))
 
 (def main (fn (args)
   (def *options* (parse-options args (dict)))

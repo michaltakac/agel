@@ -1,0 +1,11 @@
+; Replies for the host swap test: @ultimate changes the Agel host it runs
+; on, three times. $HOST_EDITS (set by host-swap.sh) holds edit.sh, wrong.sh
+; and broken.sh for the seed under test: a harmless change, a change that
+; builds but multiplies wrongly, and one that does not build.
+(ultimate
+  "I'll change the host and rebuild it.\n```call\n(bash \"sh \\\"$HOST_EDITS/edit.sh\\\" && echo edited\")\n(rebuild-host)\n```"
+  "Which host am I on now?\n```call\n(bash \"ps -o command= -p $PPID | cut -d' ' -f1\")\n```"
+  "Now a host that builds but multiplies wrongly.\n```call\n(bash \"sh \\\"$HOST_EDITS/wrong.sh\\\" && echo changed\")\n(rebuild-host)\n```"
+  "Back to the right product, then a host that does not build.\n```call\n(bash \"sh \\\"$HOST_EDITS/undo.sh\\\" && sh \\\"$HOST_EDITS/broken.sh\\\" && echo broken\")\n(rebuild-host)\n```"
+  "```call\n(bash \"ps -o command= -p $PPID | cut -d' ' -f1\")\n```"
+  "Still on host generation 1; neither refused host ran.")

@@ -8,7 +8,7 @@ Rust (`crates/agel-host`) or Nim (`seeds/nim`), through the
 ```sh
 cargo build --release -p agel-host
 ultimate/ultimate web --project .                        # the browser UI, Rust host
-ultimate/ultimate-supervised web --project .             # the same, with core swap and rollback
+ultimate/ultimate-supervised web --project .             # the same, with core and host swap and rollback
 AGEL_HOST="seeds/nim/agel host" ultimate/ultimate web    # the same on Nim
 ultimate/ultimate serve --project .                      # interactive, Rust host
 AGEL_HOST="seeds/nim/agel host" ultimate/ultimate serve  # the same on Nim
@@ -83,6 +83,31 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
   5. The core restarts and replays the journal. The conversation that asked
      is told "Build changed" or "Build rolled back".
   6. A core that crashes is restarted with backoff, up to three times.
+- **Host swap with rollback** (`supervisor.agel`, the `rebuild-host` tool):
+  the same loop one level down, for the Agel host the core runs on.
+  1. An agent edits the host (`crates/agel-core` and `crates/agel-host` for
+     the Rust seed, `seeds/nim/agel.nim` for the Nim seed, `conformance/`
+     for both) and calls `(rebuild-host)`, or `/rebuild-host` at the prompt.
+  2. The supervisor builds a candidate into `<home>/hosts/<n>`: `cargo
+     build -p agel-host` or `nim c` on the source next to the clone
+     (`--host-source` or `ULTIMATE_HOST_SOURCE` to point elsewhere). Which
+     seed is the one it was started on.
+  3. The candidate must pass the shared conformance corpus (`cargo test -p
+     agel-core --test conformance`, or the candidate's own `agel conform`)
+     and then Ultimate's `self-test` running on the candidate.
+  4. Passing, it becomes the host every later core runs on
+     (`<home>/host-good`, kept across restarts); the conversation hears
+     "Host changed". Failing, the core restarts on the current host and the
+     conversation gets the stage that failed and its output (the compiler's
+     error, the corpus lines that differ), so the agent can fix it.
+  5. If the core keeps crashing on a rebuilt host, the supervisor goes back
+     to the host before it.
+
+  So `ultimate/ultimate-supervised web --project .` in this repository is
+  Ultimate in Agel developing itself and the language under it, on either
+  seed. The supervisor process stays on the host it was started with; the
+  corpus is part of the source, so a deliberate change to the language is
+  a change to the corpus and to both seeds.
 
 ### Not ported
 
@@ -176,6 +201,7 @@ of them:
 | `scenario.sh` | The end-to-end run described below, with a golden transcript |
 | `recovery.sh` | `kill -9` in the middle of a tool call (the unsafe call answered "interrupted", the safe one rerun), then a torn journal tail |
 | `swap.sh` | Under the supervisor: one swap that passes, then a broken prelude that is rolled back, with the conversation finishing on the restored core |
+| `host-swap.sh` | Under the supervisor, on a copy of the seed's source: @ultimate edits the host and calls `(rebuild-host)`; the rebuilt host passes the corpus and the self-test and the core's own process is then the new binary. A host whose `*` starts from 2 builds but is refused by the corpus, one that does not compile is refused at build, and the conversation finishes on generation 1. About 7 s on Rust, 5 s on Nim |
 | `events-test.agel` (34 checks) | The event words on each host: processes, sockets, `io/wait`, UTF-8 cuts and invalid bytes, 1 MB in and out, closing twice |
 | `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal |
 | `names.sh` | No two manifest files define the same top-level name (Agel has one namespace), except deliberate wrappers |

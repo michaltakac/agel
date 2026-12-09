@@ -75,6 +75,18 @@
     (commit (list 'swap (get ctx 'conv)))
     (ok "The core swaps after this step; this conversation continues on the new core.")))
 
+; ---- the host rebuild request: the supervisor builds the host from its
+; source, runs the conformance corpus and the self-test on it, and restarts
+; the core on it, or stays on the current host and says why.
+(def request-host-swap! (fn (c)
+  (fs/write (path-join *home* "host-swap") "requested\n")
+  (commit (list 'swap c))))
+
+(deftool "rebuild-host" #f "- (rebuild-host): after editing the Agel host itself (crates/agel-core and crates/agel-host for the Rust seed, seeds/nim/agel.nim for the Nim seed, with conformance/ for both), rebuild the host the core runs on; the supervisor builds it, runs the conformance corpus and the self-test on it, and restarts on it, or stays on the current host and tells you what failed."
+  (fn (ctx args)
+    (request-host-swap! (get ctx 'conv))
+    (ok "The host rebuilds after this step; this conversation continues on the result.")))
+
 ; ---- commands typed at the prompt
 
 (def show-conv (fn (c)
@@ -97,7 +109,8 @@
       (if (= name "/conclude") (io/print (cat (car (conclude 0 (map-list text->int rest))) "\n"))
       (if (= name "/resume") (io/print (cat (car (resume 0 (map-list text->int rest))) "\n"))
       (if (= name "/restart") (begin (commit (list 'swap *standing*)) 'swap)
-          (io/print "commands: /tree /show N /memory /tally /stats /to N text /conclude N /resume N /restart /quit\n"))))))))))))))
+      (if (= name "/rebuild-host") (begin (request-host-swap! *standing*) 'swap)
+          (io/print "commands: /tree /show N /memory /tally /stats /to N text /conclude N /resume N /restart /rebuild-host /quit\n")))))))))))))))
 
 (def serve-loop (fn ()
   (if (if (st 'swap) #t *restart-requested*) 75
