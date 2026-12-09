@@ -252,6 +252,7 @@ fn eval_special(
     };
     Some(match name.as_str() {
         "quote" => eval_quote(items, runtime),
+        "eval" => eval_reflective(items, state, env, module, runtime),
         "if" => eval_if(items, state, env, module, runtime),
         "begin" => eval_sequence(&items[1..], state, env, module, runtime),
         "def" => eval_def(items, state, env, module, runtime),
@@ -404,6 +405,42 @@ fn eval_body(
         eval(item, state, env, module, runtime)?;
     }
     eval_tail(last, state, env, module, runtime)
+}
+
+/// `(eval expr)`: evaluate `expr`, read the value as code and evaluate it in
+/// the world's global environment (no locals, no module), on the caller's
+/// fuel and depth.
+fn eval_reflective(
+    items: &[Expr],
+    state: &mut State,
+    env: &mut Env,
+    module: Option<&str>,
+    runtime: &mut Runtime<'_>,
+) -> Result<Value, Signal> {
+    expect_arity("eval", items.len() - 1, 1)?;
+    let value = eval(&items[1], state, env, module, runtime)?;
+    let code = value_to_expr(&value, runtime)?;
+    let mut global = Env::default();
+    eval(&code, state, &mut global, None, runtime)
+}
+
+fn value_to_expr(value: &Value, runtime: &Runtime<'_>) -> Result<Expr, Signal> {
+    Ok(match value {
+        Value::Nil => Expr::Nil,
+        Value::Bool(b) => Expr::Bool(*b),
+        Value::Int(i) => Expr::Int(*i),
+        Value::String(s) => Expr::String(s.to_string()),
+        Value::Symbol(s) => Expr::Symbol(s.clone()),
+        Value::List(list) => {
+            runtime.check_collection(list.len())?;
+            Expr::List(
+                list.iter()
+                    .map(|item| value_to_expr(item, runtime))
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+        }
+        _ => return Err(condition("type", "eval expects a value that is code")),
+    })
 }
 
 fn eval_quote(items: &[Expr], runtime: &Runtime<'_>) -> Result<Value, Signal> {
