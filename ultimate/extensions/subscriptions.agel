@@ -185,7 +185,7 @@
 
 (def *logins* (dict))  ; provider -> {state code url message next interval ...}
 (def login-set (fn (p kvs) (def *logins* (assoc *logins* p (fields (get-or *logins* p (dict)) kvs)))))
-(def login-done (fn (p message) (login-set p (list 'state 'done 'message message)) (def *claude-auth* 'unknown) (toast! message)))
+(def login-done (fn (p message) (login-set p (list 'state 'done 'message message)) (def *claude-auth* 'unknown) (fire 'login p) (toast! message)))
 (def login-failed (fn (p message) (login-set p (list 'state 'failed 'message message))))
 
 (def start-login (fn (p)
@@ -278,6 +278,6 @@
                 (str (list "<input type=\"hidden\" name=\"name\" value=\"\"><div class=\"steps-box\">" (str (map-list login-row *model-groups*)) "</div>"))
                 "Done")))
 (defaction "login" (fn (body page) (start-login (arg body "provider")) (set-page page 'dialog "logins")))
-(defaction "logout" (fn (body page) (logout! (arg body "provider")) (set-page page 'dialog "logins")))
+(defaction "logout" (fn (body page) (logout! (arg body "provider")) (fire 'login (arg body "provider")) (set-page page 'dialog "logins")))
 (defcommand "Models" "Log in…" "post:/api/dialog?name=logins" "")
 (defcss ".login-row .t small{display:block} .login-code{font-family:var(--font-mono);letter-spacing:.1em;color:var(--foreground)} .login-flow a{color:var(--brand)}")

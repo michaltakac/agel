@@ -1,17 +1,80 @@
-; health: warns in the status line when a model provider stops working.
-; Two failures in a row mark it unhealthy; the next success clears it.
+; health: warns in the status line when a model provider stops working on
+; this machine, as the original's. Every real response counts; nothing pings.
+; One file per machine, <user dir>/health.json, shared by every home:
+; providers -> lastOk lastFail lastUsed error lastAuth billing transient.
+; A failure is classified by its text:
+;   auth (401, 403, invalid_grant, authentication_error, revoked, ...) fails at once;
+;   capacity (429, 529, overloaded, rate limits, quota) and request (400, 413,
+;   422, invalid_request_error, context_length_exceeded, ...) never do: they
+;   are kept as the last error only;
+;   transient (anything else) fails at the third in a row with no success
+;   between, or at one 5 minutes or more after the first of the streak;
+;   billing (402, credits, spending limits) counts like transient, cause billing.
+; A success newer than the failures ends both; a streak failure older than a
+; day stops counting; an auth failure warns until a success or a login change.
 (defextension "health" "A status warning when a model provider stops working." #t)
 
-(def *health* (dict))
+(def health-file (fn () (str (list *user-dir* "/health.json"))))
+(def health-read (fn () (let ((m (if (fs/exists? (health-file)) (json-or-nil (fs/read (health-file))) nil))) (or2 (if m (get-or m "providers" nil) nil) (dict)))))
+(def health-write! (fn (ps) (fs/write (health-file) (json-emit (dict "providers" ps)))))
+
+(def health-any? (fn (text words) (any? (fn (w) (contains? text w)) words)))
+(def failure-kind (fn (text)
+  (if (health-any? text (list "401" "403" "invalid_grant" "authentication_error" "revoked" "Unauthorized" "unauthorized" "Invalid API key" "invalid x-api-key" "not logged in" "Not logged in" "permission_error")) "auth"
+  (if (health-any? text (list "402" "in_flight_budget_exhausted" "credit balance" "insufficient_quota" "billing" "spending limit" "Payment Required")) "billing"
+  (if (health-any? text (list "429" "529" "overloaded" "Overloaded" "rate limit" "Rate limit" "rate_limit" "quota" "too many requests" "Too Many Requests")) "capacity"
+  (if (health-any? text (list "400" "413" "422" "invalid_request_error" "context_length_exceeded" "request_too_large" "prompt is too long" "Bad Request")) "request"
+      "transient"))))))
+
+(def health-provider (fn (c) (let ((m (choice (cat "model:" (int->text c)) nil)))
+  (if (if m (contains? m "/") #f) (car (split-once m "/")) *provider*))))
+
+(def health-update! (fn (p f)
+  (let ((ps (health-read)))
+    (let ((before (health-state (get-or ps p (dict)) (clock/epoch-ms))))
+      (let ((ps2 (assoc ps p (f (get-or ps p (dict))))))
+        (health-write! ps2)
+        (let ((after (health-state (get-or ps2 p (dict)) (clock/epoch-ms))))
+          (if (= (car before) (car after)) nil (broadcast "health" (json-emit (dict "provider" p "state" (car after) "cause" (or2 (second after) "")))))))))))
+
+(def keep3 (fn (xs) (if (< (count xs) 4) xs (take-last xs 3))))
+(def health-ok! (fn (p) (health-update! p (fn (e) (fields e (list "lastOk" (clock/epoch-ms) "lastUsed" (clock/epoch-ms)))))))
+(def health-fail! (fn (p text)
+  (let ((kind (failure-kind text)) (now (clock/epoch-ms)))
+    (health-update! p (fn (e)
+      (let ((e (fields e (list "lastFail" now "lastUsed" now "error" (clip text 200)))))
+        (if (= kind "auth") (assoc e "lastAuth" now)
+        (if (= kind "billing") (assoc e "billing" (keep3 (append (get-or e "billing" nil) (list now))))
+        (if (= kind "transient") (assoc e "transient" (keep3 (append (get-or e "transient" nil) (list now))))
+            e)))))))))
+
+;; (state cause): "failing" with auth, billing or transient; "ok"; "unknown"
+(def health-state (fn (e now)
+  (let ((ok (get-or e "lastOk" 0)))
+    (if (< ok (get-or e "lastAuth" 0)) (list "failing" "auth")
+        (let ((streak (sort-by (fn (t) t) (filter (fn (t) (if (< ok t) (< (- now t) 86400000) #f))
+                                                  (append (get-or e "transient" nil) (get-or e "billing" nil))))))
+          (if (if (<= 3 (count streak)) #t (if (< 1 (count streak)) (<= 300000 (- (last streak) (car streak))) #f))
+              (list "failing" (if (any? (fn (t) (member? t streak)) (get-or e "billing" nil)) "billing" "transient"))
+              (if (< 0 ok) (list "ok" nil) (list "unknown" nil))))))))
+
 (on 'commit (fn (record)
   (let ((parts (entry-parts record)))
-    (if parts
-        (let ((role (second parts)))
-          (if (= role 'assistant) (def *health* (assoc *health* *provider* 0))
+    (if (nil? parts) nil
+        (let ((c (car parts)) (role (second parts)))
+          (if (= role 'assistant) (health-ok! (health-provider c))
               (if (if (= role 'system) (starts-with? (text-of (car (third parts))) "The model failed") #f)
-                  (def *health* (assoc *health* *provider* (+ 1 (get-or *health* *provider* 0))))
-                  nil)))
-        nil))))
+                  (health-fail! (health-provider c) (text-of (car (third parts))))
+                  nil)))))))
+;; a login change starts that provider over
+(on 'login (fn (p) (let ((ps (health-read))) (if (has-key? ps p) (health-write! (dissoc ps p)) nil))))
+
+(def *health-seen* (list -1 nil)) ; (journal seq providers): the file is read once per journal move
+(def health-now (fn () (if (= (car *health-seen*) *seq*) (second *health-seen*) (let ((ps (health-read))) (def *health-seen* (list *seq* ps)) ps))))
 (defstatus (fn ()
-  (if (< (get-or *health* *provider* 0) 2) ""
-      (str (list "<span class=\"warn-text\" title=\"The last calls failed\">⚠ " (e *provider*) " is failing</span>")))))
+  (let ((p *provider*))
+    (let ((s (health-state (get-or (health-now) p (dict)) (clock/epoch-ms))))
+      (if (not (= (car s) "failing")) ""
+          (str (list "<span class=\"warn-text\" data-health=\"" (e p) "\" data-cause=\"" (second s) "\" title=\""
+                     (e (or2 (get-or (get-or (health-now) p (dict)) "error" nil) "")) "\">⚠ " (e p)
+                     (if (= (second s) "auth") " login is broken" (if (= (second s) "billing") " needs credits" " is failing")) "</span>")))))))

@@ -171,10 +171,11 @@
               (if (= reply "@follow") (follow-last-call c)
                   (if (starts-with? reply "@rate-limit-then:") (rate-limit-once c given (text-after reply "@rate-limit-then:"))
                       (if (starts-with? reply "@error-then:") (error-once c given (text-after reply "@error-then:"))
+                      (if (starts-with? reply "@fail:") (fail-n-times c given (text-after reply "@fail:"))
                           (if (= reply "@error-always") (signal 'model/http "503 Service Unavailable: overloaded_error: Overloaded")
                               (if (= reply "@login-error") (signal 'model/http "Not logged in: run the provider's login, then retry.")
                                   (if (starts-with? reply "@saw:") (let ((t (text-after reply "@saw:"))) (say (list "saw " t ": " (if (contains? (transcript c) t) "yes" "no"))))
-                                      reply)))))))))))))
+                                      reply))))))))))))))
 ; "@saw:TEXT" in a script: the reply says whether the transcript the model
 ; reads contains TEXT ("saw TEXT: yes" or "saw TEXT: no").
 ; "@rate-limit-then:REPLY" in a script: the first try answers as a provider
@@ -194,6 +195,16 @@
     (if (has-key? *script-errored* key) reply
         (begin (def *script-errored* (assoc *script-errored* key #t))
                (signal 'model/http "503 Service Unavailable: overloaded_error: Overloaded"))))))
+;; "@fail:N:TEXT|REPLY" in a script: the first N tries fail with TEXT (a
+;; provider's error), then REPLY answers.
+(def fail-n-times (fn (c given spec)
+  (let ((colon (text/find spec ":" 0)) (bar (text/find spec "|" 0)))
+    (let ((n (text->int (text-slice spec 0 colon))) (text (text-slice spec (+ colon 1) bar)) (reply (text-slice spec (+ bar 1) (size spec)))
+          (key (say (list c ":" given))))
+      (let ((done (get-or *script-errored* key 0)))
+        (if (= done #t) reply
+            (if (<= n done) reply
+                (begin (def *script-errored* (assoc *script-errored* key (+ done 1))) (signal 'model/http text)))))))))
 ; "@follow" in a script: the reply makes the call block the last tool result
 ; names (as a model following showme_save's answer to verify does).
 (def follow-last-call (fn (c)
