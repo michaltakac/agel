@@ -128,8 +128,8 @@
 ; conversations, counted from the journal, so a restart continues the script.
 (def scripted-reply (fn (c)
   (let ((agent (conv-field c 'agent)))
-    (let ((key (if (has-key? *script* agent) agent "default")))
-      (let ((given (sum (map-list (fn (id) (if (if (= key "default") #t (= (conv-field id 'agent) key))
+    (let ((key (let ((here (str (list agent "@" (active-chapter))))) (if (has-key? *script* here) here (if (has-key? *script* agent) agent "default")))))
+      (let ((given (sum (map-list (fn (id) (if (if (= key "default") #t (= (conv-field id 'agent) (car (text/split key "@"))))
                                                (conv-field id 'turns) 0))
                                   (conv-ids)))))
         (let ((reply (nth (get *script* key) given)))

@@ -20,7 +20,9 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
 
 - **Journal.** Every change is one record, `(seq kind ...)`, appended and
   flushed to the drive before it is shown or applied. Boot replays the
-  records. A torn last line (a crash in the middle of a write) is cut off.
+  records. `agel/read` has no map literal, so a record that holds a map
+  writes each one as `(agel-map k v ...)` and replay turns it back into a
+  map. A torn last line (a crash in the middle of a write) is cut off.
   A crash at any point resumes from the last record. A tool call left
   unanswered by a crash is rerun if it is replay-safe (`read`, `memory`);
   any other is answered "interrupted" so the model checks its effects.
@@ -127,7 +129,7 @@ is left; missing: not ported):
 | subagents, workspaces, codemode, coding-tools, prompt, self | done | core | Commits made through `bash` carry `Ultimate-Conversation:` (`extensions/commit-trailer.agel`) |
 | questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel` | |
 | review | done | `web.agel` | Line comments are typed in a prompt box, not an inline editor |
-| dream | done | `skills/dream`, automations | Runs after 30 idle minutes and before compaction |
+| dream | done | `extensions/dream.agel`, `chapters.agel`, `skills/dream` | The original's flow: the two dream automations open "Start dreaming now?" on @ultimate (Start, In 2 hours, Tomorrow 9:00, Skip) and ask it to park a handoff (`dream "park"`), and hold themselves while an ask, a dream or a prepared chapter is pending; Start (or ⌘K Dream…) wakes @ultimate with `[dream.requested]` and the next branch it starts is the dream; once that is concluded, "The dream is done" offers Fall asleep…, @ultimate prepares the next chapter (`dream "prepare"`: name, three learned lines, a handover of at most 12 000 characters, with the open conversations it does not name), and Fall asleep (refused while anything works) builds the seed (memory, open to-dos, open questions, choices, the ids to continue from), takes a final cloud backup when cloud is on (skipped with its reason otherwise), and switches. **Chapters**: one journal per chapter (`<home>/journal.agel` is the first, later ones in `<home>/chapters/<name>/`, listed in `chapters.json`), a switch is `pending-chapter.json` and a restart through the supervisor, the new chapter applies its seed once (conversation and entry ids continue), wakes @ultimate with `[dream.chapter]`, starts its first backup, and shows a morning card with Back to the previous chapter; ⌘K Chapters… lists them with Switch, the status line names a later chapter, and `dream "read"` / `dream "continue"` reach a conversation of another chapter (continued as a branch with a recap). Differences: the original's per-tool `stats` action and its automation and script re-creation from the seed are not ported (this port's automations are settings, so they carry over by themselves) |
 | models | done | `extensions/models.agel` | Model and effort per conversation (`⌘M`); subconversations inherit |
 | claude-code | done | `model.agel` | The Claude subscription: streams, rate-limit readings for `limits`; its own tools and the user's MCP servers off. Models from every logged-in provider share one picker (`provider/model`) |
 | (Pi's Anthropic provider) | done | `extensions/anthropic.agel` | Claude API through curl, cache breakpoints, cost from usage |
@@ -157,9 +159,9 @@ is left; missing: not ported):
 | page-agent | done | `extensions/page-agent.agel` | `ui snapshot / query / act` runs on the user's page that shows the calling conversation (else any open page) through its event stream and answers by POST; 15-second limit that says whether the page took the request. Off by default; the original's ui-sdk facets are plain DOM controls here |
 | browser, reel | done | `extensions/browser.agel` | `screenshot`, and `browser` steps (click, fill, press, wait, eval, until, viewport, final screenshot) on one shared headless Chrome over `--remote-debugging-pipe` (perl turns its NUL-ended messages into lines both ways); every step waits up to 30 s. No `send`/`ui` steps (page-agent drives Ultimate's own controls) |
 | push | done | `extensions/push.agel` | Web Push with no payload: a VAPID JWT signed ES256 with openssl (the DER signature turned into r‖s by perl), the service worker fetches the text from `/api/push-latest`; questions, @ultimate's answers and failures, `push!` for other extensions; nothing while a page reported itself on screen in the last 15 s; 404/410 drop the subscription. No inline Reply/Approve buttons. Off by default |
-| cloud | done | `extensions/cloud.agel`, `extensions/backup.agel` | The original's Worker protocol (`PUT/GET /sync/snapshots`, `POST /sync/backups` with the parent rule and its 409s, `GET /sync/register`) through curl: Back up now, Back up anyway, the `backup` tool, Join (token checked against the register first), satellite and local-only states, the status chip and popover, and `ultimate restore [name\|key] [--snapshot id] [--dry-run] [--yes]` with the `ultimate/*` branches (fast-forward or kept as `ultimate-moved/`). Each chunk is sealed with keys from HKDF-SHA256 (AES-256-CTR plus an HMAC-SHA256 tag over snapshot, part, index and last), so altered, swapped, reordered or foreign chunks fail. Differences: objects are base64 text, the payload is this port's journal rather than the original's SQLite database (a backup restores into Ultimate in Agel only), and later chapters are not supported. `backup.agel` keeps the simpler daily backup to a folder or upload URL |
+| cloud | done | `extensions/cloud.agel`, `extensions/backup.agel` | The original's Worker protocol (`PUT/GET /sync/snapshots`, `POST /sync/backups` with the parent rule and its 409s, `GET /sync/register`) through curl: Back up now, Back up anyway, the `backup` tool, Join (token checked against the register first), satellite and local-only states, the status chip and popover, and `ultimate restore [name\|key] [--snapshot id] [--dry-run] [--yes]` with the `ultimate/*` branches (fast-forward or kept as `ultimate-moved/`). Each chunk is sealed with keys from HKDF-SHA256 (AES-256-CTR plus an HMAC-SHA256 tag over snapshot, part, index and last), so altered, swapped, reordered or foreign chunks fail. Backups are per chapter as in the original: a later chapter backs up as `<key>@<name>` with its record in its own folder, and `restore` defaults to the active chapter (`--chapter <name>` or an explicit `<key>@<name>` picks another, installed into that chapter's folder and made active). `bench/ultimate-cloud.sh` backs up and restores against the original's own stand-in for the Worker (`extensions/cloud/test/cloud-stub.ts`). Differences: objects are base64 text, and the payload is this port's journal rather than the original's SQLite database, so a backup restores into Ultimate in Agel only. `backup.agel` keeps the simpler daily backup to a folder or upload URL |
 | splash | not needed | | The server answers 70 ms after start |
-| showme | done | `extensions/showme.agel`, `web/showme.js`, `web/showme-runner.js`, `agents/showme*.md` | When a branch with a running preview (the `instance` tool) asks a question: a `showme-brief` conversation rewrites the intent and question, a `showme` conversation with only `browser` and `showme_save` records a route by visible labels, and only a replay on `/?showme=<c>:<call>&verify=<token>` (the same player and in-preview runner a person gets) makes it ready. The card row (preparing, `Show me · N steps`, route changed, preview stopped, or reported), the walkthrough tab (1440 px stage scaled to fit, gliding cursor, ring and dimming, spoken lines, Back, Pause, Forward, Stop, Play, a one-use play grant), popups closed only when marked `data-showme-dismiss`, problems to the branch as notes, and repair of a broken step. The recorder explores with the `browser` tool's `snapshot` and `act` steps, which share the runner's matcher |
+| showme | done | `extensions/showme.agel`, `web/showme.js`, `web/showme-runner.js`, `agents/showme*.md` | When a branch with a running preview (the `instance` tool) asks a question: a `showme-brief` conversation rewrites the intent and question, a `showme` conversation with only `browser` and `showme_save` records a route by visible labels, and only a replay on `/?showme=<c>:<call>&verify=<token>` (the same player and in-preview runner a person gets) makes it ready. The card row (preparing, `Show me · N steps`, route changed, preview stopped, or reported), the walkthrough tab (1440 px stage scaled to fit, gliding cursor, ring and dimming, spoken lines, Back, Pause, Forward, Stop, Play, a one-use play grant), popups closed only when marked `data-showme-dismiss`, problems to the branch as notes, and repair of a broken step. The player keeps the original's pacing: a 300 to 700 ms glide at 0.6 ms a pixel, 350 ms on the target before acting, 1.2 s plus 50 ms a character to read a step, and the same waits (30 s for a target, 10 s for a step's expected state, 30 s for the preview, 60 s for an answer). The recorder explores with the `browser` tool's `snapshot` and `act` steps, which share the runner's matcher |
 
 ## Tests
 
@@ -178,7 +180,8 @@ of them:
 | `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal |
 | `names.sh` | No two manifest files define the same top-level name (Agel has one namespace), except deliberate wrappers |
 | `ext.sh` | Every panel, dialog and surface renders; status, manifest, attachments, secrets (never in the journal, mode 600), shortcuts, the model picker, pause and play; a hands-off goal whose turns call an MCP server written in Agel, draw a diagram and start a background test; then the anthropic provider against an Agel Messages-API endpoint, with usage, cost and compaction; documents, the UI change log, a Tailscale user on a phone (sender line with time zone, their own place for new pages); then, against the same endpoint standing in for OpenAI, GitHub and TypeSafe (`HOME` and Pi's directory are temporary, no real login is touched): ChatGPT and Copilot device logins and turns, the ChatGPT usage limit, `classify` from codemode and the Jev phase, the `ui` tool, `browser` driving this instance's page in a real headless Chrome (skipped without Chrome), Web Push whose VAPID signature openssl verifies and a 410 that drops the subscription, and an ACP agent written in Agel: its turn, a permission card, Ultimate's tools over MCP, a file read, Stop |
-| `cloud.sh` | Against a Worker written in Agel: two machines back up one project, the second is refused on a stale parent (409) and forces; an agent backs up through the `backup` tool; Join refuses a wrong token before storing anything; the restore refuses beside a live Ultimate, verifies a dry run, brings back the journal and a deleted `ultimate/*` branch, needs `--yes` to replace a home and keeps the old one aside; another snapshot key, a flipped byte and a chunk from another backup all fail the integrity check; no secret reaches the log, the journal or a process's arguments |
+| `cloud.sh` | Against a Worker written in Agel: two machines back up one project, the second is refused on a stale parent (409) and forces; an agent backs up through the `backup` tool; Join refuses a wrong token before storing anything; the restore refuses beside a live Ultimate, verifies a dry run, brings back the journal and a deleted `ultimate/*` branch, needs `--yes` to replace a home and keeps the old one aside; another snapshot key, a flipped byte and a chunk from another backup all fail the integrity check; a later chapter backs up as `<key>@two` with its record in its folder and restores into that folder; no secret reaches the log, the journal or a process's arguments |
+| `dream.sh` | Under the supervisor with a scripted model: the dream automation fires, the ask opens and @ultimate parks its handoff, and the automation does not fire again while the ask is open; Start runs the dream branch; once it is concluded, Fall asleep… has @ultimate prepare the next chapter; Fall asleep restarts into it, where the seed is applied once (memory, to-dos, ids that do not reuse #3) and @ultimate reads the first chapter's dream; the status line names chapter 2; Back to restarts into the first chapter as it was left, and its sleep is recorded as asleep |
 | `showme.sh` | With headless Chrome and a scripted model: a branch starts a preview and asks; the recorder never gets the branch's wording or file names; a route with a missing label fails its replay inside the preview, the second passes, the card offers `Show me · 2 steps`; a stale token is refused; a broken step from the player re-records the route and the card says it changed |
 | `web-swap.sh` | The web server under the supervisor: `(restart)`, self-test, swap, back on the same port, the conversation continues |
 | `self-test` | What the supervisor runs on a candidate core |
@@ -220,19 +223,23 @@ onboarding off. One run each; 20 turns per kind.
 
 | | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Boot: spawn until `GET /` answers | 114 ms | 116 ms | 8 999 ms |
-| Resident memory of the process tree, idle | 24.2 MiB | 22.4 MiB | 597 MiB |
-| … after the 40 turns | 36.3 MiB | 32.7 MiB | 642 MiB |
-| CPU time of the process tree, whole run | 1.72 s | 1.64 s | 8.67 s |
-| Turn with one reply: median / p90 | 48 / 50 ms | 48 / 50 ms | 113 / 148 ms |
-| Turn with one shell call (two model calls): median / p90 | 93 / 100 ms | 100 / 113 ms | 188 / 201 ms |
-| Request to the model, mean bytes per call (text turns) | 5.2 KB | 5.2 KB | 55.8 KB |
-| Page: HTML / with its scripts, styles and icon | 11.5 / 52.8 KB | 11.5 / 52.8 KB | 3.9 / 1 486 KB |
-| `GET /` latency, median of 30 | 10.8 ms | 10.3 ms | 3.0 ms |
-| State directory after the run | 12 KB | 12 KB | 59 MB |
+| Boot: spawn until `GET /` answers | 149 ms | 151 ms | 7 484 ms |
+| Resident memory of the process tree, idle | 26.4 MiB | 24.5 MiB | 547 MiB |
+| … after the 40 turns | 38.5 MiB | 65.2 MiB | 606 MiB |
+| CPU time of the process tree, whole run | 2.57 s | 2.45 s | 8.50 s |
+| Turn with one reply: median / p90 | 75 / 85 ms | 71 / 74 ms | 115 / 119 ms |
+| Turn with one shell call (two model calls): median / p90 | 126 / 136 ms | 121 / 131 ms | 191 / 199 ms |
+| Request to the model, mean bytes per call (text turns) | 7.3 KB | 7.3 KB | 55.8 KB |
+| Page: HTML / with its scripts, styles and icon | 12.3 / 62.6 KB | 12.3 / 62.6 KB | 3.9 / 1 486 KB |
+| `GET /` latency, median of 30 | 17.1 ms | 15.4 ms | 3.2 ms |
+| State directory after the run | 24 KB | 24 KB | 58 MB |
 
-Both sides run with every extension they ship loaded: 40 on Ultimate in
-Agel, the reference's own set. Before the extensions, Ultimate in Agel
+Both sides run with every extension they ship loaded: 53 on Ultimate in
+Agel, the reference's own set. With 40 extensions, an earlier run measured
+48 ms turns, 5.2 KB per call and 10.8 ms for `GET /` (Rust host); the
+13 since (cloud, ShowMe, dream and chapters among them) add hooks, page
+regions and prompt text. The same bench on the commit before this one gave
+75 ms turns, so the last changes cost nothing measurable. Before the extensions, Ultimate in Agel
 booted in 70 ms with 6.0 MiB idle (Rust host), sent 4.0 KB per call and
 served `GET /` in 4.8 ms. The 40 extension files add about 18 MiB of
 parsed code and closures, the page gained the panels, status items and
@@ -252,6 +259,41 @@ Notes on reading these:
 - Both send the system prompt and transcript on every call. The
   TypeScript prompt is larger because it carries its tool schemas and
   longer instructions.
+
+**Cloud backups.** `REF=<clone> sh bench/ultimate-cloud.sh` runs each
+server on its own GitHub-origin project, makes the same 20 one-reply
+turns, then presses Back up now three times (timed from the request to the
+committed backup), stops the server and restores: a verifying dry run,
+then a full restore into a fresh home. All three back up to the original's
+own stand-in for the Worker (`extensions/cloud/test/cloud-stub.ts`, served
+over HTTP), so the port's uploads, commits with their parent rule and
+restores are checked against the original's contract. One run each.
+
+| | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
+|---|---|---|---|
+| Back up now, three in a row | 536, 424, 439 ms | 531, 416, 410 ms | 157, 140, 140 ms |
+| State before compression | 12.1 KB (journal) | 12.1 KB | 279 KB (SQLite) |
+| Bytes uploaded (sealed chunks and manifest) | 2.3 KB | 2.3 KB | 43.5 KB |
+| Restore, verifying dry run | 348 ms | 380 ms | 247 ms |
+| Restore into a fresh home | 511 ms | 499 ms | 338 ms |
+
+The original seals and uploads inside its server process; the port runs a
+shell script of `tar`, `gzip`, `openssl`, `perl` (the HKDF) and one `curl`
+per object, about 250 ms of process starts, plus the server's own calls
+(the key's hash, the tailnet name, the commit through `curl`). Moving the
+HMAC from `perl` to `openssl dgst` and caching the hash and the tailnet name
+took a backup from about 500 to about 420 ms. The port uploads about a
+twentieth of the bytes because its journal is smaller than the original's
+database.
+
+**ShowMe.** Recording needs a model and a preview on both sides, so there
+is no side-by-side run. The replay is the part a person watches, and its
+pacing now uses the original's constants (`runner.solid.tsx`,
+`player.solid.tsx`): a 300 to 700 ms glide, 350 ms on the target, 1.2 s plus
+50 ms a character to read each step, and the same 30 s, 10 s and 60 s
+waits, so a walkthrough plays for the same time on both. The client code
+is `web/showme.js` and `web/showme-runner.js`, 14 KB unminified, against
+68 KB of TypeScript and Solid in the original's `extensions/showme/`.
 
 **A live task.** Same project (a `main.py` printing `area(6, 7)`), same
 model (Claude Haiku 5.5 through Claude Code's login), same message: "What

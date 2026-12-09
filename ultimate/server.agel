@@ -80,9 +80,10 @@
   (each (fn (c) (if (if (startable? c) (< (busy-slots) *concurrency*) #f) (step c) nil)) (startable-ids))))
 
 (def web-loop (fn (last-tick last-beat)
-  (if (st 'swap) (begin (close-everything) 75)
+  (if (if (st 'swap) #t *restart-requested*) (begin (close-everything) 75)
       (let ((handles (cons *listener* (append (map-keys *conns*) (append (inflight-handles) (job-handles)))))
-            (timeout (if (if (held?) #t (if (empty? (startable-ids)) (empty? (st 'queue)) #f)) 1000 0)))
+            ; a job's exit status can trail its last output: look again soon
+            (timeout (if (if (held?) #t (if (empty? (startable-ids)) (empty? (st 'queue)) #f)) (if (empty? *jobs*) 1000 20) 0)))
         (let ((ready (io/wait handles timeout)) (now (clock/ms)))
           (bump 'loops 1)
           (accept-all)

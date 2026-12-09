@@ -31,7 +31,7 @@
     const key = replay + ':' + i + ':' + mode
     waiters.set(key, resolve)
     frame.contentWindow.postMessage({ showme: 'step', replay, i, mode, quick, step: script.steps[i] }, origin)
-    setTimeout(() => { if (waiters.delete(key)) resolve({ ok: false, lost: true, reason: 'the preview stopped answering' }) }, 25000)
+    setTimeout(() => { if (waiters.delete(key)) resolve({ ok: false, lost: true, reason: 'the preview stopped answering' }) }, 60000)
   })
 
   // The stage: the preview renders at 1440 px (the width the recorder drives)
@@ -49,7 +49,8 @@
     const x = (rect.x + rect.w / 2) * scale, y = (rect.y + rect.h / 2) * scale
     const from = cursorAt || { x: x - 120, y: y + 40 }
     const d = Math.hypot(x - from.x, y - from.y)
-    const ms = quick ? 0 : Math.min(1600, 350 + d * 0.8)
+    // the original's pacing: a 300–700 ms glide at 0.6 ms a pixel
+    const ms = quick ? 0 : Math.max(300, Math.min(700, d * 0.6))
     cursor.style.transition = 'none'
     cursor.style.transform = `translate(${from.x}px, ${from.y}px)`
     cursor.hidden = false
@@ -97,7 +98,8 @@
       const [acted] = await Promise.all([ask(i, 'act'), speak(step.say || '')])
       if (mine !== replay) return
       if (!acted.ok) return broken(i, acted)
-      if (!quick) await sleep(500 + (step.say || '').length * 15)
+      // time to read the step's line, as the original: 1.2 s and 50 ms a character
+      if (!quick) await sleep(1200 + (step.say || '').length * 50)
       if (cur === i) cur = i + 1
     }
     running = false
@@ -142,7 +144,7 @@
       const ready = new Promise((resolve) => waiters.set('ready', resolve))
       frame.src = next.url + '/?showme-runner=' + encodeURIComponent(location.origin)
       fit()
-      await Promise.race([ready, sleep(15000)])
+      await Promise.race([ready, sleep(30000)])
     }
     show()
     return next

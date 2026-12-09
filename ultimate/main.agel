@@ -51,11 +51,13 @@
     (def *trusted* (or2 (option "--trust") #f))
     (load-layers)
     (if (option "--script") (load-script (option "--script")) (def *script* (dict)))
-    (def *replayed* (journal-open (path-join *home* "journal.agel")))
+    (adopt-pending-chapter!)
+    (def *replayed* (journal-open (chapter-journal (active-chapter))))
     (apply-choices)
     (def *boot-us* (- (clock/us) start))
     (if (option "--quiet") nil (def *on-commit* show-record))
     (ensure-forest)
+    (fire 'opened (active-chapter))   ; a new chapter applies its seed here
     (if (st 'swap) (swap-done) nil)
     (settle-interrupted))))
 
@@ -98,7 +100,7 @@
           (io/print "commands: /tree /show N /memory /tally /stats /to N text /conclude N /resume N /restart /quit\n"))))))))))))))
 
 (def serve-loop (fn ()
-  (if (st 'swap) 75
+  (if (if (st 'swap) #t *restart-requested*) 75
       (begin
         (io/print "> ")
         (let ((line (io/read-line)))

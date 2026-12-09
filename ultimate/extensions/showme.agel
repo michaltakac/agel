@@ -136,7 +136,7 @@
                       (begin
                         (sm-put! c call (list "state" "verifying" "candidate" steps "token" token "failed" nil))
                         (ok (str (list "Saved as a candidate. Verify it now with exactly this call:\n```call\n(browser \"/?showme=" c ":" call "&verify=" token
-                                       "\" (\"until\" \"document.body.dataset.showme === 'done'\") (\"until\" \"document.body.dataset.showme === 'done'\") (\"until\" \"document.body.dataset.showme === 'done'\") (\"eval\" \"document.body.dataset.showmeResult\") (\"noshot\"))\n```\n"
+                                       "\" (\"until\" \"document.body.dataset.showme === 'done'\" 120000) (\"eval\" \"document.body.dataset.showmeResult\") (\"noshot\"))\n```\n"
                                        "If a step fails, fix the route on the preview, save again and verify again.")))))))))))))
 
 ; ---- the player's reports

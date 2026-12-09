@@ -1,0 +1,18 @@
+; Scripted replies for dream.sh. In the first chapter @ultimate parks a
+; handoff when the dream ask opens, starts the dream branch, concludes it
+; and prepares the next chapter; in the next chapter it reads the dream
+; branch from the first.
+(ultimate
+  "Parking the handoff.\n```call\n(dream \"park\" \"Review the parser work.\")\n(todo add \"Finish the parser\")\n(remember ((add \"parser-choice\" decision \"The parser is hand-written\" \"Chosen for error messages.\")))\n```"
+  "Parked."
+  "Dreaming.\n```call\n(branch \"Dream: follow skills/dream. Handoff: review the parser work.\" \"Dream\")\n```"
+  "Started the dream."
+  "The dream is done.\n```call\n(conclude 3)\n```"
+  "Concluded the dream."
+  "Preparing.\n```call\n(dream \"prepare\" \"Parser polish\" \"The parser is hand-written\" \"Errors matter most\" \"Dreams carry to-dos\" \"Continue the parser: error messages first.\")\n```"
+  "Prepared.")
+(coordinator
+  "Dream journal: one decision kept.\nDecisions: none.")
+(ultimate@parser-polish
+  "Good morning.\n```call\n(dream \"read\" \"the-beginning\" 3)\n```"
+  "Read the dream from the first chapter.")

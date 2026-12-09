@@ -48,7 +48,7 @@
       if (!box) return { reason: 'there is no message box on the page' }
       return { el: box }
     }
-    const until = Date.now() + 10000
+    const until = Date.now() + 30000
     while (Date.now() < until) {
       const el = ui.find(spec(step))
       const blocking = popups().filter((p) => !(el && p.contains(el)) && !openedByLastStep.includes(p))
@@ -103,7 +103,7 @@
         return reply({ ok: true, rect: { x: r.left, y: r.top, w: r.width, h: r.height } })
       }
       showRing(el)
-      await sleep(m.quick ? 0 : 700)
+      await sleep(m.quick ? 0 : 350)   // the original's dwell on the target
       const before = popups()
       if (m.step.action === 'send') {
         ui.act(el, 'fill', m.step.label)

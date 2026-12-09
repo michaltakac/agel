@@ -40,12 +40,13 @@
 ; fresh tab of one shared headless Chrome, runs the steps and answers what
 ; each did, plus a final screenshot. Steps are lists:
 ;   ("click" selector) ("fill" selector text) ("press" key) ("wait" selector)
-;   ("eval" js-expression) ("until" js-expression) ("viewport" w h) ("noshot")
+;   ("eval" js-expression) ("until" js-expression [ms, default 30000, at most 300000]) ("viewport" w h) ("noshot")
 ; Every step waits up to 30 s (selectors until they match, until until true);
 ; a failed step ends the run, still with a screenshot. Chrome is driven over
 ; --remote-debugging-pipe: its fd 3 reads from a file Ultimate appends
 ; commands to, its fd 4 is this process's pipe; messages end in NUL, which
 ; perl turns into newlines both ways.
+(def until-ms (fn (step) (let ((n (third step))) (if (= (type-of n) 'int) (max2 100 (min2 300000 n)) 30000))))
 (def *cdp* nil)   ; {h in buf next answers}
 (def cdp-start (fn ()
   (let ((chrome (chrome-path)) (dir (path-join *home* "chrome")))
@@ -100,7 +101,7 @@
                (if (= op "snapshot") (str (list ui-js " return document.title + ' ' + location.search + '\\n' + __ui.controls().map(__ui.line).join('\\n');"))
                (if (= op "act") (str (list ui-js " const spec = JSON.parse(" (json-emit (text-of (or2 (fourth step) "{}"))) "); spec.label = " a "; const t = Date.now(); let el; while (!(el = __ui.find(spec))) { if (Date.now() - t > 10000) throw new Error('no control labelled ' + " a "); await new Promise((r) => setTimeout(r, 50)); } __ui.act(el, spec.action || 'click', " b "); return (spec.action || 'click') + ' ' + __ui.line(el);"))
                (if (= op "eval") (str (list "const v = await (0, eval)(" a "); return v === undefined ? 'undefined' : (typeof v === 'string' ? v : JSON.stringify(v));"))
-               (if (= op "until") (str (list "const t = Date.now(); for (;;) { if (await (0, eval)(" a ")) return 'true'; if (Date.now() - t > 30000) throw new Error('still false after 30 s: ' + " a "); await new Promise((r) => setTimeout(r, 50)); }"))
+               (if (= op "until") (str (list "const t = Date.now(); for (;;) { if (await (0, eval)(" a ")) return 'true'; if (Date.now() - t > " (until-ms step) ") throw new Error('still false after " (/ (until-ms step) 1000) " s: ' + " a "); await new Promise((r) => setTimeout(r, 50)); }"))
                    (str (list "throw new Error('unknown step ' + " (json-emit op) ");")))))))))) " })()")))))
 (def js-loaded "(async () => { const t = Date.now(); while (!(document.readyState === 'complete' && location.href !== 'about:blank')) { if (Date.now() - t > 30000) throw new Error('the page did not load in 30 s'); await new Promise((r) => setTimeout(r, 50)); } return document.title; })()")
 (def eval-params (fn (js) (dict "expression" js "awaitPromise" #t "returnByValue" #t)))

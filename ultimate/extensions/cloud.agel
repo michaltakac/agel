@@ -73,7 +73,14 @@
     (if (= (get r 'code) 0) (project-key-of (get r 'out)) nil))))
 (def dir-of (fn (p) (let ((b (basename p))) (text-slice p 0 (max2 0 (- (size p) (+ (size b) 1)))))))
 (def *cloud-key* 'unset)
-(def cloud-key (fn () (if (= *cloud-key* 'unset) (def *cloud-key* (project-key *project*)) nil) *cloud-key*))
+(def cloud-base-key (fn () (if (= *cloud-key* 'unset) (def *cloud-key* (project-key *project*)) nil) *cloud-key*))
+; Backups are per chapter (chapters.agel): the first keeps the project key
+; and <home>/cloud-backup.json; a later one backs up as <key>@<name> with
+; its record in its own folder.
+(def cloud-key (fn () (let ((k (cloud-base-key))) (if (nil? k) nil (if (= (active-chapter) first-chapter) k (str (list k "@" (active-chapter))))))))
+(def backup-home (fn () (chapter-dir (active-chapter))))
+(def *sha-memo* (dict))
+(def key-hash (fn (k) (or2 (get-or *sha-memo* k nil) (let ((h (sha256-hex k))) (def *sha-memo* (assoc *sha-memo* k h)) h))))
 (def sha256-hex (fn (t) (car (text/split (text/trim (get (proc/run (list "sh" "-c" "shasum -a 256 2>/dev/null || sha256sum") nil t 5000) 'out)) " "))))
 
 ; off | local (no GitHub origin) | satellite | on, with why
@@ -99,10 +106,12 @@ keys)
   IFS= read -r secret || true
   CLOUD_SECRET=$secret CLOUD_SALT=$3 perl -MDigest::SHA=hmac_sha256 -e 'my $prk = hmac_sha256($ENV{CLOUD_SECRET}, $ENV{CLOUD_SALT}); my $info = \"ultimate-agel snapshot \" . $ARGV[0]; my $t1 = hmac_sha256($info . chr(1), $prk); my $t2 = hmac_sha256($t1 . $info . chr(2), $prk); print unpack(\"H*\", $t1), \" \", unpack(\"H*\", $t2);' \"$2\" ;;
 enc)
-  iv=$(openssl rand -hex 16)
+  openssl rand 16 > \"$6.iv\"
+  iv=$(od -An -tx1 \"$6.iv\" | tr -d ' \\n')
   openssl enc -aes-256-ctr -K \"$2\" -iv \"$iv\" -in \"$5\" -out \"$6.ct\"
-  perl -MDigest::SHA=hmac_sha256 -e 'local $/; open F, \"<\", $ARGV[0] or die; binmode F; my $ct = <F>; $ct = \"\" unless defined $ct; my $iv = pack(\"H*\", $ARGV[1]); binmode STDOUT; print $iv . $ct . hmac_sha256($ARGV[2] . $iv . $ct, pack(\"H*\", $ARGV[3]));' \"$6.ct\" \"$iv\" \"$4\" \"$3\" | base64 | tr -d '\\n' > \"$6\"
-  rm -f \"$6.ct\" ;;
+  { printf '%s' \"$4\"; cat \"$6.iv\" \"$6.ct\"; } | openssl dgst -sha256 -mac HMAC -macopt hexkey:\"$3\" -binary > \"$6.tag\"
+  cat \"$6.iv\" \"$6.ct\" \"$6.tag\" | base64 | tr -d '\\n' > \"$6\"
+  rm -f \"$6.iv\" \"$6.ct\" \"$6.tag\" ;;
 dec)
   tr -d '\\n' < \"$5\" | base64 -d > \"$6.raw\"
   iv=$(perl -MDigest::SHA=hmac_sha256 -e 'local $/; open F, \"<\", $ARGV[0] or die; binmode F; my $r = <F>; $r = \"\" unless defined $r; if (length($r) < 48) { exit 3 } my $iv = substr($r, 0, 16); my $tag = substr($r, -32); my $ct = substr($r, 16, length($r) - 48); exit 3 unless hmac_sha256($ARGV[1] . $iv . $ct, pack(\"H*\", $ARGV[2])) eq $tag; open O, \">\", $ARGV[3] or die; binmode O; print O $ct; close O; print unpack(\"H*\", $iv);' \"$6.raw\" \"$4\" \"$3\" \"$6.ct\") || { rm -f \"$6.raw\" \"$6.ct\"; echo 'integrity check failed' >&2; exit 3; }
@@ -119,7 +128,7 @@ seal=\"$dir/seal.sh\"
 IFS= read -r CLOUD_SECRET || true
 keys=$(printf '%s\\n' \"$CLOUD_SECRET\" | sh \"$seal\" keys \"$id\" \"$key\"); ek=${keys% *}; mk=${keys#* }
 put() { curl -sS --fail --retry 2 -X PUT -H @\"$dir/auth\" -H 'Content-Type: text/plain' --data-binary @\"$2\" \"$url/sync/snapshots/$p/$id/$1\" >/dev/null; }
-part() { # kind file -> sha256 bytes chunks uploaded
+part() { # kind file raw -> sha256 bytes chunks uploaded raw (raw: before compression)
   sha=$( (shasum -a 256 2>/dev/null || sha256sum) < \"$2\" | cut -d' ' -f1); bytes=$(wc -c < \"$2\" | tr -d ' ')
   rm -rf \"$dir/chunks\"; mkdir -p \"$dir/chunks\"; split -b 16777216 \"$2\" \"$dir/chunks/c.\"
   [ -n \"$(ls \"$dir/chunks\")\" ] || : > \"$dir/chunks/c.aa\"
@@ -129,10 +138,12 @@ part() { # kind file -> sha256 bytes chunks uploaded
     sh \"$seal\" enc \"$ek\" \"$mk\" \"$id|$1|$i|$last\" \"$dir/chunks/$c\" \"$dir/obj\"
     put \"$1-$i\" \"$dir/obj\"; up=$((up + $(wc -c < \"$dir/obj\" | tr -d ' '))); i=$((i + 1))
   done
-  printf '{\"sha256\":\"%s\",\"bytes\":%s,\"chunks\":%s,\"uploaded\":%s}' \"$sha\" \"$bytes\" \"$n\" \"$up\"
+  printf '{\"sha256\":\"%s\",\"bytes\":%s,\"chunks\":%s,\"uploaded\":%s,\"raw\":%s}' \"$sha\" \"$bytes\" \"$n\" \"$up\" \"${3:-$bytes}\"
 }
-tar -czf \"$dir/db.tar.gz\" -C \"$home\" --exclude ./cloud --exclude ./cloud-backup.json --exclude ./storage.lock .
-db=$(part db \"$dir/db.tar.gz\")
+rm -f \"$dir/db.tar\" \"$dir/db.tar.gz\"
+tar -cf \"$dir/db.tar\" -C \"$home\" --exclude ./cloud --exclude ./cloud-backup.json --exclude ./storage.lock --exclude ./chapters --exclude ./chapters.json --exclude ./pending-chapter.json .
+raw=$(wc -c < \"$dir/db.tar\" | tr -d ' '); gzip -n \"$dir/db.tar\"
+db=$(part db \"$dir/db.tar.gz\" \"$raw\")
 bundle=''
 if [ -n \"$(git -C \"$project\" for-each-ref --count=1 refs/heads/ultimate 2>/dev/null)\" ]; then
   git -C \"$project\" bundle create --quiet \"$dir/branches.bundle\" --branches='ultimate/*'
@@ -185,34 +196,40 @@ printf '\\n%s\\n' \"$manifest\"
     (if (= status 'satellite) (done #f "This machine is a satellite: it never replaces the owner's backups.")
     (if (nil? (cloud-token)) (done #f "Missing ULTIMATE_CLOUD_TOKEN. Add it in the Secrets panel.")
     (if (nil? (cloud-secret)) (done #f "Missing ULTIMATE_CLOUD_SNAPSHOT_KEY. Add it in the Secrets panel.")
-        (let ((dir (cloud-dir *home*)) (id (new-snapshot-id)) (url (http-base (cloud-url))) (p (sha256-hex key)) (started (clock/epoch-ms)))
+        (let ((dir (cloud-dir *home*)) (id (new-snapshot-id)) (url (http-base (cloud-url))) (p (key-hash key)) (started (clock/epoch-ms)))
           (cloud-set 'state 'running)
           (cloud-set 'error nil)
           (commit (list 'cloud-backup 'started started key))
           (auth-header dir (cloud-token))
-          (start-job (list "sh" (path-join dir "upload.sh") dir url "-" p id key (machine-name) *project* *home* *project*)
+          (start-job (list "sh" (path-join dir "upload.sh") dir url "-" p id key (machine-name) *project* (backup-home) *project*)
                      nil (cat (cloud-secret) "\n")
                      (fn (out err code)
                        (if (not (= code 0)) (cloud-failed started (cat "upload returned " (cat (int->text code) (cat ": " (clip err 300)))) done)
                            (let ((m (json-or-nil (last (lines (text/trim out))))))
                              (if (nil? m) (cloud-failed started (cat "no manifest: " (clip out 200)) done)
-                                 (cloud-commit m key p url force started done (let ((f (read-backup *home* key))) (if f (get-or f "parent" nil) nil)) #f)))))))))))))))))
+                                 (cloud-commit m key p url force started done (let ((f (read-backup (backup-home) key))) (if f (get-or f "parent" nil) nil)) #f)))))))))))))))))
 (def cloud-failed (fn (started message done)
   (cloud-set 'state 'idle)
   (cloud-set 'error message)
   (commit (list 'cloud-backup 'failed (clock/epoch-ms) (- (clock/epoch-ms) started) (failure-reason message)))
   (done #f message)))
+; the bytes before compression (older manifests have only the archive's)
+(def part-raw (fn (p) (if (nil? p) 0 (get-or p "raw" (get-or p "bytes" 0)))))
 (def manifest-last (fn (m)
   (dict "id" (get m "id") "at" (get m "createdAt") "machine" (get m "machine")
-        "bytes" (+ (get (get m "database") "bytes") (get-or (get-or m "bundle" (dict)) "bytes" 0))
+        "bytes" (+ (part-raw (get m "database")) (part-raw (get-or m "bundle" nil)))
         "uploaded" (+ (get (get m "database") "uploaded") (get-or (get-or m "bundle" (dict)) "uploaded" 0)))))
-(def tailnet-address (fn () (with-handler (* p) nil (ts-name))))
+; the tailnet name, looked up at most once a minute
+(def *tailnet* (list 0 nil))
+(def tailnet-address (fn ()
+  (if (< (- (clock/epoch-ms) (car *tailnet*)) 60000) (second *tailnet*)
+      (let ((t (with-handler (* p) nil (ts-name)))) (def *tailnet* (list (clock/epoch-ms) t)) t))))
 (def cloud-commit (fn (m key p url force started done parent retried)
   (let ((last (manifest-last m)))
-    (let ((body (json-emit (fields (dict "key" key "name" (basename *project*) "chapter" (dict "name" "the-beginning" "number" 1)
+    (let ((body (json-emit (fields (dict "key" key "name" (basename *project*) "chapter" (dict "name" (active-chapter) "number" (chapter-number (active-chapter)))
                                          "machine" (machine-name) "parent" parent "createdAt" (get last "at") "bytes" (get last "bytes") "uploaded" (get last "uploaded"))
                                    (append (if force (list "force" #t) nil) (let ((t (tailnet-address))) (if t (list "tailnet" t) nil)))))))
-      (start-job (curl-argv "POST" (str (list url "/sync/backups/" p "/" (get m "id"))) (list (auth-header (cloud-dir *home*) (cloud-token)) "Content-Type: application/json") "x")
+      (start-job (curl-argv "POST" (str (list url "/sync/backups/" p "/" (get m "id"))) (list (cat "@" (path-join (path-join *home* "cloud") "auth")) "Content-Type: application/json") "x")
                  nil body
                  (fn (out err code)
                    (let ((r (curl-result out)))
@@ -224,13 +241,13 @@ printf '\\n%s\\n' \"$manifest\"
                              (let ((lid (if (= (type-of latest) 'map) (get-or latest "id" nil) nil)))
                                (if (= lid (get m "id")) (cloud-done m key last started done)
                                (if (if (not retried) (if lid (if (= (get-or latest "machine" nil) (machine-name)) (= (get-or latest "parent" nil) parent) #f) #f) #f)
-                                   (begin (write-backup *home* key lid latest)
+                                   (begin (write-backup (backup-home) key lid latest)
                                           (cloud-commit m key p url force started done lid #t))
                                    (begin (cloud-set 'latest latest)
                                           (cloud-failed started (cat "conflict: " (if j (text-of (get-or j "error" "Another machine backed up this project first")) "Another machine backed up this project first")) done))))))
                            (cloud-failed started (str (list "POST /sync/backups returned " status ": " (clip (second r) 200))) done)))))))))))
 (def cloud-done (fn (m key last started done)
-  (write-backup *home* key (get m "id") last)
+  (write-backup (backup-home) key (get m "id") last)
   (cloud-set 'state 'idle)
   (cloud-set 'latest nil)
   (commit (list 'cloud-backup 'done (clock/epoch-ms) (get last "bytes") (get last "uploaded") (- (clock/epoch-ms) started)))
@@ -248,7 +265,7 @@ printf '\\n%s\\n' \"$manifest\"
 (grant "backup" (list "ultimate"))
 
 (def ago-text (fn (ms) (let ((s (/ (- (clock/epoch-ms) ms) 1000))) (if (< s 60) "just now" (cat (duration-text s) " ago")))))
-(def last-backup (fn () (let ((k (cloud-key))) (if k (let ((f (read-backup *home* k))) (if f (get-or f "last" nil) nil)) nil))))
+(def last-backup (fn () (let ((k (cloud-key))) (if k (let ((f (read-backup (backup-home) k))) (if f (get-or f "last" nil) nil)) nil))))
 (defstatus (fn ()
   (let ((s (cloud-status)))
     (if (= s 'off) ""
@@ -321,18 +338,18 @@ printf '\\n%s\\n' \"$manifest\"
   (let ((url (cloud-url)) (token (cloud-token)) (sec (cloud-secret)) (key (cloud-key)))
     (if (nil? url) (restore-fail "cloud backups are not configured (user settings cloud.url)")
     (if (if (nil? token) #t (nil? sec)) (restore-fail "ULTIMATE_CLOUD_TOKEN and ULTIMATE_CLOUD_SNAPSHOT_KEY are needed")
-    (if (nil? key) (restore-fail (cat *project* " has no GitHub origin remote"))
+    (if (nil? (cloud-base-key)) (restore-fail (cat *project* " has no GitHub origin remote"))
     (let ((lock (path-join *home* "storage.lock")))
       (if (if (fs/exists? lock) (= 0 (get (run-cli (list "curl" "-s" "-o" "/dev/null" "--max-time" "2" (text/trim (fs/read lock))) nil nil 5000) 'code)) #f)
           (restore-fail (str (list "an Ultimate is running on this home (" (text/trim (fs/read lock)) "); stop it first")))
           (let ((base (http-base url)) (wanted (or2 (option "--snapshot") nil)) (name (car (get-or *options* 'args nil))))
             (let ((reg (if wanted nil (let ((r (register-get url token))) (if (= (car r) 200) (json-or-nil (second r)) nil)))))
-              (let ((proj (if reg (find-first (fn (x) (if (= (get-or x "key" nil) (or2 name key)) #t (= (get-or x "name" nil) (or2 name (basename *project*))))) (get-or reg "projects" nil)) nil)))
-                (if (if (nil? wanted) (nil? proj) #f) (restore-fail (str (list "the cloud has no backup of " (or2 name key))))
-                    (let ((pkey (if proj (get proj "key") key)))
-                      (if (not (= pkey key)) (restore-fail (str (list "the backup is of " pkey ", this checkout is " key)))
+              (let ((proj (if reg (find-first (fn (x) (if (= (get-or x "key" nil) (or2 name (restore-default-key))) #t (if name (= (get-or x "name" nil) name) #f))) (get-or reg "projects" nil)) nil)))
+                (if (if (nil? wanted) (nil? proj) #f) (restore-fail (str (list "the cloud has no backup of " (or2 name (restore-default-key)))))
+                    (let ((pkey (if proj (get proj "key") (restore-default-key))))
+                      (if (not (if (= pkey (cloud-base-key)) #t (starts-with? pkey (cat (cloud-base-key) "@")))) (restore-fail (str (list "the backup is of " pkey ", this checkout is " (cloud-base-key))))
                           (let ((id (or2 wanted (get-or (get-or proj "latest" (dict)) "id" nil))))
-                            (restore-snapshot base token sec key id))))))))))))))))
+                            (restore-snapshot base token sec pkey id))))))))))))))))
 (def restore-snapshot (fn (base token sec key id)
   (let ((dir (cloud-dir (path-join (dir-of *home*) (cat ".restore-" (basename *home*))))) (p (sha256-hex key)))
     (let ((url (fn (name) (str (list base "/sync/snapshots/" p "/" id "/" name)))))
@@ -363,19 +380,32 @@ printf '\\n%s\\n' \"$manifest\"
       (if err (cat kind (cat ": " err))
           (let ((sha (car (text/split (text/trim (get (proc/run (list "sh" "-c" (str (list "(shasum -a 256 2>/dev/null || sha256sum) < " (sh-quote out)))) nil nil 60000) 'out)) " "))))
             (if (= sha (get part "sha256")) nil (cat kind ": integrity check failed (the parts do not match the manifest)"))))))))
+; Restore defaults to the home's active chapter; --chapter <name> picks
+; another, as does an explicit <key>@<name>.
+(def restore-default-key (fn ()
+  (let ((ch (option "--chapter")))
+    (if (nil? ch) (cloud-key) (if (= ch first-chapter) (cloud-base-key) (str (list (cloud-base-key) "@" ch)))))))
+(def key-chapter (fn (key) (if (contains? key "@") (second (split-once key "@")) first-chapter)))
 (def install-restore (fn (dir m key)
-  (if (if (not (option "--yes")) (fs/exists? (path-join *home* "journal.agel")) #f)
-      (restore-fail (str (list "this would replace " *home* "; run again with --yes")))
-      (let ((aside (str (list (or2 (env/get "HOME") "/tmp") "/.ultimate-agel/backups/restore-" (clock/epoch-ms) "/" (basename *home*)))))
+  (let ((chapter (key-chapter key)))
+    (let ((target (chapter-dir chapter)))
+      (install-restore-at dir m key chapter target)))))
+(def install-restore-at (fn (dir m key chapter target)
+  (if (if (not (option "--yes")) (fs/exists? (path-join target "journal.agel")) #f)
+      (restore-fail (str (list "this would replace " target "; run again with --yes")))
+      (let ((aside (str (list (or2 (env/get "HOME") "/tmp") "/.ultimate-agel/backups/restore-" (clock/epoch-ms) "/" (basename target)))))
         (fs/write (path-join dir "reset.json") (json-emit (dict "id" (get m "id") "aside" aside)))
-        (proc/run (list "sh" "-c" (str (list "set -e; mkdir -p " (sh-quote aside) "; if [ -d " (sh-quote *home*) " ]; then (cd " (sh-quote *home*) " && for f in * .[!.]*; do [ -e \"$f\" ] && mv \"$f\" " (sh-quote aside) "/ ; done; true); fi; mkdir -p " (sh-quote *home*)
-                                             "; tar -xzf " (sh-quote (path-join dir "db.tar.gz")) " -C " (sh-quote *home*)))) nil nil 300000)
+        (proc/run (list "sh" "-c" (str (list "set -e; mkdir -p " (sh-quote aside) "; if [ -d " (sh-quote target) " ]; then (cd " (sh-quote target) " && for f in * .[!.]*; do [ -e \"$f\" ] && [ \"$f\" != chapters ] && [ \"$f\" != chapters.json ] && mv \"$f\" " (sh-quote aside) "/ ; done; true); fi; mkdir -p " (sh-quote target)
+                                             "; tar -xzf " (sh-quote (path-join dir "db.tar.gz")) " -C " (sh-quote target)))) nil nil 300000)
+        (if (= chapter first-chapter) nil
+            (let ((m2 (read-chapters)))
+              (write-chapters (dict "active" chapter "chapters" (if (member? chapter (chapter-names)) (get m2 "chapters") (append (get m2 "chapters") (list (dict "name" chapter "createdAt" (clock/epoch-ms)))))))))
         (let ((moved (if (fs/exists? (path-join dir "branches.bundle")) (restore-branches (path-join dir "branches.bundle") (get m "id")) nil)))
-          (write-backup *home* key (get m "id") (manifest-last m))
+          (write-backup target key (get m "id") (manifest-last m))
           (proc/run (list "rm" "-rf" dir) nil nil 60000)
-          (say-line (str (list "Restored " (get m "id") " (from " (get m "machine") ") into " *home* "."
+          (say-line (str (list "Restored " (get m "id") " (from " (get m "machine") ") into " target (if (= chapter first-chapter) "" (str (list " (chapter " chapter ", now active)"))) "."
                                (if (empty? moved) "" (str (list "\nKept local branches; the incoming ones are under " (text/join moved ", "))))
-                               "\nThe previous state is in " aside "\nUndo: rm -rf " (sh-quote *home*) " && mv " (sh-quote aside) " " (sh-quote *home*))))
+                               "\nThe previous state is in " aside "\nUndo: rm -rf " (sh-quote target) " && mv " (sh-quote aside) " " (sh-quote target))))
           0)))))
 ; New branches are created, older ones fast-forwarded, ones that already
 ; hold the commit stay, and any other keeps the local branch and stores

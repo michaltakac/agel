@@ -2,6 +2,7 @@ prelude.agel
 json.agel
 extend.agel
 store.agel
+chapters.agel
 layers.agel
 tools.agel
 model.agel
@@ -66,4 +67,5 @@ extensions/page-agent.agel
 extensions/push.agel
 extensions/cloud.agel
 extensions/showme.agel
+extensions/dream.agel
 main.agel

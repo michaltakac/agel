@@ -53,7 +53,7 @@ project() {
 }
 client() {
   # shellcheck disable=SC2086
-  $rust $lib "$root/ultimate/openai.agel" "$root/bench/web-client.agel" -- "$@"
+  $rust $lib "$root/bench/client-shim.agel" "$root/ultimate/openai.agel" "$root/bench/web-client.agel" -- "$@"
 }
 
 measure() { # name url pid kind state-dir boot-ms
@@ -85,10 +85,10 @@ agel() { # name host
 reference() {
   major=$(node -p 'process.versions.node.split(".")[0]')
   [ "$major" -ge 24 ] || { echo "the reference needs node 24+ (found $(node -v))" >&2; return 1; }
-  d="$work/ref"; project "$d/project"; mkdir -p "$d/pi" "$d/home/user"
+  d="$work/ref"; project "$d/project"; mkdir -p "$d/pi" "$d/home/user/.ultimate"
   printf '{"providers": {"scripted": {"baseUrl": "%s", "api": "openai-completions", "apiKey": "scripted", "models": [{"id": "scripted-1"}]}}}\n' "$endpoint" > "$d/pi/models.json"
   echo '{"defaultProvider": "scripted", "defaultModel": "scripted-1"}' > "$d/pi/settings.json"
-  echo '{"onboarding": false}' > "$d/home/user/settings.json"
+  echo '{"onboarding": false}' > "$d/home/user/.ultimate/settings.json"   # user settings: <user home>/.ultimate/settings.json
   port=${REF_PORT:-4797}
   t0=$(ms)
   (cd "$d/project" && env $(env | grep -oE '^(ANTHROPIC|CLAUDE|ULTIMATE)[A-Z_]*' | sed 's/^/-u /') \

@@ -199,9 +199,14 @@
 (def last-activity (fn ()
   (fold (fn (m id) (max2 m (or2 (entry-time id) 0))) 0 (range (max2 1 (- (st 'next-entry) 50)) (st 'next-entry)))))
 
+; (defautohold (fn (automation) held?)): an extension holds automations (dream
+; holds its own while its ask is open or a chapter is prepared).
+(def *automation-holds* nil)
+(def defautohold (fn (f) (def *automation-holds* (append *automation-holds* (list (owned f))))))
+(def automation-held? (fn (a) (any? (fn (f) (with-handler (* p) #f (f a))) (live-fns *automation-holds*))))
 (def automation-due? (fn (a now)
   (let ((fired (get-or (map-of 'fired) (get a "name") 0)) (c (automation-target a)))
-    (if (busy? c) #f
+    (if (if (busy? c) #t (automation-held? a)) #f
         (if (has-key? a "every") (< (* (get a "every") 60000) (- now fired))
             (if (has-key? a "afterIdle")
                 (let ((idle-since (last-activity)))

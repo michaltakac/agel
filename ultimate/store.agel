@@ -118,9 +118,26 @@
 
 ; ---- the journal
 
+; agel/read has no map literal, so a record that holds a map is written
+; with each map as (agel-map k v ...) and read back as a map. Only records
+; whose printed form has a brace pay for the walk.
+(def journal-encode (fn (x)
+  (let ((t (type-of x)))
+    (if (= t 'map) (cons 'agel-map (fold (fn (acc k) (append acc (list k (journal-encode (get x k))))) nil (map-keys x)))
+        (if (= t 'list) (map-list journal-encode x) x)))))
+(def journal-decode (fn (x)
+  (if (= (type-of x) 'list)
+      (if (if (empty? x) #f (= (car x) 'agel-map)) (journal-decode-pairs (cdr x) (dict)) (map-list journal-decode x))
+      x)))
+(def journal-decode-pairs (fn (kvs m)
+  (if (empty? kvs) m (journal-decode-pairs (cdr (cdr kvs)) (assoc m (car kvs) (journal-decode (car (cdr kvs))))))))
+(def journal-line (fn (seq record)
+  (let ((t (agel/print (cons seq record))))
+    (if (contains? t "{") (agel/print (cons seq (journal-encode record))) t))))
+
 (def commit (fn (record)
   (let ((start (clock/us)) (seq (+ *seq* 1)))
-    (fs/append-sync *journal* (cat (agel/print (cons seq record)) "\n"))
+    (fs/append-sync *journal* (cat (journal-line seq record) "\n"))
     (def *seq* seq)
     (def *commits* (+ *commits* 1))
     (def *commit-us* (+ *commit-us* (- (clock/us) start)))
@@ -145,7 +162,7 @@
   (let ((text (fs/read path)))
     (if (nil? text) 0
         (let ((whole (if (ends-with? text "\n") text (journal-cut-torn path text))))
-          (let ((records (agel/read whole)))
+          (let ((records (let ((rs (agel/read whole))) (if (contains? whole "(agel-map") (map-list journal-decode rs) rs))))
             (each (fn (record) (def *seq* (car record)) (apply-record (cdr record))) records)
             (count records)))))))
 

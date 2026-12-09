@@ -160,4 +160,21 @@ curl -s -H 'Authorization: Bearer cloud-token' "$base/sync/snapshots/$p/$id_a/db
 if AGEL_HOST="$host" "$root/ultimate/ultimate" restore --project "$work/project" --user-dir "$work/user" --home "$work/d-home" --dry-run > "$work/swap.out" 2>&1; then fail "a swapped chunk restored"; fi
 grep -q 'integrity check failed' "$work/swap.out" || fail "swap said: $(cat "$work/swap.out")"
 
-echo "cloud: ok ($id_a, $id_b)"
+# ---- a later chapter backs up as <key>@<name>, with its record in its own
+# folder, and restores into that chapter's folder
+mkdir -p "$work/e-home/chapters/two"
+printf '{"active":"two","chapters":[{"name":"the-beginning"},{"name":"two"}]}' > "$work/e-home/chapters.json"
+start_server e
+expect "$(curl -s "$url/")" 'chapter 2 · two' "chapter chip"
+post /api/cloud-backup '{}'
+wait_for '"parent"' "$work/e-home/chapters/two/cloud-backup.json"
+[ -e "$work/e-home/cloud-backup.json" ] && fail "a later chapter wrote the first chapter's record"
+[ -e "$work/e-home/chapters/two/journal.agel" ] || fail "the chapter's journal is not in its folder"
+expect "$(curl -s -H 'Authorization: Bearer cloud-token' "$base/sync/register")" '"key":"github.com/owner/repo@two"' "chapter key"
+stop
+AGEL_HOST="$host" "$root/ultimate/ultimate" restore --project "$work/project" --user-dir "$work/user" --home "$work/f-home" "github.com/owner/repo@two" > "$work/chapter.out" 2>&1 || fail "chapter restore: $(cat "$work/chapter.out")"
+grep -q 'chapter two, now active' "$work/chapter.out" || fail "chapter restore said: $(cat "$work/chapter.out")"
+[ -s "$work/f-home/chapters/two/journal.agel" ] || fail "the chapter was not restored into its folder"
+expect "$(cat "$work/f-home/chapters.json")" '"active":"two"' "restored chapters.json"
+
+echo "cloud: ok ($id_a, $id_b, chapter two)"
