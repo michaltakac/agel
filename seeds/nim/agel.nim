@@ -381,6 +381,20 @@ proc quote(expression: Expr): Value =
     for item in expression.items: items.add quote(item)
     listOf(items)
 
+proc valueToExpr(value: Value): Expr =
+  case value.kind
+  of vkNil: Expr(kind: ekNil)
+  of vkBool: Expr(kind: ekBool, b: value.b)
+  of vkInt: Expr(kind: ekInt, i: value.i)
+  of vkStr: Expr(kind: ekStr, s: value.s)
+  of vkSym: Expr(kind: ekSym, s: value.s)
+  of vkList:
+    checkCollection(value.len)
+    var items: seq[Expr]
+    for item in elements(value): items.add valueToExpr(item)
+    Expr(kind: ekList, items: items)
+  else: raise condition("type", "eval expects a value that is code")
+
 type
   TailKind = enum tkValue, tkCall
   Tail = object
@@ -460,6 +474,10 @@ proc evalSpecial(items: seq[Expr], env: Env, rt: var Runtime, handled: var bool)
   of "quote":
     expectArity("quote", items.len - 1, 1)
     quote(items[1])
+  of "eval":
+    expectArity("eval", items.len - 1, 1)
+    let code = valueToExpr(eval(items[1], env, rt))
+    eval(code, Env(), rt)
   of "if":
     expectArity("if", items.len - 1, 3)
     if eval(items[1], env, rt).truthy: eval(items[2], env, rt)
