@@ -143,7 +143,7 @@
 
 ; note: what the restarted core tells the conversation that asked for the swap.
 (def supervise (fn (args generation failures note)
-  (let ((code (proc/exec (core-argv (if note (append args (list "--swap-note" note)) args)) nil)))
+  (let ((code (proc/exec (core-argv (append (if note (append args (list "--swap-note" note)) args) (list "--generation" (int->text generation)))) nil)))
     (if (= code 0) 0
         (if (if (= code 75) (fs/exists? (host-file "host-swap")) #f)
             (supervise args generation 0 (swap-host!))

@@ -1,13 +1,59 @@
-; status: one compact read-only summary for dashboards that poll several
-; instances: GET /api/status.
+; status: one compact, read-only summary of this Ultimate for dashboards
+; that poll several instances, as the original's: GET /api/status?since=ms.
+; Each field comes from the extension that owns it; a field whose
+; extension is off is absent. Projects may add progress with defprogress:
+; (fn () (label index total)) or nil; the first valid answer is kept.
 (defextension "status" "GET /api/status: a compact summary for dashboards." #t)
 
+(def *progress-providers* nil)
+(def defprogress (fn (f) (def *progress-providers* (append *progress-providers* (list (owned f))))))
+(def status-progress (fn ()
+  (find-first (fn (x) (some? x))
+              (map-list (fn (f) (with-handler (* p) nil
+                                  (let ((r (f)))
+                                    (if (if (= (type-of r) 'list) (if (= (count r) 3) (if (= (type-of (second r)) 'int) (if (= (type-of (third r)) 'int) (if (< 0 (third r)) (if (<= 0 (second r)) (if (<= (second r) (third r)) (not (= (text-of (car r)) "")) #f) #f) #f) #f) #f) #f) #f)
+                                        (dict "label" (text-of (car r)) "index" (second r) "total" (third r)) nil))))
+                        (live-fns *progress-providers*)))))
+
+(def clone-git (fn (args) (text/trim (git-out (path-join *clone* "..") args))))
+(def status-head (fn ()
+  (if (not (ext-on? "update")) nil (with-handler (* p) nil
+      (let ((sha (clone-git (list "rev-parse" "HEAD"))))
+        (if (= sha "") nil
+            (dict "sha" sha "branch" (clone-git (list "rev-parse" "--abbrev-ref" "HEAD")) "behind" *behind*
+                  "ahead" (or2 (text->int (clone-git (list "rev-list" "--count" "@{u}..HEAD"))) 0)
+                  "fetchedAt" (if (< 0 *update-checked*) (- (clock/epoch-ms) (- (clock/ms) *update-checked*)) nil))))))))
+
+;; a conversation and everything it owns at any depth
+(def tree-busy? (fn (c) (any? busy? (conv-tree c))))
+(def lineage-heads (fn () (filter (fn (c) (member? (conv-field c 'kind) '(branch standing))) (conv-ids))))
+
 (defroute "/api/status" (fn (request)
-  (json-response 200 (dict "project" *project* "url" *url* "pid" nil
-                           "host" (host-name) "model" *model* "provider" *provider*
-                           "working" (count (filter busy? (conv-ids)))
-                           "inbox" (count (open-questions)) "landing" (count (st 'queue))
-                           "paused" (paused?) "goal" (if (goal-active?) (get (st 'goal) 'text) nil)
-                           "records" *seq* "costMicroDollars" (total-cost)
-                           "failures" (map-list (fn (f) (dict "conversation" (get f 'conv) "text" (get f 'text) "at" (get f 'at)))
-                                                *watchdog-reported*)))))
+  (let ((since (or2 (text->int (or2 (get-or (get-or request 'query (dict)) "since" nil) "")) (- (clock/epoch-ms) 86400000)))
+        (qs (open-questions)))
+    (json-response 200
+      (fields (dict "at" (clock/epoch-ms) "generation" (or2 (text->int (or2 (option "--generation") "")) 1)
+                    "project" *project* "url" *url* "host" (host-name) "model" *model* "provider" *provider*
+                    "questions" (dict "count" (count qs)
+                                      "first" (if (empty? qs) nil (let ((q (car qs))) (dict "text" (clip (inbox-row-text (dict 'question q 'tag "question" 'conv (car q))) 200) "conversation" (car q) "message" (second q)))))
+                    "waiting" (count (inbox-entries))
+                    "busy" (count (filter tree-busy? (lineage-heads)))
+                    "idle" (count (filter (fn (c) (if (= (conv-field c 'kind) 'branch) (if (= (conv-field c 'status) 'concluded) #f (not (tree-busy? c))) #f)) (conv-ids)))
+                    "landing" (count (st 'queue)) "paused" (paused?) "goal" (if (goal-active?) (get (st 'goal) 'text) nil)
+                    "records" *seq* "costMicroDollars" (total-cost)
+                    "extensions" (map-list (fn (x) (let ((err (find-first (fn (e) (contains? (car e) (str (list "/" (car x) ".agel")))) *ext-load-errors*)))
+                                                    (fields (dict "name" (car x) "source" "builtin" "enabled" (ext-on? (car x)))
+                                                            (if err (list "error" (second err)) nil))))
+                                         *extensions*))
+              (append (let ((h (status-head))) (if h (list "head" h) nil))
+                      (append (if (ext-on? "watchdog")
+                                  (list "failures" (map-list (fn (f) (dict "conversation" (get f 'conv) "title" (conv-title (get f 'conv)) "at" (get f 'at) "error" (get f 'text)))
+                                                             (filter (fn (f) (<= since (get f 'at))) *watchdog-reported*)))
+                                  nil)
+                              (append (if (ext-on? "health")
+                                          (list "providers" (map-list (fn (p) (let ((s (health-state (get (health-read) p) (clock/epoch-ms))))
+                                                                                (fields (dict "provider" p "state" (car s))
+                                                                                        (if (= (car s) "failing") (list "cause" (second s) "error" (or2 (get-or (get (health-read) p) "error" nil) "")) nil))))
+                                                                      (map-keys (health-read))))
+                                          nil)
+                                      (let ((pr (status-progress))) (if pr (list "progress" pr) nil))))))))))

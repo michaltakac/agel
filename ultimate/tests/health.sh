@@ -65,4 +65,10 @@ send "retry"; wait_fails 6
 [ "$(status)" = 'data-health="scripted" data-cause="transient"' ] || fail "three transient failures did not warn: '$(status)'"
 send "retry"; wait_for 'Fine after the outage.' "$j"; sleep 0.3
 [ -z "$(status)" ] || fail "the success after the outage did not end it"
+# ---- /api/status carries the original's fields
+st=$(curl -s "$url/api/status")
+for k in '"at":' '"generation":1' '"questions":{"count":0' '"waiting":0' '"busy":' '"idle":0' '"providers":[{"provider":"scripted","state":"ok"}]' '"failures":[' '"name":"health","source":"builtin","enabled":true' '"head":'; do
+  printf '%s' "$st" | grep -qF -- "$k" || fail "status has no $k: $st"
+done
+curl -s "$url/api/status?since=99999999999999" | grep -qE '"failures":(\[\]|null)' || fail "since does not filter failures: $(curl -s "$url/api/status?since=99999999999999")"
 echo "health: ok"
