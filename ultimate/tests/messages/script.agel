@@ -1,0 +1,15 @@
+; Replies for tests/messages.sh, per agent, in order (the scripted provider).
+(ultimate
+  "```call\n(subagent background \"chatty\" \"Say what hello.txt says.\")\n(subagent background \"worker\" \"Wait for instructions.\")\n```"
+  "```call\n(subagent list)\n(message \"user\" \"hi\")\n(message 2 \"me\")\n(message \"@nobody\" \"x\")\n(subagent message 1 \"x\")\n```"
+  "```call\n(subagent wait 3)\n(subagent stop 4)\n(message 4 \"Pick it up again: say done.\" #f)\n```"
+  "```call\n(subagent wait 4)\n```"
+  "The scout read it; the worker said done."
+  "Noted."
+  "Noted.")
+(chatty
+  "```call\n(message 2 \"Reading it now.\")\n(message 4 \"psst\")\n```"
+  "hello.txt says hi.")
+(worker
+  "Waiting."
+  "done")

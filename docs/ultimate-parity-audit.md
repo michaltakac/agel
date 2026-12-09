@@ -22,8 +22,8 @@ Large gaps first:
 - **read-aloud**: Read-aloud is only the browser voice reading the message's raw innerText. Missing:
 - **dictation**: Dictation has no recording-and-transcription pipeline: no MediaRecorder, no OpenAI gpt-4o-mini-transcribe, no local transcriber command, no streaming words, no 5-minute cap, no Cancel button, elapsed clock or level hairline, no settings cog (shortcut, Hold/Tap, sound cues), and no mic in Side chat. The default shortcut also differs: the composer placeholder names ⌘⇧Space, but the key bound is ⌘D.
 - **goal**: Most of the goal model is missing: criteria with met/failed (blocked after 3 failed tries), structured decide (question, picked, reason, conversation, images), propose with a 'Start this goal' card, pause/resume ('Waiting on you'), the 30-minute Goal reminder automation, and the goal.report card listing every decision.
-- **messages**: There is no `message` tool, so an agent cannot wake, steer or queue another conversation: a running or idle branch, a parent, a peer, or a concluded branch (which a message would resume). Branches report to their starter only once, not after each run. Cross-project `tell` between Ultimates and image forwarding are also missing.
-- **subagents**: The subagent tool only does a foreground start (agent, task). It has no background start, message/steer, wait, list, stop, land or discard operations.
+- ~~**messages**: no `message` tool~~ **closed**: `(message to text [steer])` with the original's refusals, steering, queueing, waking and reopening; `tests/messages.sh`. Images are not forwarded yet.
+- **subagents** (mostly closed): background start, message/steer, wait, list and stop are in (`tests/messages.sh`); land and discard wait for worktree isolates.
 - **lineage**: "Go back to here" (rewind) is missing: no rewindPreview dialog, no rewind action, and no folded "N steps set aside".
 
 ## acp
@@ -241,7 +241,7 @@ Large gaps first:
 
 ## messages
 
-- **large**: There is no `message` tool, so an agent cannot wake, steer or queue another conversation: a running or idle branch, a parent, a peer, or a concluded branch (which a message would resume). Branches report to their starter only once, not after each run. Cross-project `tell` between Ultimates and image forwarding are also missing.
+- **closed**: There is no `message` tool, so an agent cannot wake, steer or queue another conversation: a running or idle branch, a parent, a peer, or a concluded branch (which a message would resume). Branches report to their starter only once, not after each run. Cross-project `tell` between Ultimates and image forwarding are also missing. Now: `(message to text [steer])` in `forest.agel`: #id, id or @ultimate; refuses the user, itself, unknown standing names, the root and, from a subagent, anyone but its parent; steers a busy recipient or queues with steer #f, wakes an idle one, reopens a concluded one; a child or branch the sender started reports its next answer. Images are not forwarded yet.
   - README: "`message { to, text, steer?, images? }` returns the message id at once."
   - Port: The deftool list has no 'message' or 'tell' (forest.agel only has note, which does not wake; notify; conclude; resume, which reopens without sending). agents/ultimate.md tools list has no message. forest.agel:140 'watch caller b' is unwatched after the first report (forest.agel:213). A search for tell/remotes/'other project' finds nothing.
 
@@ -436,7 +436,7 @@ Large gaps first:
 
 ## subagents
 
-- **large**: The subagent tool only does a foreground start (agent, task). It has no background start, message/steer, wait, list, stop, land or discard operations.
+- **medium** (was large): The subagent tool only does a foreground start (agent, task). It has no background start, message/steer, wait, list, stop, land or discard operations. Now background, message, wait, list and stop are in `forest.agel` (`tests/messages.sh`); land and discard remain, with isolates.
   - README: "`message {id, text, steer?, images?}` steers a busy child ... `wait {id}` returns the latest answer; `list` shows your children."
   - Port: forest.agel:243-246 deftool "subagent" takes (agent task) or a list of agents. subagent/subagents (forest.agel:150-186) create the child and poll until it answers. No message/wait/list/stop/land/discard ops; rg for steer/background/land in the subagent tool found nothing. claude-native.agel:38 schema has only agent and task.
 - **medium**: No history forks (fork: true), no image forwarding, and no agents made on the fly (label, family/model, thinking, tools, instructions without a definition).

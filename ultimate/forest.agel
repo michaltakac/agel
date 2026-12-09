@@ -191,6 +191,97 @@
             (if (empty? (second (entry-payload e))) (strip-calls (car (entry-payload e))) nil)
             nil)))))
 
+;; Background children, steering, waiting and stopping (the original's
+;; subagent start/message/wait/list/stop). A background child reports its
+;; answer once, as a report that wakes its parent; wait and stop take the
+;; report back, since their result is the answer.
+(def subagent-ops '("background" "message" "wait" "list" "stop"))
+(def own-child? (fn (caller id) (if (conv-exists? id) (if (= (conv-field id 'kind) 'subagent) (= (conv-field id 'owner) caller) #f) #f)))
+(def children-of (fn (caller) (filter (fn (c) (own-child? caller c)) (sort-by (fn (x) x) (conv-ids)))))
+(def child-id (fn (v) (if (= (type-of v) 'int) v (let ((t (text-of v))) (text->int (if (starts-with? t "#") (text-slice t 1 (size t)) t))))))
+(def child-state (fn (c) (if (in-flight? c) "working" (if (has-work? c) "queued" "idle"))))
+
+(def subagent-background (fn (caller agent task call)
+  (if (nil? (get *agents* agent)) (fail (cat "no agent definition named " agent))
+      (let ((child (memo (say (list "subagent:" call))
+                         (fn () (let ((id (new-conv 'subagent agent (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
+                                  (commit (list 'watch caller id #t))
+                                  (input id (team-brief agent task))
+                                  id)))))
+        (ok (say (list "Started subagent #" child " (" agent ") in the background. Its answer comes to you once, as a report; (subagent message " child " text) steers it, (subagent wait " child ") waits for it.")))))))
+
+(def with-sender (fn (line f) (begin (def *forced-sender* line) (let ((r (f))) (def *forced-sender* nil) r))))
+
+;; Deliver text to a conversation: steer a busy one, queue a follow-up
+;; when steer is off, wake an idle one, reopen a concluded one.
+(def deliver-message (fn (from to text steer)
+  (let ((line (say (list "[Message from #" from " (" (or2 (conv-field from 'agent) "agent") ")]")))
+        (busy (busy? to)))
+    (with-sender line (fn ()
+      (if (if busy (not steer) #f)
+          (begin (commit (list 'queue-input to text line)) "queued after its current run")
+          (begin (input to text) (if busy "steered its current run" "woke it"))))))))
+
+(def subagent-message (fn (caller id text steer)
+  (if (not (own-child? caller id)) (fail (say (list "#" id " is not one of your subagents; (subagent list) shows them")))
+      (begin (commit (list 'unwatch caller id)) (commit (list 'watch caller id #t))
+             (ok (say (list "Sent to #" id ": " (deliver-message caller id text steer) ". Its next answer comes to you as a report.")))))))
+
+(def subagent-wait (fn (caller id)
+  (if (not (own-child? caller id)) (fail (say (list "#" id " is not one of your subagents; (subagent list) shows them")))
+      (pending (dict 'handle nil 'child id
+                     'poll (fn () (if (busy? id) nil
+                                      (begin (commit (list 'unwatch caller id)) (subagent-answer id (conv-field id 'agent))))))))))
+
+(def subagent-list (fn (caller)
+  (let ((cs (children-of caller)))
+    (ok (if (empty? cs) "You have no subagents."
+            (text/join (map-list (fn (c) (say (list "#" c " · " (conv-field c 'agent) " · " (child-state c) " · " (conv-field c 'title)))) cs) "\n"))))))
+
+(def uncommitted-paths (fn (dir)
+  (let ((r (proc/run (list "git" "status" "--porcelain") dir nil 5000)))
+    (if (= (get r 'code) 0) (filter (fn (l) (not (= l ""))) (lines (get r 'out))) nil))))
+
+(def subagent-stop (fn (caller id)
+  (if (not (own-child? caller id)) (fail (say (list "#" id " is not one of your subagents; (subagent list) shows them")))
+      (let ((was (child-state id)))
+        (commit (list 'unwatch caller id))
+        (stop! id)
+        (if (conv-field id 'ready) (commit (list 'ready id #f)) nil)
+        (each (fn (q) (commit (list 'dequeue id))) (conv-field id 'queued))
+        (let ((left (if (= (conv-cwd id) (conv-cwd caller)) nil (uncommitted-paths (conv-cwd id)))))
+          (ok (say (list "Stopped #" id " (was " was "). Nothing was committed or deleted."
+                         (if (empty? left) "" (cat " Uncommitted in its checkout: " (text/join left ", ")))))))))))
+
+;; message: steer or queue another conversation (the original's
+;; messages). One-way: an answer comes back only as a child's or branch's
+;; report to whoever started it, or as a message of the recipient's own.
+(def message-target (fn (v)
+  (let ((t (text/trim (text-of v))))
+    (if (= t "@ultimate") *standing*
+        (if (starts-with? t "@") (list 'unknown-standing t)
+            (if (= t "user") 'user
+                (child-id t)))))))
+
+(def started-by? (fn (caller c) (if (= (conv-field c 'owner) caller) #t (= (conv-field c 'starter) caller))))
+
+(def send-message (fn (caller to-arg text steer-arg)
+  (let ((to (message-target to-arg)))
+    (if (= to 'user) (fail "agents reach the user only in their own conversation: the final answer, or ask")
+        (if (= (type-of to) 'list) (fail (say (list "no standing agent " (second to) "; the standing agents are: @ultimate")))
+            (if (nil? to) (fail (say (list "message needs a conversation (#123 or 123) or a standing agent (@ultimate), not " (text-of to-arg))))
+                (if (= to caller) (fail "a conversation cannot message itself")
+                    (if (not (conv-exists? to)) (fail (say (list "no conversation #" to)))
+                        (if (= (conv-field to 'kind) 'root) (fail "the project root is a tally: leave context there with note")
+                            (if (if (= (conv-field caller 'kind) 'subagent) (not (= to (conv-field caller 'owner))) #f)
+                                (fail (say (list "a subagent may message only its parent, #" (conv-field caller 'owner))))
+                                (let ((down (started-by? caller to))
+                                      (steer (if (nil? steer-arg) (if (= caller *standing*) #t (if (= (conv-field to 'kind) 'subagent) (= (conv-field to 'owner) caller) #f)) steer-arg)))
+                                  (if down (begin (commit (list 'unwatch caller to)) (commit (list 'watch caller to #t))) nil)
+                                  (let ((how (deliver-message caller to text steer)))
+                                    (ok (say (list "Sent to #" to " (" (conv-field to 'title) "): " how "."
+                                                   (if down " Its next answer comes to you as its report." " It is one-way: no answer comes back from it."))))))))))))))))
+
 ; ---- notes, notify, conclude, resume
 
 (def note (fn (caller to text)
@@ -240,10 +331,20 @@
             (if (= answer "") "(no memories)" answer))))))
 (deftool "branch" #f "- (branch prompt [title isolated]): start a coordinator branch for a feature or fix (@ultimate only); isolated #t gives it a git worktree."
   (fn (ctx args) (start-branch (get ctx 'conv) (arg-text args 0 "branch") (second args) (third args))))
-(deftool "subagent" #f "- (subagent agent task): run a subagent (scout, worker, reviewer, ...) on a bounded task and get its answer. (subagent (agent ...) task) runs several at once on the same task and answers with every answer."
-  (fn (ctx args) (if (= (type-of (car args)) 'list)
+(deftool "subagent" #f "- (subagent agent task): run a subagent (scout, worker, reviewer, ...) on a bounded task and get its answer. (subagent (agent ...) task) runs several at once on the same task and answers with every answer. (subagent background agent task) starts one and returns its id at once; its answer comes as a report. (subagent message id text [steer]) steers a busy child (steer #f queues a follow-up); its next answer is reported. (subagent wait id) returns its answer; (subagent list) shows your children; (subagent stop id) stops its work."
+  (fn (ctx args) (if (if (= (type-of (car args)) 'list) #f (member? (text-of (car args)) subagent-ops))
+                     (subagent-op (get ctx 'conv) (text-of (car args)) (cdr args) (get ctx 'call))
+                     (if (= (type-of (car args)) 'list)
                      (subagents (get ctx 'conv) (map-list text-of (car args)) (arg-text args 1 "subagent") (get ctx 'call))
-                     (subagent (get ctx 'conv) (arg-text args 0 "subagent") (arg-text args 1 "subagent") (get ctx 'call)))))
+                     (subagent (get ctx 'conv) (arg-text args 0 "subagent") (arg-text args 1 "subagent") (get ctx 'call))))))
+(def subagent-op (fn (caller op args call)
+  (if (= op "background") (subagent-background caller (text-of (car args)) (arg-text args 1 "subagent background") call)
+      (if (= op "message") (subagent-message caller (child-id (car args)) (arg-text args 1 "subagent message") (if (< (count args) 3) #t (third args)))
+          (if (= op "wait") (subagent-wait caller (child-id (car args)))
+              (if (= op "list") (subagent-list caller)
+                  (subagent-stop caller (child-id (car args)))))))))
+(deftool "message" #f "- (message to text [steer]): steer or queue another conversation: to is #123, 123 or @ultimate. A busy recipient is steered (steer #t, the default from @ultimate and to your own subagent) or gets it after its current run (steer #f); an idle one wakes; a concluded one reopens. One-way: a child or branch you started answers as its report, anyone else only by messaging you. A subagent may message only its parent; the user is reached with ask."
+  (fn (ctx args) (send-message (get ctx 'conv) (car args) (arg-text args 1 "message") (if (< (count args) 3) nil (third args)))))
 (deftool "note" #f "- (note to text): leave context for conversation `to` (an id or 'root) without waking it."
   (fn (ctx args) (note (get ctx 'conv) (car args) (arg-text args 1 "note"))))
 (deftool "notify" #f "- (notify id [wake]): be told when conversation id finishes; wake #f makes it a note."
