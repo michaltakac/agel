@@ -24,7 +24,9 @@ pids=""
 cleanup() {
   for p in $pids; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done || true
   pkill -f "$work/" 2>/dev/null || true   # Chrome, ACP and MCP processes the servers started
-  [ -n "${KEEP:-}" ] || rm -rf "$work"
+  n=0; while pgrep -f "$work/" >/dev/null 2>&1 && [ $n -lt 50 ]; do n=$((n+1)); sleep 0.1; done
+  pkill -9 -f "$work/" 2>/dev/null || true
+  [ -n "${KEEP:-}" ] || rm -rf "$work" 2>/dev/null || { sleep 1; rm -rf "$work"; } || true
 }
 trap cleanup EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
