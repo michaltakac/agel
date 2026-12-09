@@ -8,7 +8,7 @@
   (list (list "" "Default effort") (list "low" "Low") (list "medium" "Medium") (list "high" "High") (list "xhigh" "Extra high") (list "max" "Max"))))
 
 (def model-label (fn (m)
-  (let ((o (find-first (fn (o) (= (car o) m)) (model-options))))
+  (let ((o (let ((short (model-value (model-provider m) (model-id m)))) (find-first (fn (o) (if (= (car o) m) #t (= (car o) short))) (model-options)))))
     (if (= m "") "default" (if o (car (text/split (second o) " ·")) (model-id m))))))
 ; A select of every provider's models, grouped, each group with its login.
 (def model-select (fn (name chosen first)

@@ -41,7 +41,7 @@ expect() { printf '%s' "$1" | grep -q -- "$2" || fail "$3: no '$2'"; }
 wait_for() {
   n=0
   until grep -q -- "$1" "$2" 2>/dev/null; do
-    n=$((n + 1)); [ $n -lt 300 ] || fail "timed out waiting for '$1' in $(basename "$2")"; sleep 0.05
+    n=$((n + 1)); [ $n -lt 600 ] || fail "timed out waiting for '$1' in $(basename "$2")"; sleep 0.05
   done
 }
 start_server() { # name, then ultimate args

@@ -102,6 +102,7 @@
     (let ((ids (map-list (fn (i) (say (list first-entry "." (+ i 1)))) (range 0 (count calls)))))
       (add-entry c 'assistant (list reply (map-list (fn (i) (list (nth ids i) (nth calls i))) (range 0 (count calls)))))
       (record-usage c)
+      (fire 'reply (list c first-entry))
       (def *turn-us* (+ *turn-us* (- (clock/us) start)))
       (if (empty? calls)
           (begin (commit (list 'ready c #f))

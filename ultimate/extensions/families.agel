@@ -220,3 +220,62 @@
                 "Done")))
 (defcommand "Models" "Model families…" "post:/api/dialog?name=families" "")
 (defcss ".fam{border-bottom:1px solid var(--border);padding:8px 0} .fam-head{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0} .fam-head select{max-width:220px} .fam-dot{display:inline-block;width:9px;height:9px;border-radius:50%} .fam-users{display:flex;gap:6px;flex-wrap:wrap;margin-left:16px} .fam-user{font-size:12px;color:var(--muted-foreground)} .fam-user.feature{font-style:italic}")
+
+; ---- the login fallback: a conversation whose model's provider has no
+; login switches when its next input is placed, as the original's: the
+; same model id on another provider with a login (a subscription only to
+; another subscription), else its definition's pin, else the instance's
+; model. With none, it keeps its model and says so once.
+(def subscription-providers (list "claude-code" "codex" "copilot"))
+(def cand-provider (fn (m) (let ((at (text/find m "/" 0))) (if at (text-slice m 0 at) m))))
+(def model-fallback (fn (c)
+  (let ((m (choice (cat "model:" (int->text c)) nil)))
+    (if (if (nil? m) #t (= *provider* "scripted")) nil
+        (let ((p (model-provider m)) (id (model-id m)))
+          (if (if (model-group p) (not (provider-ready? p)) #f)
+              (let ((ok? (fn (cand) (if cand (if (provider-ready? (cand-provider cand))
+                                                  (if (member? p subscription-providers) (member? (cand-provider cand) subscription-providers) #t) #f) #f)))
+                    (same (let ((g (find-first (fn (g) (if (not (= (car g) p)) (if (car ((fourth g))) (some? (find-first (fn (x) (= (car x) id)) ((third g)))) #f) #f)) *model-groups*)))
+                            (if g (cat (car g) (cat "/" id)) nil)))
+                    (pin (let ((d (agent-def (conv-field c 'agent)))) (if (if d (not (= (type-of d) 'list)) #f) (let ((x (get-or d "model" nil))) (if x (port-ref x) nil)) nil)))
+                    (dflt (if (= *model* "") (cat *provider* "/") (if (text/find *model* "/" 0) *model* (cat *provider* (cat "/" *model*))))))
+                (let ((pick (if (ok? same) (list same "same") (if (ok? pin) (list pin "pin") (if (ok? dflt) (list dflt "default") nil)))))
+                  (if pick
+                      (begin
+                        (commit (list 'choose (cat "model:" (int->text c)) (if (= (second pick) "default") nil (car pick))))
+                        (if (conv-family c) (commit (list 'choose (cat "family:" (int->text c)) nil)) nil)
+                        (commit (list 'model-fallback c m (car pick) (second pick)))
+                        (add-entry c 'system (list (str (list "Model " m " has no login here; this conversation now runs on "
+                                                                 (if (ends-with? (car pick) "/") (str (list (car pick) "default (the instance's model)")) (car pick)) ".")))))
+                      (if (= (conv-field c 'fallback-asked) m) nil
+                          (begin
+                            (commit (list 'model-fallback c m nil "none"))
+                            (add-entry c 'system (list (str (list "Model " m " has no login here and no login can replace it, so this conversation keeps it until you log in to " p " or pick another model. "
+                                                                  "Open Logins (⌘K, Log in…) or the model picker (⌘M).")))))))))
+              nil))))))
+(defrecord 'model-fallback (fn (args) (update-conv (car args) 'fallback-asked (fn (old) (if (= (fourth args) "none") (second args) nil)))))
+(on 'input (fn (c) (model-fallback c)))
+
+; ---- dividers: a reply on another model or thinking level than the reply
+; before it gets a quiet line above it. Each change is recorded once,
+; with the entry it starts at.
+(defrecord 'ran (fn (args) (update-conv (car args) 'runs (fn (l) (append (if (= (type-of l) 'list) l nil) (list (cdr args)))))))
+(on 'reply (fn (ci)
+  (let ((c (car ci)) (id (second ci)))
+  (let ((now (list (conv-model-full c) (conv-effort c))) (runs (conv-field c 'runs)))
+    (let ((last (if (= (type-of runs) 'list) (last runs) nil)))
+      (if (if last (if (= (second last) (car now)) (= (third last) (second now)) #f) #f) nil
+          (commit (list 'ran c id (car now) (second now)))))))))
+(def switch-divider (fn (c id)
+  (let ((runs (conv-field c 'runs)))
+    (if (not (= (type-of runs) 'list)) ""
+        (let ((at (run-index id runs 0)))
+          (if (if at (< 0 at) #f)
+              (let ((a (nth runs (- at 1))) (b (nth runs at)))
+                (let ((parts (filter some? (list (if (= (second a) (second b)) nil (str (list "model " (model-label (second a)) " → " (model-label (second b)))))
+                                                 (if (= (third a) (third b)) nil (str (list "thinking " (or2-empty (third a) "default") " → " (or2-empty (third b) "default"))))))))
+                  (if (empty? parts) "" (str (list "<div class=\"switch-divider\">" (e (text/join parts " · ")) "</div>")))))
+              ""))))))
+(def run-index (fn (id runs at) (if (empty? runs) nil (if (= (car (car runs)) id) at (run-index id (cdr runs) (+ at 1))))))
+(def or2-empty (fn (a b) (if (if a (not (= a "")) #f) a b)))
+(defcss ".switch-divider{display:flex;align-items:center;gap:8px;color:var(--muted-foreground);font-size:11px;margin:10px 0} .switch-divider::before,.switch-divider::after{content:\"\";flex:1;border-top:1px solid var(--border)}")

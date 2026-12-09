@@ -191,7 +191,14 @@
 (def secret (fn (name)
   (let ((v (get-or (read-secrets) name nil)))
     (if (some? v) v (let ((x (env/get name))) (if (= x "") nil x))))))
+; Read at most once a second: every provider's status in a picker or the
+; Logins dialog looks secrets up. Writes drop the copy (secrets-changed!).
+(def *secrets-cache* nil)  ; (at-ms map)
 (def read-secrets (fn ()
+  (if (if *secrets-cache* (< (- (clock/ms) (car *secrets-cache*)) 1000) #f) (second *secrets-cache*)
+      (let ((m (read-secrets-now))) (def *secrets-cache* (list (clock/ms) m)) m))))
+(def secrets-changed! (fn () (def *secrets-cache* nil)))
+(def read-secrets-now (fn ()
   (let ((p (path-join *user-dir* "secrets.json")))
     (with-handler (* problem) (dict) (let ((m (json-parse (fs/read p)))) (if (= (type-of m) 'map) m (dict)))))))
 

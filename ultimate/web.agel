@@ -285,7 +285,7 @@
 (def block-html (fn (c b)
   (let ((cached (get *block-cache* (car b))))
     (if (if cached (= (car cached) (second b)) #f) (second cached)
-        (let ((html (if (= (entry-role (third b)) 'assistant) (render-assistant c (third b) (fourth b)) (render-single c (third b)))))
+        (let ((html (if (= (entry-role (third b)) 'assistant) (cat (switch-divider c (car b)) (render-assistant c (third b) (fourth b))) (render-single c (third b)))))
           (if (block-open? c b) nil (def *block-cache* (assoc *block-cache* (car b) (list (second b) html))))
           html)))))
 

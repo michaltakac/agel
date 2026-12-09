@@ -9,6 +9,11 @@
 #     thinking and color into model-families.json (this project's entry,
 #     and the first save as "recent"), moves a feature, removes the family,
 #     and picking a family in the model dialog sets the model and effort.
+#   - The login fallback (on the Claude API against the fake model service):
+#     a conversation on a model without a login switches to the instance's
+#     model when its next input is placed; a subscription model with no
+#     subscription to replace it is kept, and says so once. A reply on
+#     another model than the one before gets a divider.
 #
 #   sh ultimate/tests/families.sh
 #   AGEL_HOST="seeds/nim/agel host" sh ultimate/tests/families.sh
@@ -88,4 +93,38 @@ post /api/set-model '{"conversation": "2", "family": "fast", "model": "*", "effo
 wait_for 'choose "model:2" "scripted/fast-model"' "$work/web-home/journal.agel"
 wait_for 'choose "effort:2" "high"' "$work/web-home/journal.agel"
 wait_for 'choose "family:2" "fast"' "$work/web-home/journal.agel"
-echo "families: ok (definitions, summaries, dialog, model picker)"
+
+$host "$root/ultimate/prelude.agel" "$root/ultimate/json.agel" "$root/ultimate/http.agel" "$root/bench/model-endpoint.agel" -- 0 text > "$work/endpoint.out" 2>&1 &
+pids="$pids $!"
+wait_for '^endpoint: ' "$work/endpoint.out"
+base=$(sed -n 's|^endpoint: \(http://[^/]*\)/v1|\1|p' "$work/endpoint.out")
+printf '{"anthropicBaseUrl": "%s"}' "$base" > "$work/user/settings.json"
+ANTHROPIC_API_KEY=test AGEL_HOST="$host" "$root/ultimate/ultimate" web --port 0 --no-open --project "$work/project" \
+  --home "$work/api-home" --user-dir "$work/user" --provider anthropic > "$work/api.out" 2>&1 &
+pids="$pids $!"
+n=0; until grep -q '^Ultimate: http' "$work/api.out" 2>/dev/null; do n=$((n+1)); [ $n -lt 100 ] || fail "the API server did not start"; sleep 0.1; done
+url=$(sed -n 's/^Ultimate: //p' "$work/api.out" | head -1)
+curl -s -N --max-time 60 "$url/events" > "$work/api-events" &
+pids="$pids $!"
+wait_for 'event: hello' "$work/api-events"
+sid=$(grep -m1 -A1 'event: hello' "$work/api-events" | sed -n 's/^data: //p')
+aj="$work/api-home/journal.agel"
+post /api/set-model '{"conversation": "2", "model": "openai-api/gpt-6.1-sol", "effort": "*"}'
+post /api/submit '{"text": "One.", "mode": "steer"}'
+wait_for 'Model openai-api/gpt-6.1-sol has no login here; this conversation now runs on anthropic/default' "$aj"
+wait_for 'model-fallback 2 "openai-api/gpt-6.1-sol" "anthropic/" "default"' "$aj"
+wait_for 'Done\.' "$aj"
+post /api/set-model '{"conversation": "2", "model": "codex/gpt-6-luna", "effort": "*"}'
+post /api/submit '{"text": "Two.", "mode": "steer"}'
+wait_for 'no login can replace it' "$aj"
+post /api/submit '{"text": "Three.", "mode": "steer"}'
+n=0; until [ "$(grep -c 'user.*Three\.' "$aj")" -ge 1 ]; do n=$((n+1)); [ $n -lt 100 ] || fail "Three was not sent"; sleep 0.05; done
+sleep 0.5
+[ "$(grep -c 'no login can replace it' "$aj")" -eq 1 ] || fail "the fallback asked more than once"
+post /api/set-model '{"conversation": "2", "model": "anthropic/claude-haiku-5-5", "effort": "*"}'
+post /api/submit '{"text": "Four.", "mode": "steer"}'
+n=0; until [ "$(grep -c 'Done\.' "$aj")" -ge 2 ]; do n=$((n+1)); [ $n -lt 200 ] || fail "no reply on Haiku"; sleep 0.05; done
+wait_for ' ran 2 [0-9]* "anthropic/claude-haiku-5-5"' "$aj"
+wait_for 'switch-divider' "$work/api-events"
+wait_for 'Claude Haiku 5.5' "$work/api-events"
+echo "families: ok (definitions, summaries, dialog, model picker, login fallback, dividers)"
