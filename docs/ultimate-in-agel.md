@@ -237,7 +237,7 @@ answered a question by calling `read` and then replying.
 Machine: Apple-silicon Mac, macOS 26.2, internal SSD, release builds
 (Rust `--release`, Nim `-d:release`). Data comes from `sh bench/ultimate.sh`
 (scripted provider), `/usr/bin/time -l` and `bench/micro.agel`. Each number
-is one run.
+is one run, except the comparison table below (medians of four).
 
 ### Against the TypeScript Ultimate
 
@@ -250,25 +250,27 @@ message and waits for the answer: on Ultimate in Agel by polling
 `/api/state` every 2 ms, on the TypeScript Ultimate by reading its event
 stream (`answerAt`, `busy`). The reference is commit `c6c568f` on Node
 24.22.3, with Pi's scripted-provider setup from its own e2e tests and
-onboarding off. One run each; 20 turns per kind.
+onboarding off. Four runs; 20 turns per kind in each.
 
-| | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
+| Median of 4 runs (range) | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Boot: spawn until `GET /` answers | 203 ms | 201 ms | 7 954 ms |
-| Resident memory of the process tree, idle | 31.1 MiB | 27.9 MiB | 560 MiB |
-| … after the 40 turns | 40.0 MiB | 36.6 MiB | 613 MiB |
-| CPU time of the process tree, whole run | 2.69 s | 2.44 s | 8.54 s |
-| Turn with one reply: median / p90 | 67 / 73 ms | 71 / 86 ms | 110 / 118 ms |
-| Turn with one shell call (two model calls): median / p90 | 122 / 129 ms | 122 / 128 ms | 192 / 203 ms |
+| Boot: spawn until `GET /` answers | 207 ms (187–228) | 202 ms (195–204) | 7 619 ms (6 815–8 026) |
+| Resident memory of the process tree, idle | 31.1 MiB (31.1–31.4) | 27.9 MiB (27.7–27.9) | 667 MiB (560–747) |
+| … after the 40 turns | 41.7 MiB (40.0–71.3) | 24.8 MiB (12.5–37.7) | 709 MiB (613–777) |
+| CPU time of the process tree, whole run | 2.54 s (2.54–2.69) | 2.40 s (2.38–2.44) | 8.44 s (8.33–8.60) |
+| Turn with one reply: median / p90 | 71 / 79 ms | 77 / 88 ms | 106 / 119 ms |
+| Turn with one shell call (two model calls): median / p90 | 132 / 150 ms | 129 / 136 ms | 192 / 206 ms |
 | Request to the model, mean bytes per call (text turns) | 7.8 KB | 7.8 KB | 55.8 KB |
 | Page: HTML / with its scripts, styles and icon | 12.7 / 64.3 KB | 12.7 / 64.3 KB | 3.9 / 1 486 KB |
-| `GET /` latency, median of 30 | 16.1 ms | 14.9 ms | 3.3 ms |
+| `GET /` latency, median of 30 | 16.2 ms (16.1–16.2) | 14.8 ms (14.6–14.9) | 3.2 ms (3.1–3.3) |
 | State directory after the run | 24 KB | 24 KB | 58 MB |
 
 Both sides run with every extension they ship loaded: 57 on Ultimate in
-Agel, the reference's own set. The memory after the turns is from a second
-run of the Agel servers: in the run with the reference, the two readings
-came out at 71.3 and 12.5 MiB, which the second run did not repeat. The
+Agel, the reference's own set. Each run starts the three servers fresh, one
+after another. The memory after the turns is the least steady line: macOS
+reports resident memory after compressing idle pages, and the Nim host's
+reading moved between 12.5 and 37.7 MiB across runs (below its idle figure
+in two), so read it as "tens of MiB" next to the reference's hundreds. The
 catalogue refresh from pi.dev is off in the bench (`piCatalogUrl: "off"`),
 so it measures the harnesses, not the network.
 
