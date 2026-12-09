@@ -2,6 +2,7 @@
 ; file under 20 MB), whatever model the agent itself runs on. Needs the
 ; GEMINI_API_KEY secret; the model is settings "videoModel".
 (defextension "video" "Ask Gemini about a video (YouTube URL or local file); needs GEMINI_API_KEY." #t)
+(defsecret "GEMINI_API_KEY" "Gemini API key for video_ask (billed per question)" "https://aistudio.google.com/apikey")
 
 (def video-mime (fn (p) (if (ends-with? p ".mov") "video/quicktime" (if (ends-with? p ".webm") "video/webm" "video/mp4"))))
 (deftool "video" #t "- (video url-or-path question): Gemini watches the video and answers the question."

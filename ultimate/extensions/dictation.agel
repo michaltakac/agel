@@ -16,6 +16,7 @@
 ; gpt-4o-mini-transcribe (the key goes on curl's stdin, never in argv). Takes
 ; up to 8 MB; 120 s without an answer fails the take.
 (defextension "dictation" "A mic in the composer: record, and the transcript lands at the cursor, unsent." #t)
+(defsecret "OPENAI_API_KEY" "OpenAI API key for voice input in the composer (speech to text)" "https://platform.openai.com/api-keys")
 
 (def dictation-setting (fn (key) (let ((d (get *settings* "dictation"))) (if (= (type-of d) 'map) (get-or d key nil) nil))))
 (def dictation-command (fn () (let ((c (dictation-setting "command"))) (if (if c (not (= (text/trim (text-of c)) "")) #f) (text-of c) nil))))

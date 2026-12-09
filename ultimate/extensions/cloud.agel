@@ -46,6 +46,8 @@
 ; Restore, with this project's Ultimate stopped:
 ;   ultimate/ultimate restore [name|key] [--snapshot <id>] [--project <dir>] [--home <dir>] [--yes] [--dry-run] [--sqlite <file>]
 (defextension "cloud" "Encrypted project backups to your own cloud Worker, with machines' parents and conflicts." #t)
+(defsecret "ULTIMATE_CLOUD_TOKEN" "Bearer token for the cloud backup Worker" nil)
+(defsecret "ULTIMATE_CLOUD_SNAPSHOT_KEY" "Encrypts project backups; use the same value on every machine" nil)
 
 ; ---- configuration
 (def user-settings (fn ()

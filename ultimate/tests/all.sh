@@ -50,6 +50,7 @@ AGEL_HOST="$host" sh "$here/dream.sh"
 AGEL_HOST="$host" sh "$here/row-menu.sh"
 AGEL_HOST="$host" sh "$here/health.sh"
 AGEL_HOST="$host" sh "$here/catchup.sh"
+AGEL_HOST="$host" sh "$here/secrets.sh"
 AGEL_HOST="$host" sh "$here/web-swap.sh"
 AGEL_HOST="$host" sh "$here/run-then-web.sh"
 AGEL_HOST="$host" "$root/ultimate/ultimate" self-test

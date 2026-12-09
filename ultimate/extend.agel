@@ -290,6 +290,10 @@
   (if (if *secrets-cache* (< (- (clock/ms) (car *secrets-cache*)) 1000) #f) (second *secrets-cache*)
       (let ((m (read-secrets-now))) (def *secrets-cache* (list (clock/ms) m)) m))))
 (def secrets-changed! (fn () (def *secrets-cache* nil)))
+;; secrets an extension declares: (name description url ext); the Secrets
+;; panel lists them and the status line warns while one is missing
+(def *declared-secrets* nil)
+(def defsecret (fn (name description url) (def *declared-secrets* (append *declared-secrets* (list (list name description url *current-ext*))))))
 (def read-secrets-now (fn ()
   (let ((p (path-join *user-dir* "secrets.json")))
     (with-handler (* problem) (dict) (let ((m (json-parse (fs/read p)))) (if (= (type-of m) 'map) m (dict)))))))

@@ -2,6 +2,7 @@
 ; the web (`search`, through the Parallel API; needs the PARALLEL_API_KEY
 ; secret), as the original's "parallel" extension does.
 (defextension "web" "fetch reads a web page; search searches the web (Parallel API key)." #t)
+(defsecret "PARALLEL_API_KEY" "parallel.ai API key for web search and fetch" "https://platform.parallel.ai")
 
 ; HTML to readable text: drop scripts and styles, tags, collapse blank lines.
 (def strip-between (fn (t open close)
