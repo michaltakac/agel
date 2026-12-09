@@ -183,9 +183,10 @@
 (def start-login (fn (p)
   (if (= p "claude-code")
       (begin (login-set p (list 'state 'waiting 'code nil 'url nil 'message "Claude Code is opening your browser to log in…" 'out ""))
-             (start-job (list "claude" "auth" "login") *project* nil
-                        (fn (out err code)
-                          (if (= code 0) (login-done p "Logged in to Claude") (login-failed p (cat "claude auth login failed: " (clip (cat out err) 400)))))))
+             (with-handler (* problem) (login-failed p "Claude Code is not installed: install it from claude.com/code, then log in again.")
+               (start-job (list "claude" "auth" "login") *project* nil
+                          (fn (out err code)
+                            (if (= code 0) (login-done p "Logged in to Claude") (login-failed p (cat "claude auth login failed: " (clip (cat out err) 400))))))))
   (if (= p "codex")
       (let ((r (curl-now "POST" (cat (openai-auth-url) "/api/accounts/deviceauth/usercode") (list "Content-Type: application/json")
                          (json-emit (dict "client_id" codex-client)))))

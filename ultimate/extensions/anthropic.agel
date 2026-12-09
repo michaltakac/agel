@@ -18,7 +18,7 @@
 (def anthropic-auth (fn ()
   (let ((key (secret "ANTHROPIC_API_KEY")))
     (if key (cat "x-api-key: " key)
-        (let ((r (proc/run (list "ant" "auth" "print-credentials" "--access-token") nil nil 10000)))
+        (let ((r (run-cli (list "ant" "auth" "print-credentials" "--access-token") nil nil 10000)))
           (if (= (get r 'code) 0) (cat "Authorization: Bearer " (text/trim (get r 'out))) nil))))))
 
 (def anthropic-body (fn (c system prompt)

@@ -362,3 +362,8 @@
   (if (< secs 3600) (str (list (+ 1 (/ secs 60)) " min"))
       (if (< secs 172800) (str (list (/ secs 3600) " h " (/ (- secs (* 3600 (/ secs 3600))) 60) " min"))
           (str (list (/ secs 86400) " days " (/ (- secs (* 86400 (/ secs 86400))) 3600) " h"))))))
+
+; proc/run that answers code 127 when the program is not installed (the
+; hosts signal instead), so a missing CLI reads as "not installed".
+(def run-cli (fn (argv cwd stdin ms)
+  (with-handler (* p) (dict 'code 127 'out "" 'err (get p 'message)) (proc/run argv cwd stdin ms))))

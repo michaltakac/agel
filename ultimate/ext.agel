@@ -33,7 +33,7 @@
 ; instance's provider and model). Extensions add groups with defmodels.
 (def claude-code-status (fn ()
   (if (= *claude-auth* 'unknown)
-      (let ((r (proc/run (list "claude" "auth" "status" "--json") nil nil 10000)))
+      (let ((r (run-cli (list "claude" "auth" "status" "--json") nil nil 10000)))
         (let ((j (if (= (get r 'code) 0) (json-or-nil (get r 'out)) nil)))
           (def *claude-auth* (if (if j (get-or j "loggedIn" #f) #f)
                                  (list #t (str (list "Logged in" (let ((m (get-or j "authMethod" ""))) (if (= m "claude.ai") " with your Claude subscription" (if (= m "") "" (cat " · " m)))))))
