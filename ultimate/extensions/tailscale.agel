@@ -1,25 +1,142 @@
 ; tailscale: reach this Ultimate from your phone and other devices over
-; Tailscale. `tailscale serve` proxies the tailnet's HTTPS name to this
-; port; the name is admitted as a host. Off until turned on here.
+; Tailscale, as the original's. `tailscale serve` proxies an HTTPS port of
+; the tailnet name to this server; only explicitly allowed Tailscale logins
+; get in (settings `tailscale.allow` in the user directory's settings.json,
+; default the machine owner's login). Each project keeps a stable HTTPS port
+; in the user directory's tailscale.json (from 4747, never 443), with an
+; owner token; stopping turns off only that port's mapping, so foreign
+; mappings and Funnel are never touched. A request that came through Serve
+; must name the served host, carry an Origin equal to the served URL when it
+; has one, pass the fetch-metadata rule (same-origin or none; same-site and
+; cross-site only for a GET navigation to /) and come from an allowed login.
+; The status line's tailnet item opens a popover: the URL with copy and
+; open, who may open it, or a problem with its hint and Check again.
+; TAILSCALE_COMMAND names another CLI. Off until turned on here.
 (defextension "tailscale" "Serve this Ultimate on your tailnet with tailscale serve (needs Tailscale)." #t)
 
+(def ts-cmd (fn () (let ((c (env/get "TAILSCALE_COMMAND"))) (if (if c (not (= c "")) #f) c "tailscale"))))
+(def ts-run (fn (args) (with-handler (* p) (dict 'code 127 'out "" 'err (text-of (get p 'message))) (proc/run (cons (ts-cmd) args) nil nil 15000))))
+(def *ts* (dict 'state "disabled"))
+(def ts-get (fn (k) (get *ts* k)))
+(def ts-set! (fn (k v) (def *ts* (assoc *ts* k v))))
 (def *ts-url* nil)
-(def ts-name (fn ()
-  (let ((r (proc/run (list "tailscale" "status" "--json") nil nil 5000)))
-    (if (not (= (get r 'code) 0)) nil
-        (let ((dns (get-or (get-or (with-handler (* p) (dict) (json-parse (get r 'out))) "Self" (dict)) "DNSName" "")))
-          (if (= dns "") nil (if (ends-with? dns ".") (text-slice dns 0 (- (size dns) 1)) dns)))))))
+
+;; tailscale status --json: (dns owner-login running?) or a problem
+(def ts-status (fn ()
+  (let ((r (ts-run (list "status" "--json"))))
+    (if (if (= (get r 'code) 127) #t (contains? (text-of (get r 'err)) "not found"))
+        (list 'problem "not-installed" "Tailscale is not installed here. Install it from https://tailscale.com/download, log in, and enable HTTPS certificates.")
+        (let ((j (with-handler (* p) nil (json-parse (get r 'out)))))
+          (if (if (= (type-of j) 'map) (= (get-or j "BackendState" "") "Running") #f)
+              (let ((self (get-or j "Self" (dict))))
+                (let ((dns (get-or self "DNSName" "")) (uid (get-or self "UserID" nil)))
+                  (let ((user (if (nil? uid) nil (get-or (get-or j "User" (dict)) (if (= (type-of uid) 'int) (int->text uid) (text-of uid)) nil))))
+                    (list 'ok (if (ends-with? dns ".") (text-slice dns 0 (- (size dns) 1)) dns) (if user (get-or user "LoginName" nil) nil)))))
+              (list 'problem "not-running" "Tailscale is not running or not logged in. Run: tailscale up")))))))
+
+;; the allowlist: user settings only, else the machine owner
+(def ts-user-settings (fn () (with-handler (* p) (dict) (let ((m (json-parse (fs/read (path-join *user-dir* "settings.json"))))) (if (= (type-of m) 'map) m (dict))))))
+(def ts-allow (fn ()
+  (let ((a (get-or (get-or (ts-user-settings) "tailscale" (dict)) "allow" nil)))
+    (if (= (type-of a) 'list) a (if (ts-get 'owner) (list (ts-get 'owner)) nil)))))
+
+;; the registry: {"ports": {"<project>": {"port": n, "owner": "pid:token"}}}
+(def ts-registry-path (fn () (path-join *user-dir* "tailscale.json")))
+(def ts-registry (fn () (with-handler (* p) (dict) (let ((m (get-or (json-parse (fs/read (ts-registry-path))) "ports" (dict)))) (if (= (type-of m) 'map) m (dict))))))
+(def ts-write-registry (fn (ports) (fs/write (ts-registry-path) (json-emit (dict "ports" ports)))))
+(def ts-port-for (fn (ports)
+  (let ((mine (get-or ports *project* nil)))
+    (if mine (get mine "port")
+        (let ((taken (map-list (fn (k) (get (get ports k) "port")) (map-keys ports))))
+          (find-first (fn (p) (not (member? p taken))) (range 4747 4847)))))))
+(def ts-owner-token (fn ()
+  (let ((r (proc/run (list "sh" "-c" "echo $PPID:$(od -An -N6 -tx1 /dev/urandom | tr -d ' \\n')") nil nil 3000)))
+    (text/trim (or2 (get r 'out) "")))))
+
+(def ts-problem! (fn (state hint) (ts-set! 'state state) (ts-set! 'hint hint) (def *ts-url* nil) state))
+(def ts-serve-problem (fn (err port)
+  (if (if (contains? err "Access denied") #t (contains? err "operator"))
+      (ts-problem! "not-operator" "Serve needs operator rights. Run: sudo tailscale set --operator=$USER")
+      (if (contains? err "HTTPS")
+          (ts-problem! "https-disabled" "Enable HTTPS certificates in the Tailscale admin console (DNS, HTTPS Certificates), then check again.")
+          (if (if (contains? err "in use") #t (contains? err "already"))
+              (ts-problem! "port-conflict" (say (list "Port " port " is already served by something else. Run: tailscale serve status")))
+              (ts-problem! "error" (cat "tailscale serve failed: " (clip err 200))))))))
 (def ts-start (fn ()
-  (let ((name (ts-name)))
-    (if (nil? name) (toast! "Tailscale is not running here.")
-        (let ((r (proc/run (list "tailscale" "serve" "--bg" (int->text (net/port *listener*))) nil nil 15000)))
-          (if (= (get r 'code) 0)
-              (begin (def *extra-hosts* (list name)) (def *ts-url* (cat "https://" name)) (choose! "tailscale" #t) (toast! (cat "On your tailnet: " *ts-url*)))
-              (toast! (cat "tailscale serve failed: " (clip (get r 'err) 200)))))))))
+  (ts-set! 'state "starting")
+  (let ((st (ts-status)))
+    (if (= (car st) 'problem) (ts-problem! (second st) (third st))
+        (if (= (second st) "") (ts-problem! "error" "Tailscale lists no DNS name for this machine; enable MagicDNS.")
+            (let ((ports (ts-registry)))
+              (let ((port (ts-port-for ports)))
+                (let ((r (ts-run (list "serve" "--bg" (cat "--https=" (int->text port)) (int->text (net/port *listener*))))))
+                  (if (not (= (get r 'code) 0)) (ts-serve-problem (text-of (cat (or2 (get r 'err) "") (or2 (get r 'out) ""))) port)
+                      (begin
+                        (ts-write-registry (assoc ports *project* (dict "port" port "owner" (ts-owner-token))))
+                        (def *ts* (dict 'state "ready" 'host (second st) 'port port 'owner (third st) 'checked (clock/ms)
+                                        'hint (if (if (nil? (third st)) (empty? (ts-allow)) #f) "Tailscale did not list this machine's owner yet; no one is allowed until it does." nil)))
+                        (def *ts-url* (str (list "https://" (second st) ":" port)))
+                        (io/print (str (list "Ultimate: " *ts-url* " (remote)\n")))
+                        (choose! "tailscale" #t)
+                        "ready"))))))))))
 (def ts-stop (fn ()
-  (proc/run (list "tailscale" "serve" "reset") nil nil 15000)
-  (def *extra-hosts* nil) (def *ts-url* nil) (choose! "tailscale" #f)))
+  (if (ts-get 'port) (ts-run (list "serve" (cat "--https=" (int->text (ts-get 'port))) "off")) nil)
+  (let ((ports (ts-registry)))
+    (if (has-key? ports *project*) (ts-write-registry (assoc ports *project* (dissoc (get ports *project*) "owner"))) nil))
+  (if *ts-url* (io/print (str (list "Ultimate: " *ts-url* " is no longer served\n"))) nil)
+  (def *ts* (dict 'state "disabled")) (def *ts-url* nil) (choose! "tailscale" #f)))
+
+;; admission of requests that came through Serve
+(def ts-fetch-ok? (fn (request)
+  (let ((site (header request "sec-fetch-site")))
+    (if (if (nil? site) #t (member? site (list "same-origin" "none"))) #t
+        (if (member? site (list "same-site" "cross-site"))
+            (if (= (get request 'path) "/")
+                (if (= (get request 'method) "GET")
+                    (if (= (header request "sec-fetch-mode") "navigate")
+                        (if (= (header request "sec-fetch-dest") "document") (nil? (header request "upgrade")) #f) #f) #f) #f)
+            #f)))))
+(def ts-login-ok? (fn (login)
+  (if (nil? login) #f
+      (begin
+        (if (if (nil? (ts-get 'owner)) (< 5000 (- (clock/ms) (or2 (ts-get 'checked) 0))) #f)
+            (let ((st (ts-status))) (ts-set! 'checked (clock/ms)) (if (= (car st) 'ok) (if (third st) (begin (ts-set! 'owner (third st)) (ts-set! 'hint nil)) nil) nil))
+            nil)
+        (member? login (ts-allow))))))
+(def ts-admit? (fn (request)
+  (if (not (= (ts-get 'state) "ready")) #f
+      (let ((host (or2 (header request "host") "")) (origin (header request "origin")))
+        (let ((hp (split-once host ":")))
+          (if (not (= (car hp) (ts-get 'host))) #f
+              (if (if (second hp) (not (= (second hp) (int->text (ts-get 'port)))) #f) #f
+                  (if (if origin (not (= origin *ts-url*)) #f) #f
+                      (if (not (ts-fetch-ok? request)) #f
+                          (ts-login-ok? (header request "tailscale-user-login")))))))))))
+(set-remote-admit! (fn (request) (if (ext-on? "tailscale") (ts-admit? request) #f)))
+
 (on 'boot (fn (x) (if (choice "tailscale" #f) (ts-start) nil)))
-(defaction "tailscale" (fn (body page) (if *ts-url* (ts-stop) (ts-start))))
-(defstatus (fn () (if *ts-url* (str (list "<span title=\"Served on your tailnet\"><a" (attr "href" *ts-url*) " target=\"_blank\">⛓ tailnet</a></span>")) "")))
+(defaction "tailscale" (fn (body page) (if (= (ts-get 'state) "disabled") (ts-start) (ts-stop))))
+(defaction "tailscale-retry" (fn (body page) (ts-start)))
+(defroute "/api/tailscale-status" (fn (request)
+  (json-response 200 (dict "state" (ts-get 'state) "url" *ts-url* "allow" (ts-allow) "owner" (ts-get 'owner) "hint" (ts-get 'hint)))))
+
+(def ts-titles (dict "not-installed" "Tailscale is not installed" "not-running" "Tailscale is not running" "not-operator" "Needs operator rights"
+                     "https-disabled" "HTTPS certificates are off" "port-conflict" "The port is taken" "error" "Tailscale failed" "starting" "Starting…"))
+(def ts-hint-html (fn (hint)
+  (if (nil? hint) ""
+      (if (contains? hint "Run: ")
+          (let ((cmd (text/trim (second (split-once hint "Run: ")))))
+            (str (list "<div class=\"ts-hint\">" (e (car (split-once hint "Run: "))) "<button type=\"button\" class=\"ts-cmd\" title=\"Copy\" onclick=\"navigator.clipboard&&navigator.clipboard.writeText(this.textContent)\">" (e cmd) "</button></div>")))
+          (str (list "<div class=\"ts-hint\">" (e hint) "</div>"))))))
+(defstatus (fn ()
+  (let ((state (ts-get 'state)))
+    (if (= state "disabled") ""
+        (str (list "<details class=\"ts-pop\" data-tailscale=\"" state "\"><summary title=\"Tailscale\"><span class=\"ts-dot " (if (= state "ready") "ok" (if (= state "starting") "" "warn")) "\"></span>tailnet</summary><div class=\"ts-card\">"
+                   (if (= state "ready")
+                       (str (list "<div class=\"ts-url mono\">" (e *ts-url*) "</div><div class=\"ts-row\"><button type=\"button\" class=\"btn small\" onclick=\"navigator.clipboard&&navigator.clipboard.writeText('" (e *ts-url*) "')\">Copy</button><a class=\"btn small\" target=\"_blank\" rel=\"noopener\"" (attr "href" *ts-url*) ">Open</a></div>"
+                                  "<div class=\"muted\" data-ts-allow>" (let ((a (ts-allow))) (if (empty? a) "No one is allowed yet." (cat "Allowed: " (e (text/join a ", "))))) " · tailnet only</div>" (ts-hint-html (ts-get 'hint))))
+                       (str (list "<b>" (e (get-or ts-titles state state)) "</b>" (ts-hint-html (ts-get 'hint))
+                                  (if (= state "starting") "" "<div class=\"ts-row\"><button type=\"button\" class=\"btn small\" data-post=\"/api/tailscale-retry\">Check again</button></div>"))))
+                   "<div class=\"ts-row\"><button type=\"button\" class=\"btn small ghost\" data-post=\"/api/tailscale\">Stop serving</button></div></div></details>"))))))
+(defcss ".ts-pop{position:relative;display:inline-block}.ts-pop>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px}.ts-pop>summary::-webkit-details-marker{display:none}.ts-dot{display:inline-block;width:6px;height:6px;border-radius:9999px;background:var(--muted-foreground)}.ts-dot.ok{background:var(--success)}.ts-dot.warn{background:var(--warning)}.ts-card{position:absolute;bottom:22px;right:0;z-index:50;min-width:280px;max-width:360px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--popover,var(--card));box-shadow:0 8px 24px rgba(0,0,0,.25);display:grid;gap:8px;font-size:12px;white-space:normal}.ts-row{display:flex;gap:6px}.ts-url{word-break:break-all}.ts-cmd{font-family:var(--font-mono,monospace);font-size:11px;padding:1px 6px;margin-left:4px;border:1px solid var(--border);border-radius:4px;background:var(--muted)}")
 (defcommand "Ultimate" "Tailscale: serve on my tailnet, or stop" "post:/api/tailscale" "")
