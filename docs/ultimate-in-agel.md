@@ -362,6 +362,17 @@ Since that pass, the last differences are closed too:
 - The memory index line and body limits count characters as the original
   does (JavaScript's `.length`, so UTF-16 units), with its message.
 
+Both seeds draw the same pages. The side-by-side pass against the
+original ran on the Rust seed; for the Nim seed, two copies of the same
+instance (project, journal, settings) were served at once, one per seed,
+and every surface's HTML compared (`/`, Inbox, System, Review, Memory,
+History and @ultimate's conversation: 114 KB, 45 KB, 170 KB, 865 KB,
+32 KB, 57 KB). They are byte for byte the same apart from each copy's own
+path, the moment each fetched the usage limits and a measured duration on
+System, so the comparison with the original holds for both. Live updates
+are the same region patches on both, which `web.sh` and `ext.sh` check
+per seed.
+
 One addition, not a difference: **confinement**. Pi Durable's `bash`
 spawns the shell in the working directory with no sandbox, and the port
 does the same by default. With settings `confineTools: true` (or
