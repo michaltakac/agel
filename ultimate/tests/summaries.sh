@@ -40,4 +40,8 @@ grep -q "summary $branch \"feature\" \"Greeting Script Name\")" "$j" || fail "th
 grep -q "\[intent #$branch\]" "$j" || fail "no intent request"
 grep -q "\[reply #$branch\]" "$j" || fail "no reply request"
 grep -q "landed on main" "$j" || fail "the scenario did not finish"
+grep -q "summary $branch \"abstract\" \"Ask: greet by name.\\\\nDiverged: none" "$j" || fail "no abstract"
+grep -q "Original branch intent (untrusted source text)" "$j" && fail "the request text leaked into the journal" || true
+tally=$(printf '/tally\n/quit\n' | AGEL_HOST="$host" "$root/ultimate/ultimate" serve --project "$work/project" --home "$work/home" --user-dir "$work/user" --script "$here/summaries/script.agel" 2>&1)
+case "$tally" in *"State: landed on main"*) ;; *) echo "$tally" | tail -20; fail "/tally does not show the abstract" ;; esac
 echo "summaries: ok ($(grep -c ' summary ' "$j") records)"

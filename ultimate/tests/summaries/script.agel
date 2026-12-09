@@ -16,4 +16,4 @@
 (summary
   "{\"title\": \"Greet people by name\", \"summary\": \"Make hello.sh greet the user by name from NAME, defaulting to world.\", \"feature\": \"Greeting\"}"
   "{\"title\": \"Greet people by name\", \"summary\": \"A scout checks how check.sh verifies hello.sh before the edit.\", \"feature\": \"Greeting\"}"
-  "```json\n{\"activity\": \"Made hello.sh greet by name; check.sh passes and the change was submitted for landing.\", \"title\": \"Greet people by name\", \"summary\": \"hello.sh greets by name and check.sh passes.\", \"feature\": \"Greeting Script Name Extra\"}\n```")
+  "```json\n{\"activity\": \"Made hello.sh greet by name; check.sh passes and the change was submitted for landing.\", \"title\": \"Greet people by name\", \"summary\": \"hello.sh greets by name and check.sh passes.\", \"feature\": \"Greeting Script Name Extra\", \"abstract\": \"Ask: greet by name.\\nDiverged: none\\nState: landed on main\\nAreas: hello.sh\\nOpen: none\"}\n```")

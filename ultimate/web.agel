@@ -450,7 +450,18 @@
                                                                                            "<span class=\"muted mono\" style=\"float:right;font-size:11px\">" (e (fourth entry)) "</span>"
                                                                                            "<div class=\"md\">" (md (third entry)) "</div></div>"))))
                                                                       slugs)))))))
-                                    '(decision fact lesson archive))))))))))
+                                    '(decision fact lesson archive))))
+                 (tally-html)))))))
+; The tree tally: each branch's abstract (extensions/summaries.agel).
+(def tally-branches (fn () (filter (fn (c) (some? (conv-field c 'sum-abstract))) (branches))))
+(def tally-html (fn ()
+  (let ((bs (tally-branches)))
+    (if (empty? bs) ""
+        (str (list "<h3>Tree tally · " (count bs) "</h3>"
+                   (str (map-list (fn (c) (str (list "<div class=\"memory-item\"><a" (nav-attrs c) "><b>" (e (conv-title c)) "</b></a>"
+                                                     "<span class=\"muted mono\" style=\"float:right;font-size:11px\">#" c "</span>"
+                                                     "<pre class=\"mono\" style=\"white-space:pre-wrap;font-size:12px;margin:4px 0 0\">" (e (conv-field c 'sum-abstract)) "</pre></div>")))
+                                  bs))))))))
 (def memory-heading (fn (kind) (if (= kind 'decision) "Decisions" (if (= kind 'fact) "Facts" (if (= kind 'lesson) "Lessons" "Archived")))))
 
 ; Review: the working tree's diff (or a branch's), with comments sent to

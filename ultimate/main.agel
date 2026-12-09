@@ -103,7 +103,8 @@
       (if (= name "/tree") (io/print (cat (unlines (map-list tree-line (sort-by (fn (x) x) (conv-ids)))) "\n"))
       (if (= name "/show") (io/print (cat (show-conv (text->int (car rest))) "\n"))
       (if (= name "/memory") (io/print (cat (memory-index *root*) "\n"))
-      (if (= name "/tally") (io/print (cat (show-conv *root*) "\n"))
+      (if (= name "/tally") (io/print (str (list (show-conv *root*) "\n"
+                                                (str (map-list (fn (c) (say (list "\n#" c " " (conv-title c) "\n" (conv-field c 'sum-abstract) "\n"))) (tally-branches))))))
       (if (= name "/stats") (io/print (cat (json-emit (stats)) "\n"))
       (if (= name "/to") (begin (input (text->int (car rest)) (text/join (cdr rest) " ")) (run-all))
       (if (= name "/conclude") (io/print (cat (car (conclude 0 (map-list text->int rest))) "\n"))
