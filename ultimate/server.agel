@@ -173,7 +173,7 @@
   (let ((method (get request 'method)) (path (get request 'path)))
     (if (not (admitted? request)) (json-response 403 (dict "error" "Forbidden"))
     (if (has-key? *static* path) (let ((s (get *static* path))) (response 200 (car s) (second s) "Cache-Control: max-age=3600\r\n"))
-    (if (= path "/") (or2 (query-page request) (html-response (render-page (page-from-query (start-page request) (get request 'query)))))
+    (if (= path "/") (or2 (query-page request) (html-response (page-html request)))
     (if (= path "/events") (open-stream h request)
     (if (= path "/api/state") (json-response 200 (state-summary))
     (if (if (= method "GET") (has-key? *ext-routes* path) #f) ((get *ext-routes* path) request)
@@ -226,6 +226,15 @@
 ; fields for the person asking; otherwise the defaults.
 (def *start-page-fns* nil)
 (def defstartpage (fn (f) (def *start-page-fns* (append *start-page-fns* (list (owned f))))))
+;; GET / reuses a render while nothing it shows can have moved: the same
+;; query and start page, journal, settings, commits and live text, within
+;; the same second (the token rate and relative times change no faster).
+(def *page-cache* (list nil ""))
+(def page-html (fn (request)
+  (let ((page (page-from-query (start-page request) (get request 'query))))
+    (let ((key (list page *seq* *settings-gen* *commits* (live-version) (/ (clock/epoch-ms) 1000))))
+      (if (= (car *page-cache*) key) (second *page-cache*)
+          (let ((html (render-page page))) (def *page-cache* (list key html)) html))))))
 (def start-page (fn (request)
   (let ((fs (live-fns *start-page-fns*)))
     (if (empty? fs) (dict)

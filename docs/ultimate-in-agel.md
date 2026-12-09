@@ -450,7 +450,7 @@ onboarding off. Four runs; 20 turns per kind in each.
 | Turn with one shell call (two model calls): median / p90 | 129 / 143 ms | 126 / 141 ms | 188 / 199 ms |
 | Request to the model, mean bytes per call (text turns) | 13.1 KB | 13.1 KB | 55.8 KB |
 | Page: HTML / with its scripts, styles and icon | 40.1 / 344 KB | 40.0 / 344 KB | 3.9 / 1 486 KB |
-| `GET /` latency, median of 30 | 9.1 ms (9.0–9.2) | 8.5 ms (8.5–8.6) | 3.2 ms (3.1–3.3) |
+| `GET /` latency, median of 30 | 2.5 ms (9.1 before the page cache) | 2.3 ms (8.5 before) | 3.1 ms |
 | State directory after the run | 24 KB | 24 KB | 58 MB |
 
 Both sides run with every extension they ship loaded: 57 on Ultimate in
@@ -467,9 +467,14 @@ each, through every grant of every tool), and the token rate re-read the
 journal's tail. Each is now kept until the journal moves or settings
 reload (the token rate for a second), which brought `GET /` from 22 to
 9 ms and the CPU of the whole run from 3.3 to 2.3 s. The rest is about
-1 ms per region; the original answers in 3 ms because it serves a 4 KB
+1 ms per region. The original answers in 3 ms because it serves a 4 KB
 shell and draws the page in the browser, where the port renders it whole
-on the server. The set before that
+on the server, so `GET /` now reuses a render while nothing the page shows
+can have moved (the same query, journal sequence, settings, commits and
+live text, within the same second): 2.5 ms on Rust and 2.3 ms on Nim
+against the original's 3.1 ms, one later run of the same bench. A reused
+page is the one a fresh render would give, which matters because the
+first stream push only carries what changed since it. The set before that
 was measured after the question kinds, the review team and the tokenizer
 rules: against the previous set (9.0 KB per
 model request, 331 KB of page), the request grew by 2.1 KB (tool
