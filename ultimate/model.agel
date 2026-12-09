@@ -142,7 +142,17 @@
                                   (conv-ids)))))
         (let ((reply (nth (get *script* key) given)))
           (if (nil? reply) "(the script has no more replies)"
-              (if (= reply "@follow") (follow-last-call c) reply))))))))
+              (if (= reply "@follow") (follow-last-call c)
+                  (if (starts-with? reply "@rate-limit-then:") (rate-limit-once c given (text-after reply "@rate-limit-then:")) reply)))))))))
+; "@rate-limit-then:REPLY" in a script: the first try answers as a provider
+; at its rate limit does (429), the next gives REPLY, so tests can drive the
+; pause's hold, Play and auto-play.
+(def *script-limited* (dict))
+(def rate-limit-once (fn (c given reply)
+  (let ((key (say (list c ":" given))))
+    (if (has-key? *script-limited* key) reply
+        (begin (def *script-limited* (assoc *script-limited* key #t))
+               (signal 'model/http "429 Too Many Requests: rate_limit_error: This request would exceed your rate limit."))))))
 ; "@follow" in a script: the reply makes the call block the last tool result
 ; names (as a model following showme_save's answer to verify does).
 (def follow-last-call (fn (c)

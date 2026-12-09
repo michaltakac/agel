@@ -107,7 +107,37 @@ expect "$system" 'data-timeline' "system (agent timeline)"
 expect "$system" 'run started' "system (event log)"
 expect "$system" 'data-src="tools"' "system (tool events)"
 expect "$system" 'data-src="actions"' "system (UI actions)"
+# Review: the original's diff markup (pierre's, in a shadow root), a comment
+# written on a line and the review it sends.
+printf 'def area(w, h):\n    return w * h\n' > "$work/project/shapes.py"
+(cd "$work/project" && git add shapes.py && git -c user.name=Agel -c user.email=agel@example.invalid commit -qm shapes)
+printf 'def area(w, h):\n    return w * h * 2\n' > "$work/project/shapes.py"
 review=$(get '/?surface=review')
 expect "$review" 'class="review-bar ' "review (bar)"
 expect "$review" 'review-layout' "review (split or unified)"
+expect "$review" '<diffs-container' "review (diff component)"
+expect "$review" 'template shadowrootmode="open"' "review (shadow root)"
+expect "$review" 'data-diff-type="split"' "review (split by default)"
+expect "$review" 'data-line-type="change-addition"' "review (added line)"
+expect "$review" '<span data-diff-span="">' "review (word change)"
+expect "$review" 'data-review-jump="shapes.py"' "review (file list)"
+expect "$(get /diffs.css)" 'data-diffs-header' "review (pierre stylesheet)"
+curl -s -N --max-time 20 "$url/events?surface=review" > "$work/review-events" &
+rstream=$!
+wait_for 'event: hello' "$work/review-events"
+rsid=$(grep -A1 'event: hello' "$work/review-events" | sed -n 's/^data: //p' | head -1)
+[ "$(post /api/review-write "$(printf '{"stream": "%s", "file": "shapes.py", "start": 2, "end": 2, "side": "new"}' "$rsid")")" = 204 ] || fail "review-write"
+wait_for 'data-review-composer' "$work/review-events"
+wait_for 'What should change here?' "$work/review-events"
+[ "$(post /api/review-line "$(printf '{"stream": "%s", "file": "shapes.py", "start": 2, "end": 2, "side": "new", "text": "Why double it?"}' "$rsid")")" = 204 ] || fail "review-line"
+wait_for 'data-review-draft' "$work/review-events"
+wait_for '1 comment pending' "$work/review-events"
+wait_for 'Send review (1)' "$work/review-events"
+[ "$(post /api/review-send "$(printf '{"stream": "%s"}' "$rsid")")" = 204 ] || fail "review-send"
+wait_for 'data-review-sent' "$work/review-events"
+kill "$rstream" 2>/dev/null; wait "$rstream" 2>/dev/null || true
+wait_for 'Review of `uncommitted` (1 comment)' "$work/home/journal.agel"
+wait_for 'shapes.py:2` (new)' "$work/home/journal.agel"
+wait_for 'return w \* h \* 2' "$work/home/journal.agel"
+wait_for 'Why double it?' "$work/home/journal.agel"
 echo "web: ok ($(grep -c 'event: patch' "$work/events") patches)"

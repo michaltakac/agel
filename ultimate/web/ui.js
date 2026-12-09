@@ -89,10 +89,6 @@
     sidebar() { $(".shell")?.classList.toggle("no-sidebar"); },
     panel() { $(".shell")?.classList.toggle("no-panel"); },
     focus() { $("#composer-text")?.focus(); },
-    reviewComment(el) {
-      const text = prompt(`Comment on ${el.dataset.argFile}:${el.dataset.argLine}`);
-      if (text && text.trim()) post("/api/review-line", Object.assign(dataArgs(el), { text }));
-    },
   };
   // Extensions' browser parts (/ext.js) add actions and listen to
   // server events through this one object.
@@ -241,6 +237,7 @@
   });
   document.addEventListener("change", (e) => {
     if (e.target.matches("[data-errors-only]")) { sessionStorage.setItem("events.errors", e.target.checked ? "1" : "0"); tabsInit(); }
+    const auto = e.target.closest("form[data-autosubmit]"); if (auto) auto.requestSubmit();
   });
   // Inbox keys, as the original's: j/k select the next or previous item,
   // Shift+Enter sends the open card with its picks, Shift+O opens its branch.
@@ -276,7 +273,85 @@
     if (e.key === "Escape" && document.querySelector(".popover-layer")) { e.preventDefault(); e.stopImmediatePropagation(); post("/api/dialog", { name: "" }); }
   }, true);
   addEventListener("resize", placePopovers);
+  // Review diffs: each file's markup sits in a declarative shadow root
+  // (pierre's, as the original's). A patch's innerHTML leaves the template
+  // inert, so it is attached here; selection and the "+" button work inside.
+  function attachDiffs() {
+    document.querySelectorAll("diffs-container > template[shadowrootmode]").forEach((t) => {
+      const host = t.parentElement;
+      const root = host.shadowRoot || host.attachShadow({ mode: "open" });
+      root.replaceChildren(t.content.cloneNode(true));
+      t.remove();
+      wireDiff(host, root);
+    });
+    document.querySelectorAll("diffs-container").forEach((host) => { if (host.shadowRoot && !host.dataset.wired) wireDiff(host, host.shadowRoot); });
+  }
+  function rowSide(row) {
+    const code = row.closest("code");
+    if (code && code.hasAttribute("data-deletions")) return "old";
+    if (code && code.hasAttribute("data-additions")) return "new";
+    return row.dataset.lineType === "change-deletion" ? "old" : "new";
+  }
+  function rowsAt(root, index) { return root.querySelectorAll(`[data-line-index="${index}"]`); }
+  function wireDiff(host, root) {
+    host.dataset.wired = "1";
+    const file = host.closest("[data-review-file]")?.dataset.reviewFile;
+    let sel = null, hovered = null;
+    const paint = () => {
+      root.querySelectorAll("[data-selected-line]").forEach((el) => el.removeAttribute("data-selected-line"));
+      if (!sel) return;
+      const lo = Math.min(sel.a, sel.b), hi = Math.max(sel.a, sel.b);
+      root.querySelectorAll("[data-gutter] [data-column-number], [data-content] [data-line]").forEach((el) => {
+        const n = +(el.dataset.columnNumber || el.dataset.line);
+        if (n >= lo && n <= hi && rowSide(el) === sel.side) el.setAttribute("data-selected-line", "");
+      });
+    };
+    const finish = () => {
+      if (!sel) return;
+      const s = sel; sel = null;
+      post("/api/review-write", { file, start: Math.min(s.a, s.b), end: Math.max(s.a, s.b), side: s.side });
+    };
+    root.addEventListener("pointerdown", (e) => {
+      const num = e.target.closest("[data-gutter] [data-column-number], [data-utility-button]");
+      if (!num) return;
+      const row = num.closest("[data-column-number]") || hovered;
+      if (!row) return;
+      e.preventDefault();
+      const n = +row.dataset.columnNumber;
+      sel = { a: n, b: n, side: rowSide(row) };
+      paint();
+    });
+    root.addEventListener("pointerover", (e) => {
+      const row = e.target.closest("[data-gutter] [data-column-number], [data-content] [data-line]");
+      if (sel && row && rowSide(row) === sel.side) { sel.b = +(row.dataset.columnNumber || row.dataset.line); paint(); }
+      if (!row || row === hovered) return;
+      root.querySelectorAll("[data-hovered]").forEach((el) => el.removeAttribute("data-hovered"));
+      root.querySelectorAll("[data-gutter-utility-slot]").forEach((el) => el.remove());
+      const code = row.closest("code");
+      code.querySelectorAll(`[data-line-index="${row.dataset.lineIndex}"]`).forEach((el) => el.setAttribute("data-hovered", ""));
+      const gutterRow = code.querySelector(`[data-gutter] [data-line-index="${row.dataset.lineIndex}"]`);
+      hovered = gutterRow;
+      if (gutterRow) gutterRow.insertAdjacentHTML("beforeend", '<div data-gutter-utility-slot=""><button data-utility-button="" aria-label="Comment on this line"><svg width="16" height="16" viewBox="0 0 16 16"><use href="#diffs-icon-plus"></use></svg></button></div>');
+    });
+    root.addEventListener("pointerleave", () => {
+      root.querySelectorAll("[data-hovered]").forEach((el) => el.removeAttribute("data-hovered"));
+      root.querySelectorAll("[data-gutter-utility-slot]").forEach((el) => el.remove());
+      hovered = null;
+    });
+    root.addEventListener("pointerup", finish);
+  }
+  document.addEventListener("pointerup", () => document.querySelectorAll("diffs-container").forEach((h) => h.shadowRoot?.dispatchEvent(new Event("pointerup"))));
+  document.addEventListener("click", (e) => {
+    const jump = e.target.closest("[data-review-jump]");
+    if (jump) document.getElementById("review-file-" + jump.dataset.reviewJump)?.scrollIntoView({ block: "start" });
+  });
+  document.addEventListener("keydown", (e) => {
+    const f = e.target.closest?.("form[data-enter-submits]");
+    if (f && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); f.requestSubmit(); }
+    if (f && e.key === "Escape") { e.preventDefault(); post("/api/review-cancel", {}); }
+  });
   function wire() {
+    attachDiffs();
     placePopovers();
     tabsInit();
     const c = $("#composer-text");

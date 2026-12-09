@@ -1,0 +1,514 @@
+; Diffs as the TypeScript Ultimate draws them: the markup of @pierre/diffs
+; (split or unified, bars, word-level changes, "N unmodified lines"
+; separators, line selection and comment rows), rendered here in Agel inside
+; each file's shadow root, with pierre's own stylesheet (web/diffs.css).
+; Syntax colours are the vitesse themes' (dark and light) from a small
+; tokenizer per language, where the original runs Shiki's grammars.
+
+;; ---- parsing a git diff into files and hunks
+
+;; One file: (dict 'name 'prev 'type 'hunks 'adds 'dels), a hunk:
+;; (old-start new-start lines), a line: (kind text) with kind ctx/del/add.
+(def parse-diff-file (fn (chunk)
+  (let ((ls (lines chunk)))
+    (let ((name (diff-file-name ls))
+          (type (if (any? (fn (l) (starts-with? l "new file mode")) ls) "new"
+                    (if (any? (fn (l) (starts-with? l "deleted file mode")) ls) "deleted"
+                        (if (any? (fn (l) (starts-with? l "rename from ")) ls) "rename" "change"))))
+          (prev (let ((r (find-first (fn (l) (starts-with? l "rename from ")) ls))) (if r (text-after r "rename from ") nil)))
+          (hunks (parse-hunks (drop-while (fn (l) (not (starts-with? l "@@"))) ls) nil nil)))
+      (dict 'name name 'prev prev 'type (if (= type "rename") (if (empty? hunks) "rename-pure" "rename-changed") type) 'hunks hunks
+            'adds (sum (map-list (fn (h) (count (filter (fn (l) (= (car l) 'add)) (third h)))) hunks))
+            'dels (sum (map-list (fn (h) (count (filter (fn (l) (= (car l) 'del)) (third h)))) hunks)))))))
+(def parse-hunks (fn (ls cur acc)
+  (if (empty? ls) (reverse (if cur (cons (finish-hunk cur) acc) acc))
+      (let ((l (car ls)))
+        (if (starts-with? l "@@")
+            (parse-hunks (cdr ls) (list (hunk-old-start l) (hunk-start l) nil) (if cur (cons (finish-hunk cur) acc) acc))
+            (if (nil? cur) (parse-hunks (cdr ls) cur acc)
+                (let ((kind (if (starts-with? l "+") 'add (if (starts-with? l "-") 'del (if (starts-with? l " ") 'ctx (if (= l "") 'ctx nil))))))
+                  (if (nil? kind) (parse-hunks (cdr ls) cur acc)
+                      (parse-hunks (cdr ls) (list (car cur) (second cur) (cons (list kind (if (= l "") "" (text-slice l 1 (size l)))) (third cur))) acc)))))))))
+(def finish-hunk (fn (h) (list (car h) (second h) (reverse (third h)))))
+
+;; ---- syntax colours (vitesse dark, vitesse light)
+
+(def *tok-colors* (dict
+  "kw" (list "#CB7676" "#AB5959") "op" (list "#CB7676" "#AB5959") "ctl" (list "#4D9375" "#1E754F")
+  "fn" (list "#80A665" "#59873A") "builtin" (list "#B8A965" "#998418") "type" (list "#5DA994" "#2E8F82")
+  "str" (list "#C98A7D" "#B56959") "quote" (list "#C98A7D77" "#B5695977") "num" (list "#4C9A91" "#2F798A")
+  "const" (list "#C99076" "#A65E2B") "punct" (list "#666666" "#999999") "com" (list "#758575DD" "#A0ADA0")
+  "plain" (list "#DBD7CAEE" "#393A34")))
+
+(def lang-of (fn (name)
+  (let ((ext (let ((b (basename name))) (let ((parts (text/split b "."))) (if (< 1 (count parts)) (last parts) "")))))
+    (if (member? ext '("py" "pyi")) "py"
+    (if (member? ext '("js" "jsx" "mjs" "cjs" "ts" "tsx" "mts")) "js"
+    (if (= ext "rs") "rs"
+    (if (= ext "go") "go"
+    (if (member? ext '("c" "h" "cc" "cpp" "hpp" "java" "cs" "swift" "kt" "zig" "nim" "scala" "dart")) "c"
+    (if (member? ext '("sh" "bash" "zsh" "fish")) "sh"
+    (if (= ext "rb") "rb"
+    (if (member? ext '("agel" "lisp" "scm" "clj" "el" "rkt")) "lisp"
+    (if (member? ext '("css" "scss")) "css"
+    (if (member? ext '("json" "jsonc")) "json"
+    (if (member? ext '("toml" "yaml" "yml" "ini")) "conf" "text"))))))))))))))
+
+(def *lang-words* (dict
+  "py" (dict "kw" '("def" "class" "lambda" "and" "or" "not" "in" "is") "ctl" '("return" "if" "elif" "else" "for" "while" "import" "from" "as" "with" "try" "except" "finally" "raise" "yield" "pass" "break" "continue" "global" "nonlocal" "assert" "del" "await" "async")
+              "const" '("True" "False" "None" "self" "cls") "builtin" '("print" "len" "range" "str" "int" "float" "list" "dict" "set" "tuple" "open" "super" "isinstance" "enumerate" "zip" "map" "filter" "sorted" "sum" "min" "max" "abs" "type" "bool" "repr" "any" "all"))
+  "js" (dict "kw" '("function" "const" "let" "var" "class" "interface" "type" "enum" "extends" "implements" "new" "typeof" "instanceof" "void" "async" "keyof" "readonly" "declare" "namespace" "static" "public" "private" "protected" "get" "set")
+              "ctl" '("return" "if" "else" "for" "while" "do" "switch" "case" "break" "continue" "try" "catch" "finally" "throw" "import" "export" "from" "default" "as" "of" "in" "yield" "await")
+              "const" '("true" "false" "null" "undefined" "this" "super" "NaN" "Infinity") "builtin" '("console" "Math" "JSON" "Object" "Array" "Promise" "String" "Number" "Boolean" "Date" "Map" "Set" "Error" "Symbol" "document" "window"))
+  "rs" (dict "kw" '("fn" "let" "mut" "struct" "enum" "impl" "trait" "pub" "use" "mod" "const" "static" "type" "where" "as" "ref" "move" "dyn" "unsafe" "crate" "extern")
+              "ctl" '("return" "if" "else" "match" "for" "while" "loop" "break" "continue" "in" "async" "await")
+              "const" '("true" "false" "self" "Self" "super" "None" "Some" "Ok" "Err") "builtin" '("println" "print" "format" "vec" "panic" "assert" "assert_eq" "write" "writeln" "eprintln"))
+  "go" (dict "kw" '("func" "var" "const" "type" "struct" "interface" "map" "chan" "package" "go" "defer")
+              "ctl" '("return" "if" "else" "for" "range" "switch" "case" "default" "break" "continue" "select" "goto" "fallthrough" "import")
+              "const" '("true" "false" "nil" "iota") "builtin" '("make" "len" "cap" "append" "new" "panic" "recover" "print" "println" "copy" "delete"))
+  "c" (dict "kw" '("int" "char" "void" "struct" "class" "public" "private" "protected" "static" "final" "const" "unsigned" "signed" "long" "short" "double" "float" "bool" "auto" "enum" "union" "typedef" "virtual" "override" "func" "fun" "val" "var" "let" "proc" "template" "typename" "extends" "implements" "interface" "new" "delete")
+              "ctl" '("return" "if" "else" "for" "while" "do" "switch" "case" "default" "break" "continue" "try" "catch" "throw" "throws" "import" "package" "using" "namespace" "goto" "when" "guard" "in")
+              "const" '("true" "false" "null" "nullptr" "NULL" "this" "self" "nil" "super") "builtin" '("printf" "sizeof" "malloc" "free" "std" "System" "String"))
+  "sh" (dict "kw" '("function" "local" "export" "readonly" "declare") "ctl" '("if" "then" "else" "elif" "fi" "for" "while" "until" "do" "done" "case" "esac" "in" "return" "exit" "break" "continue")
+              "const" '("true" "false") "builtin" '("echo" "cd" "set" "read" "printf" "test" "source" "eval" "exec" "shift" "trap" "grep" "sed" "cat" "mkdir" "rm" "cp" "mv" "ls"))
+  "rb" (dict "kw" '("def" "class" "module" "and" "or" "not" "lambda" "proc") "ctl" '("return" "if" "elsif" "else" "unless" "end" "do" "while" "until" "for" "in" "case" "when" "begin" "rescue" "ensure" "raise" "yield" "require" "then")
+              "const" '("true" "false" "nil" "self") "builtin" '("puts" "print" "p" "attr_accessor" "attr_reader"))
+  "lisp" (dict "kw" '("def" "defn" "define" "defun" "defmacro" "fn" "lambda" "let" "let*" "letrec" "set!" "defrecord" "defaction" "defextension" "deftool" "defstatus" "defdialog" "defrole" "defhold" "defcommand" "defkey" "on")
+              "ctl" '("if" "begin" "cond" "when" "unless" "and" "or" "do" "loop" "with-handler" "signal" "quote")
+              "const" '("#t" "#f" "nil" "t") "builtin" '("car" "cdr" "cons" "list" "map-list" "filter" "fold" "str" "say" "cat" "get" "assoc" "dict" "count" "empty?" "nth"))
+  "css" (dict "kw" '() "ctl" '("@media" "@import" "@layer" "@keyframes" "@supports" "!important") "const" '() "builtin" '())
+  "json" (dict "kw" '() "ctl" '() "const" '("true" "false" "null") "builtin" '())
+  "conf" (dict "kw" '() "ctl" '() "const" '("true" "false" "null" "yes" "no") "builtin" '())
+  "text" (dict "kw" '() "ctl" '() "const" '() "builtin" '())))
+
+(def line-comment-start (fn (lang)
+  (if (member? lang '("py" "sh" "rb" "conf")) "#" (if (= lang "lisp") ";" (if (member? lang '("css" "json" "text")) nil "//")))))
+(def word-byte? (fn (b) (if (alnum-ish? b) #t (if (= b 95) #t (if (= b 36) #t (< 127 b))))))
+(def alnum-ish? (fn (b) (if (digit? b) #t (let ((l (lower-byte b))) (if (< 96 l) (< l 123) #f)))))
+(def lisp-word-byte? (fn (b) (if (word-byte? b) #t (member? b '(45 33 63 42 43 60 62 61 47 38 37 35 58)))))
+(def df-space-byte? (fn (b) (if (= b 32) #t (= b 9))))
+;; does s hold lit at byte i (compared byte by byte, so no slice can split a character)
+(def at? (fn (s i lit) (if (< (size s) (+ i (size lit))) #f (at-loop s i lit 0))))
+(def at-loop (fn (s i lit k) (if (= k (size lit)) #t (if (= (text-byte s (+ i k)) (text-byte lit k)) (at-loop s i lit (+ k 1)) #f))))
+(def scan-while (fn (s i f) (if (< i (size s)) (if (f (text-byte s i)) (scan-while s (+ i 1) f) i) i)))
+(def string-end (fn (s i q) ; index after the closing quote run q starting at i, or the line's end
+  (let ((at (string-close s i q))) (if at (+ at (size q)) (size s)))))
+(def string-close (fn (s i q)
+  (if (< (- (size s) (size q)) i) nil
+      (if (= (text-byte s i) 92) (string-close s (+ i 2) q)
+          (if (at? s i q) i (string-close s (+ i 1) q))))))
+
+;; tokens of one line: list of (text kind)
+(def tokenize (fn (s lang) (reverse (tok-loop s lang 0 nil (dict-of-lang lang)))))
+(def dict-of-lang (fn (lang) (get-or *lang-words* lang (get *lang-words* "text"))))
+(def tok-loop (fn (s lang i acc words)
+  (if (<= (size s) i) acc
+      (let ((b (text-byte s i)) (lc (line-comment-start lang)))
+        (if (df-space-byte? b) (let ((j (scan-while s i df-space-byte?))) (tok-loop s lang j (cons (list (text-slice s i j) "ws") acc) words))
+        (if (if lc (at? s i lc) #f) (cons (list (text-slice s i (size s)) "com") acc)
+        (if (if (at? s i "/*") (not (member? lang '("py" "sh" "rb" "lisp" "conf" "text"))) #f)
+            (let ((at (text/find s "*/" (+ i 2)))) (let ((j (if at (+ at 2) (size s)))) (tok-loop s lang j (cons (list (text-slice s i j) "com") acc) words)))
+        (if (member? b '(34 39 96))
+            (let ((q (if (if (= lang "py") (if (at? s i "\"\"\"") #t (at? s i "'''")) #f) (text-slice s i (+ i 3)) (text-slice s i (+ i 1)))))
+              (if (if (= lang "lisp") (= b 39) #f) (tok-loop s lang (+ i 1) (cons (list "'" "punct") acc) words)
+                  (let ((j (string-end s (+ i (size q)) q)))
+                    (let ((closed (if (<= (+ i (size q) (size q)) j) (at? s (- j (size q)) q) #f)))
+                      (tok-loop s lang j
+                                (append (if closed (list (list q "quote")) nil)
+                                        (cons (list (text-slice s (+ i (size q)) (if closed (- j (size q)) j)) "str") (cons (list q "quote") acc)))
+                                words)))))
+        (if (digit? b) (let ((j (scan-while s i (fn (c) (if (word-byte? c) #t (= c 46)))))) (tok-loop s lang j (cons (list (text-slice s i j) "num") acc) words))
+        (if (if (= lang "lisp") (lisp-word-byte? b) (word-byte? b))
+            (let ((j (scan-while s i (if (= lang "lisp") lisp-word-byte? word-byte?))))
+              (let ((w (text-slice s i j)))
+                (tok-loop s lang j (cons (list w (word-kind w s j lang words acc)) acc) words)))
+        (if (if (= lang "css") (= b 64) #f)
+            (let ((j (scan-while s (+ i 1) word-byte?))) (tok-loop s lang j (cons (list (text-slice s i j) "ctl") acc) words))
+            (tok-loop s lang (+ i 1) (cons (list (text-slice s i (+ i 1)) (if (member? b '(40 41 91 93 123 125 44 46 59 58)) "punct" "op")) acc) words))))))))))))
+(def prev-word (fn (acc) (let ((t (find-first (fn (t) (not (= (second t) "ws"))) acc))) (if t (car t) nil))))
+(def word-kind (fn (w s j lang words acc)
+  (if (member? w (get words "kw")) "kw"
+  (if (member? w (get words "ctl")) "ctl"
+  (if (member? w (get words "const")) "const"
+  (if (member? w (get words "builtin")) "builtin"
+  (if (member? (prev-word acc) '("def" "fn" "func" "function" "defn" "defun" "class" "struct")) (if (member? (prev-word acc) '("class" "struct")) "type" "fn")
+  (if (if (= lang "lisp") (= (prev-word acc) "(") #f) "fn"
+  (if (at? s (scan-while s j df-space-byte?) "(") (if (= lang "lisp") "plain" "fn")
+  (if (if (member? lang '("js" "rs" "go" "c")) (let ((b (text-byte w 0))) (if (< 64 b) (< b 91) #f)) #f) "type"
+  (if (= lang "json") (if (at? s (scan-while s j df-space-byte?) ":") "builtin" "plain")
+      "plain")))))))))))
+
+;; ---- word-level changes (diffWordsWithSpace): words, runs of spaces and
+;; single other characters; the changed runs of a paired line, as byte ranges.
+(def word-tokens (fn (s) (reverse (wt-loop s 0 nil))))
+(def wt-loop (fn (s i acc)
+  (if (<= (size s) i) acc
+      (let ((b (text-byte s i)))
+        (let ((j (if (word-byte? b) (scan-while s i word-byte?) (if (df-space-byte? b) (scan-while s i df-space-byte?) (+ i 1)))))
+          (wt-loop s j (cons (text-slice s i j) acc)))))))
+;; (old-ranges new-ranges): ranges are (start end) byte offsets of changed runs
+(def word-diff (fn (a b)
+  (if (if (< 1000 (size a)) #t (< 1000 (size b))) (list nil nil)
+      (let ((ta (word-tokens a)) (tb (word-tokens b)))
+        (let ((pre (common-prefix ta tb 0)))
+          (let ((ra (drop ta pre)) (rb (drop tb pre)))
+            (let ((suf (common-prefix (reverse ra) (reverse rb) 0)))
+              (let ((ma (take ra (- (count ra) suf))) (mb (take rb (- (count rb) suf)))
+                    (oa (sum (map-list size (take ta pre)))) (ob (sum (map-list size (take tb pre)))))
+                (if (if (< 60 (count ma)) #t (< 60 (count mb)))
+                    (list (if (empty? ma) nil (list (list oa (+ oa (sum (map-list size ma))))))
+                          (if (empty? mb) nil (list (list ob (+ ob (sum (map-list size mb)))))))
+                    (lcs-ranges ma mb oa ob))))))))))
+(def common-prefix (fn (a b n) (if (if (empty? a) #t (empty? b)) n (if (= (car a) (car b)) (common-prefix (cdr a) (cdr b) (+ n 1)) n))))
+;; LCS table rows from the end: row i holds the LCS lengths of a[i..] with b[j..]
+(def lcs-rows (fn (a b)
+  (let ((m (count b)))
+    (fold (fn (rows x)
+            (let ((below (car rows)))
+              (cons (lcs-row x b below m) rows)))
+          (list (map-list (fn (j) 0) (range 0 (+ m 1))))
+          (reverse a)))))
+(def lcs-row (fn (x b below m)
+  ; built right to left: cell j = x=b[j] ? 1+below[j+1] : max(below[j], cell[j+1])
+  (let ((bs (reverse b)) (belows (reverse below)))
+    (car (fold (fn (st y)
+                 (let ((row (car st)) (bel (second st)))
+                   ; bel: remaining reversed below cells starting at j+1 .. ; (car bel)=below[j+1], (cadr bel)=below[j]
+                   (let ((cell (if (= x y) (+ 1 (car bel)) (max2 (second bel) (car row)))))
+                     (list (cons cell row) (cdr bel)))))
+               (list (list 0) belows)
+               bs)))))
+(def lcs-ranges (fn (a b oa ob)
+  (let ((rows (lcs-rows a b)))
+    (walk-lcs a b rows oa ob nil nil nil nil))))
+;; walk the table; runs of deleted (from a) and inserted (from b) tokens become ranges
+(def walk-lcs (fn (a b rows oa ob da db ra rb)
+  (if (if (empty? a) (empty? b) #f) (list (reverse (close-run da oa ra)) (reverse (close-run db ob rb)))
+      (if (if (not (empty? a)) (if (not (empty? b)) (= (car a) (car b)) #f) #f)
+          (walk-lcs (cdr a) (cdr b) (cdr rows) (+ oa (size (car a))) (+ ob (size (car b))) nil nil (close-run da oa ra) (close-run db ob rb))
+          (if (if (empty? b) #t (if (empty? a) #f (<= (car (cdr (car rows))) (second (car rows)))))
+              ; drop from a when LCS(a[1..], b) >= LCS(a, b[1..])
+              (walk-lcs (cdr a) b (cdr rows) (+ oa (size (car a))) ob (if da da oa) db ra rb)
+              (walk-lcs a (cdr b) (map-list cdr rows) oa (+ ob (size (car b))) da (if db db ob) ra rb))))))
+(def close-run (fn (start end acc) (if start (if (< start end) (cons (list start end) acc) acc) acc)))
+
+;; ---- one line's spans: syntax tokens split at the changed ranges
+(def token-html (fn (text kind)
+  (let ((c (get *tok-colors* kind)))
+    (str (list "<span style=\"--diffs-token-dark:" (car c) ";--diffs-token-light:" (second c) "\">" (e text) "</span>")))))
+;; whitespace joins the token after it; neighbours of one colour merge
+(def merge-tokens (fn (toks)
+  (reverse (fold (fn (acc t)
+                   (let ((kind (if (= (second t) "ws") nil (second t))))
+                     (if (empty? acc) (cons (list (car t) kind) acc)
+                         (let ((last-t (car acc)))
+                           (if (nil? (second last-t)) (cons (list (cat (car last-t) (car t)) kind) (cdr acc))
+                               (if (if (nil? kind) #f (= (get *tok-colors* kind) (get *tok-colors* (second last-t)))) (cons (list (cat (car last-t) (car t)) kind) (cdr acc))
+                                   (cons (list (car t) kind) acc)))))))
+                 nil toks))))
+(def line-html (fn (text lang ranges)
+  (if (= text "") "\n"
+      (let ((toks (map-list (fn (t) (list (car t) (or2 (second t) "plain"))) (merge-tokens (tokenize text lang)))))
+        (if (empty? ranges) (str (map-list (fn (t) (token-html (car t) (second t))) toks))
+            (spans-with-ranges toks ranges 0 nil))))))
+;; walk tokens, cutting at range edges; runs inside a range wrap in data-diff-span
+(def spans-with-ranges (fn (toks ranges pos acc)
+  (if (empty? toks) (str (reverse acc))
+      (let ((t (car toks)) (r (car-or-nil ranges)))
+        (let ((end (+ pos (size (car t)))))
+          (if (if r (<= (second r) pos) #f) (spans-with-ranges toks (cdr ranges) pos acc)
+              (if (if r (< pos (car r)) #t)
+                  ; before the next range: plain part up to the range start
+                  (let ((cut (if r (min2 end (car r)) end)))
+                    (if (= cut end) (spans-with-ranges (cdr toks) ranges end (cons (token-html (car t) (second t)) acc))
+                        (spans-with-ranges (cons (list (text-slice (car t) (- cut pos) (size (car t))) (second t)) (cdr toks)) ranges cut
+                                           (cons (token-html (text-slice (car t) 0 (- cut pos)) (second t)) acc))))
+                  ; inside the range: gather tokens up to its end
+                  (let ((inside (take-range toks pos (second r) nil)))
+                    (spans-with-ranges (car inside) (cdr ranges) (second inside)
+                                       (cons (str (list "<span data-diff-span=\"\">" (str (map-list (fn (x) (token-html (car x) (second x))) (third inside))) "</span>")) acc))))))))))
+(def car-or-nil (fn (xs) (if (empty? xs) nil (car xs))))
+;; (rest-tokens new-pos taken-tokens)
+(def take-range (fn (toks pos stop taken)
+  (if (if (empty? toks) #t (<= stop pos)) (list toks pos (reverse taken))
+      (let ((t (car toks)) (end (+ pos (size (car (car toks))))))
+        (if (<= end stop) (take-range (cdr toks) end stop (cons t taken))
+            (list (cons (list (text-slice (car t) (- stop pos) (size (car t))) (second t)) (cdr toks)) stop
+                  (reverse (cons (list (text-slice (car t) 0 (- stop pos)) (second t)) taken))))))))
+
+;; ---- rows: each hunk's lines with their numbers and indexes, and the
+;; separators between hunks. A row: (dict 'kind 'old 'new 'text 'u 's 'oldr 'newr)
+;; where kind is ctx/del/add; u and s are pierre's unified and split indexes.
+(def diff-rows (fn (hunks)
+  (rows-loop hunks 1 1 0 0 0 nil)))
+(def rows-loop (fn (hunks o n u s hi acc)
+  (if (empty? hunks) (reverse acc)
+      (let ((h (car hunks)))
+        (let ((gap (- (second h) n)) (o2 (car h)) (n2 (second h)))
+          (let ((sep (if (< 0 gap) (list (dict 'kind 'sep 'lines gap 'hunk hi)) nil)))
+            (let ((built (hunk-rows (third h) o2 n2 (+ u gap) (+ s gap) hi nil nil nil)))
+              (rows-loop (cdr hunks) (car built) (second built) (third built) (fourth built) (+ hi 1)
+                         (append (reverse (fifth built)) (append sep acc))))))))))
+;; a change block pairs its deletions with its additions row by row
+(def hunk-rows (fn (ls o n u s hi dels adds acc)
+  (if (if (empty? ls) #t (= (car (car ls)) 'ctx))
+      (let ((flushed (flush-block (reverse dels) (reverse adds) u s hi acc)))
+        (let ((u2 (+ u (count dels) (count adds))) (s2 (+ s (max2 (count dels) (count adds)))))
+          (if (empty? ls) (list o n u2 s2 (reverse flushed))
+              (hunk-rows (cdr ls) (+ o 1) (+ n 1) (+ u2 1) (+ s2 1) hi nil nil
+                         (cons (dict 'kind 'ctx 'old o 'new n 'text (second (car ls)) 'u u2 's s2 'hunk hi) flushed)))))
+      (let ((l (car ls)))
+        (if (= (car l) 'del) (hunk-rows (cdr ls) (+ o 1) n u s hi (cons (list o (second l)) dels) adds acc)
+            (hunk-rows (cdr ls) o (+ n 1) u s hi dels (cons (list n (second l)) adds) acc))))))
+(def flush-block (fn (dels adds u s hi acc)
+  (let ((nd (count dels)))
+    (let ((paired (map-list (fn (i) (let ((d (nth dels i)) (a (nth adds i)))
+                                      (if (if d a #f) (word-diff (second d) (second a)) (list nil nil))))
+                            (range 0 (max2 nd (count adds))))))
+      (let ((with-dels (fold (fn (acc i) (let ((d (nth dels i)))
+                                           (cons (dict 'kind 'del 'old (car d) 'text (second d) 'u (+ u i) 's (+ s i) 'ranges (car (nth paired i)) 'hunk hi 'block-size (count adds) 'mine nd 'pos i) acc)))
+                             acc (range 0 nd))))
+        (fold (fn (acc i) (let ((a (nth adds i)))
+                            (cons (dict 'kind 'add 'new (car a) 'text (second a) 'u (+ u nd i) 's (+ s i) 'ranges (second (nth paired i)) 'hunk hi 'block-size nd 'mine (count adds) 'pos i) acc)))
+              with-dels (range 0 (count adds))))))))
+
+;; ---- markup
+(def line-type (fn (kind) (if (= kind 'del) "change-deletion" (if (= kind 'add) "change-addition" "context"))))
+(def sep-html (fn (r)
+  (str (list "<div data-separator=\"line-info\"><div data-separator-wrapper=\"\"><div data-separator-content=\"\"><span data-unmodified-lines=\"\">"
+             (get r 'lines) " unmodified line" (if (= (get r 'lines) 1) "" "s") "</span></div></div></div>"))))
+(def index-attr (fn (r) (say (list (get r 'u) "," (get r 's)))))
+(def gutter-row (fn (r no sel)
+  (str (list "<div data-line-type=\"" (line-type (get r 'kind)) "\" data-column-number=\"" no "\" data-line-index=\"" (index-attr r) "\"" (if sel " data-selected-line=\"\"" "") "><span data-line-number-content=\"\">" no "</span></div>"))))
+(def content-row (fn (r no alt lang sel)
+  (str (list "<div data-line=\"" no "\"" (if alt (say (list " data-alt-line=\"" alt "\"")) "") " data-line-type=\"" (line-type (get r 'kind)) "\" data-line-index=\"" (index-attr r) "\"" (if sel " data-selected-line=\"\"" "") ">"
+             (line-html (get r 'text) lang (or2 (get r 'ranges) nil)) "</div>"))))
+(def buffer-html (fn (n gutter)
+  (if gutter (str (list "<div data-gutter-buffer=\"buffer\" data-buffer-size=\"" n "\" style=\"grid-row: span " n ";min-height:calc(" n " * 1lh);\"></div>"))
+      (str (list "<div data-content-buffer=\"\" data-buffer-size=\"" n "\" style=\"grid-row: span " n ";min-height:calc(" n " * 1lh)\"></div>")))))
+(def annotation-html (fn (r slots gutter)
+  (if gutter "<div data-gutter-buffer=\"annotation\" data-buffer-size=\"1\" style=\"grid-row: span 1;\"></div>"
+      (str (list "<div data-line-annotation=\"" (get r 'hunk) "," (get r 's) "\"><div data-annotation-content=\"\">"
+                 (str (map-list (fn (s) (str (list "<slot name=\"" s "\"></slot>"))) slots)) "</div></div>")))))
+
+;; One column of the grid: gutter and content as pierre lays them out.
+;; side: 'unified, 'old or 'new. ann: side line -> slot names.
+(def column-html (fn (rows side lang ann sel)
+  (let ((cells (fold (fn (acc r) (column-cells acc r side lang ann sel)) (list nil nil 0) rows)))
+    (str (list "<div data-gutter=\"\" style=\"grid-row: span " (third cells) "\">" (str (reverse (car cells))) "</div>"
+               "<div data-content=\"\" style=\"grid-row: span " (third cells) "\">" (str (reverse (second cells))) "</div>")))))
+(def ann-key (fn (side no) (say (list (if (= side 'old) "deletions" "additions") "-" no))))
+(def selected? (fn (sel side no) (if sel (if (= (fourth sel) (if (= side 'old) "old" "new")) (if (<= (second sel) no) (<= no (third sel)) #f) #f) #f)))
+(def column-cells (fn (acc r side lang ann sel)
+  (let ((g (car acc)) (c (second acc)) (n (third acc)) (kind (get r 'kind)))
+    (if (= kind 'sep) (list (cons (sep-html r) g) (cons (sep-html r) c) (+ n 1))
+        (let ((shown (if (= side 'unified) #t (if (= side 'old) (not (= kind 'add)) (not (= kind 'del))))))
+          (if (not shown)
+              ; split: the other side of a change block takes the empty rows
+              (if (if (< (get r 'pos) (get r 'block-size)) #t #f) (list g c n)
+                  (if (if (= (get r 'pos) (get r 'block-size)) #t #f)
+                      (let ((k (- (get r 'mine) (get r 'block-size))))
+                        (list (cons (buffer-html k #t) g) (cons (buffer-html k #f) c) (+ n k)))
+                      (list g c n)))
+              (let ((no (if (= kind 'del) (get r 'old) (if (= kind 'add) (get r 'new) (if (= side 'old) (get r 'old) (get r 'new)))))
+                    (alt (if (= kind 'ctx) (if (= side 'old) (get r 'new) (get r 'old)) nil)))
+                (let ((line-side (if (= kind 'del) 'old (if (= kind 'add) 'new (if (= side 'old) 'old 'new)))))
+                  (let ((slots (get-or ann (ann-key line-side no) nil)) (s (selected? sel line-side no)))
+                    (let ((g2 (cons (gutter-row r no s) g)) (c2 (cons (content-row r no alt lang s) c)))
+                      (if (empty? slots) (list g2 c2 (+ n 1))
+                          (list (cons (annotation-html r slots #t) g2) (cons (annotation-html r slots #f) c2) (+ n 2)))))))))))))
+
+(def change-icon (fn (type) (if (= type "new") "added" (if (= type "deleted") "deleted" (if (starts-with? type "rename") "moved" "modified")))))
+(def diffs-sprite (fn ()
+  (str (list "<svg data-icon-sprite=\"\" aria-hidden=\"true\" width=\"0\" height=\"0\">"
+             "<symbol id=\"diffs-icon-symbol-modified\" viewBox=\"0 0 16 16\"><path d=\"M1.5 8c0 1.613.088 2.806.288 3.704.196.88.478 1.381.802 1.706s.826.607 1.706.802c.898.2 2.091.288 3.704.288s2.806-.088 3.704-.288c.88-.195 1.381-.478 1.706-.802s.607-.826.802-1.706c.2-.898.288-2.091.288-3.704s-.088-2.806-.288-3.704c-.195-.88-.478-1.381-.802-1.706s-.826-.606-1.706-.802C10.806 1.588 9.613 1.5 8 1.5s-2.806.088-3.704.288c-.88.196-1.381.478-1.706.802s-.606.826-.802 1.706C1.588 5.194 1.5 6.387 1.5 8M0 8c0-6.588 1.412-8 8-8s8 1.412 8 8-1.412 8-8 8-8-1.412-8-8m8 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6\"></path></symbol>"
+             "<symbol id=\"diffs-icon-symbol-added\" viewBox=\"0 0 16 16\"><path d=\"M8 4a.75.75 0 0 1 .75.75v2.5h2.5a.75.75 0 0 1 0 1.5h-2.5v2.5a.75.75 0 0 1-1.5 0v-2.5h-2.5a.75.75 0 0 1 0-1.5h2.5v-2.5A.75.75 0 0 1 8 4\"></path><path d=\"M1.788 4.296c.196-.88.478-1.381.802-1.706s.826-.606 1.706-.802C5.194 1.588 6.387 1.5 8 1.5s2.806.088 3.704.288c.88.196 1.381.478 1.706.802s.607.826.802 1.706c.2.898.288 2.091.288 3.704s-.088 2.806-.288 3.704c-.195.88-.478 1.381-.802 1.706s-.826.607-1.706.802c-.898.2-2.091.288-3.704.288s-2.806-.088-3.704-.288c-.88-.195-1.381-.478-1.706-.802s-.606-.826-.802-1.706C1.588 10.806 1.5 9.613 1.5 8s.088-2.806.288-3.704M8 0C1.412 0 0 1.412 0 8s1.412 8 8 8 8-1.412 8-8-1.412-8-8-8\"></path></symbol>"
+             "<symbol id=\"diffs-icon-symbol-deleted\" viewBox=\"0 0 16 16\"><path d=\"M4 8a.75.75 0 0 1 .75-.75h6.5a.75.75 0 0 1 0 1.5h-6.5A.75.75 0 0 1 4 8\"></path><path d=\"M1.788 4.296c.196-.88.478-1.381.802-1.706s.826-.606 1.706-.802C5.194 1.588 6.387 1.5 8 1.5s2.806.088 3.704.288c.88.196 1.381.478 1.706.802s.607.826.802 1.706c.2.898.288 2.091.288 3.704s-.088 2.806-.288 3.704c-.195.88-.478 1.381-.802 1.706s-.826.607-1.706.802c-.898.2-2.091.288-3.704.288s-2.806-.088-3.704-.288c-.88-.195-1.381-.478-1.706-.802s-.606-.826-.802-1.706C1.588 10.806 1.5 9.613 1.5 8s.088-2.806.288-3.704M8 0C1.412 0 0 1.412 0 8s1.412 8 8 8 8-1.412 8-8-1.412-8-8-8\"></path></symbol>"
+             "<symbol id=\"diffs-icon-symbol-moved\" viewBox=\"0 0 16 16\"><path d=\"M1.788 4.296c.196-.88.478-1.381.802-1.706s.826-.606 1.706-.802C5.194 1.588 6.387 1.5 8 1.5s2.806.088 3.704.288c.88.196 1.381.478 1.706.802s.607.826.802 1.706c.2.898.288 2.091.288 3.704s-.088 2.806-.288 3.704c-.195.88-.478 1.381-.802 1.706s-.826.607-1.706.802c-.898.2-2.091.288-3.704.288s-2.806-.088-3.704-.288c-.88-.195-1.381-.478-1.706-.802s-.606-.826-.802-1.706C1.588 10.806 1.5 9.613 1.5 8s.088-2.806.288-3.704M8 0C1.412 0 0 1.412 0 8s1.412 8 8 8 8-1.412 8-8-1.412-8-8-8\"></path><path d=\"M8.495 4.695a.75.75 0 0 0-.05 1.06L10.486 8l-2.041 2.246a.75.75 0 0 0 1.11 1.008l2.5-2.75a.75.75 0 0 0 0-1.008l-2.5-2.75a.75.75 0 0 0-1.06-.051m-4 0a.75.75 0 0 0-.05 1.06l2.044 2.248-1.796 1.995a.75.75 0 0 0 1.114 1.004l2.25-2.5a.75.75 0 0 0-.002-1.007l-2.5-2.75a.75.75 0 0 0-1.06-.05\"></path></symbol>"
+             "<symbol id=\"diffs-icon-plus\" viewBox=\"0 0 16 16\"><path d=\"M8 3a.75.75 0 0 1 .75.75v3.5h3.5a.75.75 0 0 1 0 1.5h-3.5v3.5a.75.75 0 0 1-1.5 0v-3.5h-3.5a.75.75 0 0 1 0-1.5h3.5v-3.5A.75.75 0 0 1 8 3\"></path></symbol>"
+             "</svg>"))))
+(def diffs-header (fn (f)
+  (str (list "<div data-diffs-header=\"default\" data-change-type=\"" (get f 'type) "\"><div data-header-content=\"\"><slot name=\"header-prefix\"></slot>"
+             "<svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" data-change-icon=\"" (get f 'type) "\"><use href=\"#diffs-icon-symbol-" (change-icon (get f 'type)) "\"></use></svg>"
+             (if (get f 'prev) (str (list "<div data-prev-name=\"\">" (e (get f 'prev)) "</div>")) "")
+             "<div data-title=\"\"><bdi>" (e (get f 'name)) "</bdi></div><slot name=\"header-filename-suffix\"></slot></div><div data-metadata=\"\">"
+             (if (< 0 (get f 'dels)) (str (list "<span data-deletions-count=\"\">-" (get f 'dels) "</span>")) "")
+             (if (< 0 (get f 'adds)) (str (list "<span data-additions-count=\"\">+" (get f 'adds) "</span>")) "")
+             "<slot name=\"header-metadata\"></slot></div></div>"))))
+(def diffs-theme-css (fn ()
+  (str (list "<style data-theme-css=\"\">@layer base, theme, rendered, unsafe;\n@layer rendered {\n  :host {\n  --diffs-scrollbar-gutter-measured: 15px;\n"
+             "  --diffs-dark:#dbd7caee;--diffs-dark-bg:#121212;--diffs-dark-addition-color:#4d9375;--diffs-dark-deletion-color:#cb7676;--diffs-dark-modified-color:#6394bf;--diffs-light:#393a34;--diffs-light-bg:#ffffff;--diffs-light-addition-color:#1e754f;--diffs-light-deletion-color:#ab5959;--diffs-light-modified-color:#296aa3;\n  }\n}</style>"
+             "<style data-unsafe-css=\"\">@layer base, theme, rendered, unsafe;\n@layer unsafe {\n:host {\n  --diffs-font-family: var(--font-mono);\n  --diffs-header-font-family: var(--font-sans);\n  --diffs-font-size: 12px;\n  --diffs-line-height: 19px;\n  --diffs-light-bg: var(--background);\n  --diffs-dark-bg: var(--background);\n"
+             "  --diffs-addition-color-override: var(--diff-add);\n  --diffs-deletion-color-override: var(--diff-del);\n  --diffs-modified-color-override: var(--brand);\n  --diffs-fg-number-override: color-mix(in oklab, var(--muted-foreground) 70%, transparent);\n  --diffs-bg-separator-override: var(--muted);\n  --diffs-bg-context-override: var(--card);\n"
+             "  --diffs-bg-selection-override: color-mix(in oklab, var(--brand) 22%, transparent);\n  --diffs-bg-selection-number-override: color-mix(in oklab, var(--brand) 40%, transparent);\n}\n"
+             "[data-gutter] [data-selected-line] { box-shadow: inset 3px 0 0 var(--brand); color: var(--foreground); }\n[data-diffs-header] { border-bottom: 1px solid var(--border); font-size: 12.5px; }\n[data-annotation-content] { background: var(--background); }\n[data-utility-button] { background: var(--brand); color: var(--background); border-radius: 4px; }\n}</style>"))))
+
+;; A file as the original's Review shows it: <section> with a diffs-container
+;; whose shadow root (a declarative template ui.js attaches) holds the
+;; header and the grid; comment rows are slots filled from the light DOM.
+;; light: (slot-name html) pairs; sel: (file start end side) being selected.
+(def render-diffs-file (fn (f split light sel)
+  (let ((rows (diff-rows (get f 'hunks))) (lang (lang-of (get f 'name)))
+        (ann (fold (fn (m l) (assoc m (text-after (car l) "annotation-") (append (get-or m (text-after (car l) "annotation-") nil) (list (car l))))) (dict) light))
+        (s (if sel (if (= (car sel) (get f 'name)) sel nil) nil))
+        (width (size (int->text (max2 1 (fold (fn (m r) (max2 m (max2 (or2 (get r 'old) 0) (or2 (get r 'new) 0)))) 0 (diff-rows (get f 'hunks))))))))
+    (str (list "<section class=\"scroll-mt-3\" id=\"review-file-" (e (get f 'name)) "\" data-review-file=\"" (e (get f 'name)) "\"><diffs-container class=\"block overflow-hidden rounded-md border border-border/70\">"
+               "<template shadowrootmode=\"open\"><link rel=\"stylesheet\" href=\"/diffs.css\">" (diffs-header f) (diffs-sprite)
+               "<pre data-diff=\"\" data-indicators=\"bars\" data-background=\"\" data-diff-type=\"" (if split "split" "single") "\" data-overflow=\"scroll\" data-interactive-line-numbers=\"\" style=\"--diffs-min-number-column-width-default: " width "ch;\">"
+               (if split
+                   (str (list "<code data-code=\"\" data-deletions=\"\" data-container-size=\"\">" (column-html rows 'old lang ann s) "</code>"
+                              "<code data-code=\"\" data-additions=\"\" data-container-size=\"\">" (column-html rows 'new lang ann s) "</code>"))
+                   (str (list "<code data-code=\"\" data-unified=\"\" data-container-size=\"\">" (column-html rows 'unified lang ann s) "</code>")))
+               "</pre>" (diffs-theme-css) "</template>"
+               (str (map-list (fn (l) (str (list "<div slot=\"" (car l) "\">" (second l) "</div>"))) light))
+               "</diffs-container></section>")))))
+
+;; ---- the Review surface
+
+;; What the page reviews: (spec cwd files), files parsed.
+(def review-diff (fn (page)
+  (let ((ws-conv (review-target page)))
+    (let ((cwd (if ws-conv (conv-cwd ws-conv) *project*))
+          (spec (if ws-conv (cat (get (conv-field ws-conv 'workspace) 'base) "...HEAD") "uncommitted")))
+      (let ((diff (git-text (append (list "diff" "--no-color" "-U3" "-M") (if ws-conv (list spec) (list "HEAD"))) cwd)))
+        (list spec cwd (if (= (text/trim diff) "") nil (map-list parse-diff-file (cdr (text/split (cat "\n" diff) "\ndiff --git "))))))))))
+
+(def file-status (fn (f) (let ((t (get f 'type))) (if (= t "new") (list "A" "text-diff-add") (if (= t "deleted") (list "D" "text-diff-del") (if (starts-with? t "rename") (list "R" "text-brand") (list "M" "text-muted-foreground")))))))
+(def file-dir (fn (path) (let ((parts (text/split path "/"))) (if (< 1 (count parts)) (text/join (take parts (- (count parts) 1)) "/") ""))))
+(def counts-html (fn (adds dels)
+  (str (list "<span class=\"shrink-0 font-mono text-[11px] tabular-nums\"><span class=\"text-diff-add\">+" adds "</span> <span class=\"text-diff-del\">−" dels "</span></span>"))))
+(def review-file-list (fn (files)
+  (let ((dirs (sort-texts (dedupe (map-list (fn (f) (file-dir (get f 'name))) files)))))
+    (str (list "<nav class=\"w-64 shrink-0 overflow-y-auto border-r border-border/70 bg-sidebar py-1.5\" data-review-files>"
+               (str (map-list (fn (d)
+                                (str (list "<div>" (if (= d "") "" (str (list "<div class=\"truncate px-3 pt-1.5 pb-0.5 font-mono text-[10.5px] text-muted-foreground/80\"" (attr "title" d) ">" (e d) "/</div>")))
+                                           (str (map-list (fn (f) (let ((st (file-status f)))
+                                                                    (str (list "<button type=\"button\" data-review-jump=\"" (e (get f 'name)) "\" aria-label=\"Jump to review file " (e (get f 'name)) "\""
+                                                                               (attr "title" (if (get f 'prev) (str (list (get f 'prev) " → " (get f 'name))) (get f 'name)))
+                                                                               " class=\"flex w-full justify-start gap-2 px-3 py-0.5 text-left font-normal hover:bg-accent/60\"><span class=\"w-2.5 shrink-0 font-mono text-[10.5px] " (second st) "\">" (car st) "</span>"
+                                                                               "<span class=\"min-w-0 flex-1 truncate font-mono text-[12px] text-foreground/90\">" (e (basename (get f 'name))) "</span>" (counts-html (get f 'adds) (get f 'dels)) "</button>"))))
+                                                          (filter (fn (f) (= (file-dir (get f 'name)) d)) files)))
+                                           "</div>")))
+                              dirs))
+               "</nav>")))))
+(def sort-texts (fn (xs) (if (empty? xs) nil (let ((p (car xs))) (append (sort-texts (filter (fn (x) (text-before? x p)) (cdr xs))) (cons p (sort-texts (filter (fn (x) (not (text-before? x p))) (cdr xs)))))))))
+
+(def comment-where (fn (cm) (say (list (get cm 'start) (if (= (get cm 'start) (get cm 'end)) "" (say (list "-" (get cm 'end))))))))
+(def comment-lines-html (fn (start end side)
+  (str (list "<span class=\"font-mono text-[11px] text-muted-foreground\">" start (if (= start end) "" (say (list "-" end))) "<span class=\"text-muted-foreground/60\"> · " side "</span></span>"))))
+(def draft-card (fn (cm)
+  (str (list "<div class=\"group/draft m-2 max-w-3xl rounded-md border border-border/70 border-l-2 border-l-brand/50 bg-muted/30 font-sans\" data-review-draft=\"\">"
+             "<div class=\"flex items-center gap-2 px-3 pt-1.5\">" (icon "message-square" "size-3 text-brand/80") "<span class=\"text-[11px] text-muted-foreground\">Pending</span>"
+             (comment-lines-html (get cm 'start) (get cm 'end) (get cm 'side))
+             "<span class=\"ml-auto flex items-center gap-0.5 opacity-0 transition-opacity group-hover/draft:opacity-100 pointer-coarse:opacity-100\">"
+             "<button type=\"button\" data-post=\"/api/review-edit\"" (attr "data-arg-id" (get cm 'id)) " aria-label=\"Edit review comment " (e (get cm 'id)) "\" class=\"rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground\">" (icon "pencil" "size-3") "</button>"
+             "<button type=\"button\" data-post=\"/api/review-delete\"" (attr "data-arg-id" (get cm 'id)) " aria-label=\"Delete review comment " (e (get cm 'id)) "\" class=\"rounded p-1 text-muted-foreground hover:bg-accent hover:text-red-600\">" (icon "trash-2" "size-3") "</button></span></div>"
+             "<p class=\"px-3 pt-0.5 pb-2 text-[13px] leading-relaxed whitespace-pre-wrap text-foreground/90\">" (e (get cm 'text)) "</p></div>"))))
+(def review-composer (fn (w initial)
+  (str (list "<div class=\"m-2 max-w-3xl font-sans\" data-review-composer=\"\"><div class=\"flex items-center gap-2 px-1 pb-1.5\">" (icon "message-square" "size-3.5 text-brand")
+             "<span class=\"text-[12px] text-foreground/85\">Comment on</span>" (comment-lines-html (second w) (third w) (fourth w))
+             "<button type=\"button\" data-post=\"/api/review-cancel\" aria-label=\"Cancel review comment\" class=\"ml-auto inline-flex h-6 items-center rounded-md px-2 text-xs font-medium hover:bg-accent hover:text-accent-foreground\">Cancel</button></div>"
+             "<form data-form=\"/api/review-line\" data-enter-submits class=\"flex items-end gap-2 rounded-lg border border-input bg-background p-2\">"
+             "<input type=\"hidden\" name=\"file\"" (attr "value" (car w)) "><input type=\"hidden\" name=\"start\" value=\"" (second w) "\"><input type=\"hidden\" name=\"end\" value=\"" (third w) "\"><input type=\"hidden\" name=\"side\"" (attr "value" (fourth w)) ">"
+             (if (fifth w) (str (list "<input type=\"hidden\" name=\"id\"" (attr "value" (fifth w)) ">")) "")
+             "<textarea name=\"text\" rows=\"2\" autofocus aria-label=\"Review line comment\" placeholder=\"What should change here?\" class=\"min-h-10 flex-1 resize-none bg-transparent text-[13px] outline-none placeholder:text-muted-foreground\">" (e (or2 initial "")) "</textarea>"
+             "<button aria-label=\"" (if (fifth w) "Save review comment" "Add comment to review") "\" title=\"" (if (fifth w) "Save" "Comment") " (Enter)\" class=\"inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90\">" (icon "arrow-up" "size-4") "</button></form></div>"))))
+;; Light-DOM rows of one file: its drafts and the composer, each in the slot
+;; after the last line it covers (annotation-additions-N / annotation-deletions-N).
+(def review-light (fn (f comments writing)
+  (let ((mine (filter (fn (cm) (= (get cm 'file) (get f 'name))) comments))
+        (w (if writing (if (= (car writing) (get f 'name)) writing nil) nil)))
+    (append (map-list (fn (cm) (list (slot-for (get cm 'side) (get cm 'end)) (draft-card cm))) (filter (fn (cm) (if w (not (= (get cm 'id) (fifth w))) #t)) mine))
+            (if w (list (list (slot-for (fourth w) (third w)) (review-composer w (let ((cm (find-first (fn (cm) (= (get cm 'id) (fifth w))) mine))) (if cm (get cm 'text) nil))))) nil)))))
+(def slot-for (fn (side line) (say (list "annotation-" (if (= side "old") "deletions" "additions") "-" line))))
+
+;; The recipient: the reviewed branch, else @ultimate; the picker lists all.
+(def review-recipient (fn (page ws-conv) (or2 (get page 'review-to) (or2 ws-conv *standing*))))
+(def recipient-html (fn (to)
+  (str (list "<details class=\"relative\" data-review-recipient><summary aria-label=\"Choose review recipient\" class=\"flex h-7 max-w-64 min-w-0 cursor-pointer list-none items-center gap-1.5 rounded-md border border-border/70 px-2 font-mono text-[11.5px] text-muted-foreground hover:bg-accent/60\">"
+             (icon "send" "size-3 shrink-0") "<span class=\"max-md:hidden\">to</span><span class=\"flex min-w-0 truncate text-foreground/90\">@" (e (or2 (conv-field to 'agent) "ultimate")) " #" to "</span>" (icon "chevron-down" "size-3 shrink-0 opacity-60") "</summary>"
+             "<div class=\"absolute top-8 right-0 z-30 flex w-[min(24rem,calc(100vw-1rem))] flex-col rounded-md border border-border bg-popover p-1 shadow-lg\">"
+             (str (map-list (fn (c) (str (list "<button type=\"button\" data-post=\"/api/review-to\" data-arg-to=\"" c "\" aria-label=\"Send review to conversation #" c "\" class=\"flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-[12.5px] hover:bg-accent" (if (= c to) " bg-accent/60" "") "\">"
+                                               "<span class=\"font-mono\">@" (e (or2 (conv-field c 'agent) "ultimate")) "</span><span class=\"font-mono text-muted-foreground\">#" c "</span><span class=\"truncate text-muted-foreground\">" (e (conv-title c)) "</span></button>")))
+                            (cons *standing* (filter (fn (c) (not (= c *standing*))) (branches)))))
+             "</div></details>"))))
+
+(def review-footer (fn (page)
+  (let ((n (count (or2 (get page 'comments) nil))) (note (get page 'review-note)))
+    (str (list "<div class=\"shrink-0 border-t border-border/70 bg-sidebar px-3 py-2 md:px-4\" data-review-footer=\"\">"
+               (if (if note #t (get page 'review-noting))
+                   (str (list "<form class=\"mb-2\" data-form=\"/api/review-note\" data-autosubmit><textarea name=\"text\" rows=\"2\" aria-label=\"Overall note\" placeholder=\"An overall note for the review (optional)\" class=\"w-full resize-none rounded-lg border border-input bg-background px-2 py-1.5 text-[13px] outline-none placeholder:text-muted-foreground\">" (e (or2 note "")) "</textarea></form>"))
+                   "")
+               "<div class=\"flex flex-wrap items-center gap-x-3 gap-y-1.5\"><span class=\"flex items-center gap-1.5 font-mono text-[11.5px] text-muted-foreground\">" (icon "message-square" "size-3.5 text-brand")
+               "<span" (if (< 50 n) " class=\"text-red-600\"" "") ">" n " comment" (if (= n 1) "" "s") " pending" (if (< 50 n) " · at most 50" "") "</span></span>"
+               (if (if note #t (get page 'review-noting)) "" "<button type=\"button\" data-post=\"/api/review-noting\" aria-label=\"Add overall review note\" class=\"font-mono text-[11.5px] text-muted-foreground hover:text-foreground\">+ note</button>")
+               "<div class=\"ml-auto flex items-center gap-1.5\"><button type=\"button\" data-post=\"/api/review-discard\" aria-label=\"Discard review drafts\" class=\"inline-flex h-6 items-center rounded-md px-2 text-xs font-medium hover:bg-accent hover:text-accent-foreground\">Discard</button>"
+               "<button type=\"button\" data-post=\"/api/review-send\"" (if (< 50 n) " disabled" "") " class=\"inline-flex h-6 items-center gap-1 rounded-md bg-primary px-2 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50\">Send review (" n ")" (icon "arrow-right" "size-3.5") "</button></div></div></div>")))))
+
+(def render-review (fn (page)
+  (let ((ws-conv (review-target page)) (rd (review-diff page)))
+    (let ((files (third rd)) (comments (or2 (get page 'comments) nil)) (writing (get page 'review-writing))
+          (split (= (choice "review-layout" "split") "split")))
+      (str (list "<main id=\"main\" class=\"flex min-w-0 flex-1 flex-col\"><header id=\"conv-head\" class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-2\" data-ui=\"conversation-header\">"
+                 "<div class=\"review-bar flex min-w-0 flex-1 items-center gap-2\"><span class=\"flex shrink-0 items-center gap-2 text-[13px] font-medium\">" (icon "file-diff" "size-4 text-muted-foreground") "<span class=\"max-md:hidden\">Review</span></span>"
+                 (review-picker ws-conv)
+                 (if (empty? files) ""
+                     (str (list "<span class=\"shrink-0 font-mono text-[11.5px] text-muted-foreground\"><span class=\"text-diff-add\">+" (sum (map-list (fn (f) (get f 'adds)) files)) "</span> <span class=\"text-diff-del\">−" (sum (map-list (fn (f) (get f 'dels)) files)) "</span>"
+                                "<span class=\"max-md:hidden\"> · " (count files) " file" (if (= (count files) 1) "" "s") "</span></span>")))
+                 "<div role=\"group\" aria-label=\"Diff layout\" class=\"flex shrink-0 items-center gap-0 rounded-md border border-border/70 p-0.5\">"
+                 (layout-toggle "split" "columns-2" "Side by side diff" split) (layout-toggle "unified" "rows-3" "Unified diff" (not split))
+                 "</div><span class=\"ml-auto\"></span>"
+                 (if (if (empty? comments) (nil? (get page 'review-to)) #f) "" (recipient-html (review-recipient page ws-conv)))
+                 "</div></header>"
+                 "<div class=\"review-layout flex min-h-0 flex-1\">"
+                 (if (empty? files) "" (review-file-list files))
+                 "<div class=\"flex min-w-0 flex-1 flex-col\"><div id=\"review-scroll\" class=\"min-h-0 flex-1 overflow-y-auto\"><div class=\"review-diffs space-y-3 p-3 md:p-4\">"
+                 (if (empty? files) (str (list "<p class=\"py-10 text-center text-[13px] text-muted-foreground\">no changes · " (if ws-conv (e (conv-title ws-conv)) "Uncommitted changes") "</p>"))
+                     (str (map-list (fn (f) (render-diffs-file f split (review-light f comments writing) writing)) files)))
+                 "</div></div>"
+                 (if (empty? comments) (if (get page 'review-sent) (sent-html (get page 'review-sent)) "") (review-footer page))
+                 "</div></div></main>"))))))
+(def layout-toggle (fn (name ic label on)
+  (str (list "<button type=\"button\" " (if on "data-pressed aria-pressed=\"true\" " "aria-pressed=\"false\" ") "data-post=\"/api/choose\" data-arg-key=\"review-layout\" data-arg-value=\"" name "\" aria-label=\"" label "\" title=\"" label "\" class=\"flex h-6 gap-1 rounded-sm px-1.5 font-mono text-[11px] font-normal text-muted-foreground transition-colors hover:text-foreground data-pressed:bg-accent data-pressed:text-foreground\">"
+             (icon ic "size-3.5") "<span class=\"max-lg:hidden\">" name "</span></button>"))))
+(def sent-html (fn (to)
+  (str (list "<output class=\"flex shrink-0 items-center gap-2 border-t border-border/70 bg-sidebar px-3 py-2 font-mono text-[11.5px] md:px-4\" data-review-sent=\"\">" (icon "check" "size-3.5 shrink-0 text-green-600")
+             "<span class=\"shrink-0 text-muted-foreground\">Sent to</span><a class=\"flex min-w-0 font-normal text-foreground/90 hover:underline\"" (nav-attrs to) ">@" (e (or2 (conv-field to 'agent) "ultimate")) " #" to "</a><span class=\"flex-1\"></span>"
+             "<button type=\"button\" data-post=\"/api/review-sent-close\" aria-label=\"Dismiss review send result\" class=\"shrink-0 text-muted-foreground/60 hover:text-foreground\">" (icon "x" "size-3.5") "</button></output>"))))
+
+;; The lines a comment covers, on its side, from the diff.
+(def comment-excerpt (fn (files file start end side)
+  (let ((f (find-first (fn (f) (= (get f 'name) file)) files)))
+    (if (nil? f) ""
+        (unlines (map-list (fn (r) (get r 'text))
+                           (filter (fn (r) (if (= (get r 'kind) 'sep) #f
+                                               (let ((no (if (= side "old") (if (= (get r 'kind) 'add) nil (get r 'old)) (if (= (get r 'kind) 'del) nil (get r 'new)))))
+                                                 (if no (if (<= start no) (<= no end) #f) #f))))
+                                   (diff-rows (get f 'hunks)))))))))
+(def review-save! (fn (body page)
+  (let ((text (text/trim (text-of (or2 (arg body "text") "")))) (start (or2 (arg-int body "start") (arg-int body "line"))) (id (arg body "id")))
+    (if (if (= text "") #t (nil? start)) (set-page page 'review-writing nil)
+        (let ((end (max2 start (or2 (arg-int body "end") start))) (side (or2 (arg body "side") "new")) (cms (or2 (get page 'comments) nil)))
+          (let ((cm (dict 'id (or2 id (say (list "c" (clock/epoch-ms) "-" (count cms)))) 'file (arg body "file") 'start start 'end end 'side side 'text text
+                          'excerpt (comment-excerpt (third (review-diff page)) (arg body "file") start end side))))
+            (set-page page 'comments (if id (map-list (fn (x) (if (= (get x 'id) id) cm x)) cms) (append cms (list cm))))
+            (set-page page 'review-writing nil)))))))
+;; The original's review text: the spec, the note, then each comment with
+;; its place, the lines it covers and what it says.
+(def code-span (fn (v) (let ((ticks (if (contains? v "`") "``" "`"))) (str (list ticks (if (if (starts-with? v "`") #t (ends-with? v "`")) " " "") v (if (if (starts-with? v "`") #t (ends-with? v "`")) " " "") ticks)))))
+(def review-language (fn (file) (let ((l (lang-of file))) (if (= l "py") "python" (if (= l "js") (if (ends-with? file ".ts") "ts" (if (ends-with? file ".tsx") "tsx" "js")) (if (= l "rs") "rust" (if (= l "lisp") "lisp" (if (= l "text") "" l))))))))
+(def review-text (fn (spec comments note)
+  (text/join (append (cons (say (list "Review of " (code-span spec) " (" (count comments) " comment" (if (= (count comments) 1) "" "s") ")")) (if (if note (not (= note "")) #f) (list note) nil))
+                     (map-list (fn (cm) (text/join (append (list (say (list (code-span (str (list (get cm 'file) ":" (comment-where cm)))) " (" (get cm 'side) ")")))
+                                                           (append (if (= (get cm 'excerpt) "") nil (list (cat (if (contains? (get cm 'excerpt) "```") "````" "```") (review-language (get cm 'file))) (get cm 'excerpt) (if (contains? (get cm 'excerpt) "```") "````" "```")))
+                                                                   (list (get cm 'text))))
+                                               "\n"))
+                               comments))
+             "\n\n")))
+(def review-send! (fn (body page)
+  (let ((cms (or2 (get page 'comments) nil)))
+    (if (empty? cms) nil
+        (let ((to (or2 (arg-int body "to") (review-recipient page (review-target page)))))
+          (input to (review-text (car (review-diff page)) cms (get page 'review-note)))
+          (set-page page 'comments nil) (set-page page 'review-note nil) (set-page page 'review-noting nil)
+          (set-page page 'review-sent to))))))

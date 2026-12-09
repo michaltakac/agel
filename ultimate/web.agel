@@ -371,8 +371,9 @@
         (let ((text (text-of (car p))))
           (if (starts-with? text "The model failed")
               (str (list "<div class=\"card error entry\"" (attr "id" id) "><div class=\"card-head\">ⓘ The provider returned an error</div><div class=\"card-body\"><pre class=\"mono\" style=\"white-space:pre-wrap;margin:0;font-size:12px\">" (e text) "</pre></div></div>"))
-              (str (list "<div class=\"divider entry\"" (attr "id" id) ">" (e (first-line text)) "</div>"))))
-        (str (list "<div class=\"entry\"" (attr "id" id) ">" (e (agel/print entry)) "</div>"))))))))))
+              (str (list "<div class=\"divider entry" (if (starts-with? text "Paused for ") " text-amber-700 dark:text-amber-300" (if (starts-with? text "Ultimate played by itself") " text-amber-700 dark:text-amber-300" "")) "\"" (attr "id" id) (if (starts-with? text "Paused for ") " data-pause-note" (if (starts-with? text "Ultimate played by itself") " data-pause-autoplayed" "")) ">" (e (first-line text)) "</div>"))))
+        (let ((r (get *role-renderers* role)))
+          (if r (r c entry) (str (list "<div class=\"entry\"" (attr "id" id) ">" (e (agel/print entry)) "</div>"))))))))))))
 
 (def text-after-line (fn (t) (let ((at (text/find t "\n" 0))) (if at (text-slice t (+ at 1) (size t)) ""))))
 
@@ -827,41 +828,6 @@
 
 (def review-target (fn (page) (let ((c (get page 'view))) (if (if c (conv-field c 'workspace) #f) c nil))))
 
-(def render-review (fn (page)
-  (let ((ws-conv (review-target page)))
-    (let ((cwd (if ws-conv (conv-cwd ws-conv) *project*))
-          (spec (if ws-conv (let ((w (conv-field ws-conv 'workspace))) (list (cat (get w 'base) "...HEAD"))) (list "HEAD"))))
-      (let ((diff (git-text (append (list "diff" "--no-color" "-U3") spec) cwd)) (comments (or2 (get page 'comments) nil))
-            (split (= (choice "review-layout" "split") "split")))
-        (let ((files (if (= (text/trim diff) "") nil (cdr (text/split (cat "\n" diff) "\ndiff --git ")))))
-          (let ((stats (map-list diff-file-stats files)))
-            (str (list "<main id=\"main\" class=\"flex min-w-0 flex-1 flex-col\"><header id=\"conv-head\" class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-2\" data-ui=\"conversation-header\">"
-                       "<div class=\"review-bar flex min-w-0 items-center gap-2\"><span class=\"flex shrink-0 items-center gap-2 text-[13px] font-medium\">" (icon "file-diff" "size-4 text-muted-foreground") "<span class=\"max-md:hidden\">Review</span></span>"
-                       (review-picker ws-conv)
-                       "<span class=\"shrink-0 font-mono text-[11.5px] text-muted-foreground\"><span class=\"text-diff-add\">+" (fold (fn (a x) (+ a (second x))) 0 stats) "</span> <span class=\"text-diff-del\">−" (fold (fn (a x) (+ a (third x))) 0 stats) "</span>"
-                       "<span class=\"max-md:hidden\"> · " (count files) " file" (if (= (count files) 1) "" "s") "</span></span>"
-                       "<div role=\"group\" aria-label=\"Diff layout\" class=\"data-[orientation=vertical]:flex-col flex shrink-0 items-center gap-0 rounded-md border border-border/70 p-0.5\">"
-                       "<button type=\"button\" " (if split "data-pressed " "") "data-post=\"/api/choose\" data-arg-key=\"review-layout\" data-arg-value=\"split\" title=\"Side by side diff\" class=\"shrink-0 items-center justify-center whitespace-nowrap outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-pressed:bg-accent data-pressed:text-foreground flex h-6 gap-1 rounded-sm px-1.5 font-mono text-[11px] font-normal text-muted-foreground transition-colors hover:text-foreground\">" (icon "columns-2" "size-3.5") "<span class=\"max-lg:hidden\">split</span></button>"
-                       "<button type=\"button\" " (if split "" "data-pressed ") "data-post=\"/api/choose\" data-arg-key=\"review-layout\" data-arg-value=\"unified\" title=\"Unified diff\" class=\"shrink-0 items-center justify-center whitespace-nowrap outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-pressed:bg-accent data-pressed:text-foreground flex h-6 gap-1 rounded-sm px-1.5 font-mono text-[11px] font-normal text-muted-foreground transition-colors hover:text-foreground\">" (icon "rows-3" "size-3.5") "<span class=\"max-lg:hidden\">unified</span></button></div>"
-                       "</div><div class=\"ml-auto flex items-center gap-1\"></div></header>"
-                       "<div class=\"review-layout flex min-h-0 flex-1\">"
-                       (if (empty? files) ""
-                           (str (list "<nav class=\"review-files w-64 shrink-0 overflow-y-auto border-r border-border/70 bg-sidebar py-1.5\">"
-                                      (str (map-list (fn (x) (str (list "<a href=\"#f-" (e (anchor-id (car x))) "\" title=\"" (e (car x)) "\" class=\"mx-1.5 flex items-center justify-start gap-2 rounded-md px-2 py-1 hover:bg-sidebar-accent/60\">"
-                                                                        "<span class=\"w-2.5 shrink-0 font-mono text-[10.5px] text-muted-foreground\">" (if (= (third x) 0) (if (< 0 (second x)) "M" "M") "M") "</span>"
-                                                                        "<span class=\"min-w-0 flex-1 truncate font-mono text-[12px] text-foreground/90\">" (e (car x)) "</span>"
-                                                                        "<span class=\"shrink-0 font-mono text-[11px] tabular-nums\"><span class=\"text-diff-add\">+" (second x) "</span> <span class=\"text-diff-del\">−" (third x) "</span></span></a>"))) stats))
-                                      "</nav>")))
-                       "<div class=\"flex min-w-0 flex-1 flex-col\"><div id=\"review-scroll\" class=\"min-h-0 flex-1 overflow-y-auto\"><div class=\"review-diffs space-y-3 p-3 md:p-4\">"
-                       (if (empty? files) (str (list "<p class=\"py-10 text-center text-[13px] text-muted-foreground\">No changes · " (if ws-conv (e (conv-title ws-conv)) "Uncommitted changes") "</p>"))
-                           (str (map-list (fn (f) (if split (render-diff-file-split f) (render-diff-file f comments))) files)))
-                       (if (empty? comments) ""
-                           (str (list "<form class=\"flex items-center gap-2.5 rounded-md border border-border/70 bg-card/60 px-3 py-2 text-[13px]\" data-form=\"/api/review-send\">"
-                                      (count comments) " comment" (if (= (count comments) 1) "" "s") " pending · to "
-                                      "<select name=\"to\" class=\"rounded-md border border-border/70 bg-background px-2 py-1\">" (str (map-list (fn (c) (str (list "<option value=\"" c "\">#" c " · " (e (conv-title c)) "</option>"))) (cons *standing* (branches)))) "</select>"
-                                      "<span class=\"flex-1\"></span><button type=\"button\" class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 max-md:h-11\" data-post=\"/api/review-discard\">Discard</button>"
-                                      "<button class=\"inline-flex shrink-0 items-center justify-center text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 bg-primary text-primary-foreground hover:bg-primary/90 h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5 relative isolate touch-manipulation overflow-hidden select-none [-webkit-touch-callout:none] max-md:h-11 max-md:px-4\">Send review (" (count comments) ")</button></form>")))
-                       "</div></div></div></div></main>")))))))))
 
 ; What to review: the project's uncommitted changes, or a branch's work in
 ; its worktree against the base it started from.
@@ -877,74 +843,14 @@
 
 (def diff-file-name (fn (ls) (let ((plus (find-first (fn (l) (starts-with? l "+++ ")) ls))) (if (if plus (not (= plus "+++ /dev/null")) #f) (text-after plus "+++ b/") (let ((minus (find-first (fn (l) (starts-with? l "--- ")) ls))) (if minus (text-after minus "--- a/") (car ls)))))))
 (def anchor-id (fn (name) (text/replace-all (text/replace-all name "/" "-") "." "-")))
-; (name added removed), counting only lines inside hunks
-(def diff-file-stats (fn (chunk)
-  (let ((ls (lines chunk)))
-    (let ((body (drop-while (fn (l) (not (starts-with? l "@@"))) ls)))
-      (list (diff-file-name ls)
-            (count (filter (fn (l) (starts-with? l "+")) body))
-            (count (filter (fn (l) (starts-with? l "-")) body)))))))
 (def drop-while (fn (f xs) (if (empty? xs) nil (if (f (car xs)) (drop-while f (cdr xs)) xs))))
 
-(def render-diff (fn (diff comments)
-  (str (map-list (fn (file) (render-diff-file file comments)) (cdr (text/split (cat "\n" diff) "\ndiff --git "))))))
 
-(def render-diff-file (fn (chunk comments)
-  (let ((ls (lines chunk)))
-    (let ((name (diff-file-name ls)))
-      (str (list "<div class=\"diff-file\"" (attr "id" (cat "f-" (anchor-id name))) "><div class=\"fh\">" (icon "file-diff" "size-3.5 text-muted-foreground") "<span class=\"truncate\">" (e name) "</span></div><pre>"
-                 (str (diff-lines ls name 0 comments nil))
-                 "</pre></div>"))))))
 
-; Side by side: old on the left, new on the right; a run of removed lines
-; pairs row by row with the added lines that follow it.
-(def render-diff-file-split (fn (chunk)
-  (let ((ls (lines chunk)))
-    (let ((name (diff-file-name ls)))
-      (str (list "<div class=\"diff-file split\"" (attr "id" (cat "f-" (anchor-id name))) "><div class=\"fh\">" (icon "file-diff" "size-3.5 text-muted-foreground") "<span class=\"truncate\">" (e name) "</span></div><pre>"
-                 (str (split-rows (drop-while (fn (l) (not (starts-with? l "@@"))) ls) name 0 0 nil nil nil))
-                 "</pre></div>"))))))
 (def hunk-old-start (fn (l) (or2 (text->int (car (split-once (or2 (second (split-once l "-")) "") ","))) 0)))
-(def split-cell (fn (side kind no text name)
-  (str (list "<span class=\"no\">" (if no no "") "</span><span class=\"t " kind "\""
-             (if (if (= side 'new) no #f) (str (list " data-action=\"reviewComment\"" (attr "data-arg-file" name) (attr "data-arg-line" no))) "")
-             ">" (if text (e text) "") "</span>"))))
-(def split-row (fn (old new name)
-  (str (list "<div class=\"ln2\">"
-             (split-cell 'old (if old (car old) "") (if old (second old) nil) (if old (third old) nil) name)
-             (split-cell 'new (if new (car new) "") (if new (second new) nil) (if new (third new) nil) name) "</div>"))))
-; dels and adds are reversed lists of (kind no text)
-(def split-flush (fn (dels adds name acc)
-  (let ((d (reverse dels)) (a (reverse adds)))
-    (fold (fn (acc i) (cons (split-row (nth d i) (nth a i) name) acc)) acc (range 0 (max2 (count d) (count a)))))))
-(def split-rows (fn (ls name o n dels adds acc)
-  (if (empty? ls) (reverse (split-flush dels adds name acc))
-      (let ((l (car ls)))
-        (if (starts-with? l "@@")
-            (split-rows (cdr ls) name (hunk-old-start l) (hunk-start l) nil nil
-                        (cons (str (list "<div class=\"ln2 hunk\"><span class=\"no\"></span><span class=\"t\">" (e l) "</span></div>")) (split-flush dels adds name acc)))
-        (if (starts-with? l "-") (split-rows (cdr ls) name (+ o 1) n (cons (list "del" o (text-slice l 1 (size l))) dels) adds acc)
-        (if (starts-with? l "+") (split-rows (cdr ls) name o (+ n 1) dels (cons (list "add" n (text-slice l 1 (size l))) adds) acc)
-        (if (if (starts-with? l "\\") #t (= (size l) 0)) (split-rows (cdr ls) name o n dels adds acc)
-            (let ((text (if (= (size l) 0) "" (text-slice l 1 (size l)))))
-              (split-rows (cdr ls) name (+ o 1) (+ n 1) nil nil
-                          (cons (split-row (list "" o text) (list "" n text) name) (split-flush dels adds name acc))))))))))))
 
 (def hunk-start (fn (l) (or2 (text->int (car (split-once (text-after (or2 (second (split-once l "+")) "") "") ","))) 0)))
 
-(def diff-lines (fn (ls name n comments acc)
-  (if (empty? ls) (reverse acc)
-      (let ((l (car ls)))
-        (if (starts-with? l "@@") (diff-lines (cdr ls) name (hunk-start l) comments (cons (str (list "<div class=\"ln hunk\"><span class=\"no\"></span>" (e l) "</div>")) acc))
-            (if (if (starts-with? l "+++") #t (if (starts-with? l "---") #t (if (starts-with? l "index ") #t (starts-with? l "new file")))) (diff-lines (cdr ls) name n comments acc)
-                (if (if (= n 0) #t (= (size l) 0)) (diff-lines (cdr ls) name n comments acc)
-                    (let ((kind (if (starts-with? l "+") "add" (if (starts-with? l "-") "del" ""))) (no (if (starts-with? l "-") n n)))
-                      (let ((here (filter (fn (cm) (if (= (car cm) name) (= (second cm) no) #f)) comments)))
-                        (diff-lines (cdr ls) name (if (starts-with? l "-") n (+ n 1)) comments
-                                    (cons (str (list "<div class=\"ln " kind "\" data-action=\"reviewComment\"" (attr "data-arg-file" name) (attr "data-arg-line" no) ">"
-                                                     "<span class=\"no\">" (if (starts-with? l "-") "" no) "</span>" (e l) "</div>"
-                                                     (str (map-list (fn (cm) (str (list "<div class=\"comment\">💬 " (e (third cm)) "</div>"))) here))))
-                                          acc)))))))))))
 
 ; ---- right panel
 

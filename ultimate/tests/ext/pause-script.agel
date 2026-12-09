@@ -1,0 +1,2 @@
+; pause.sh: each reply first meets the provider's rate limit (429), then answers.
+(ultimate "@rate-limit-then:Answered after Play." "@rate-limit-then:Answered after playing by itself.")

@@ -93,6 +93,9 @@
                   (finish-model c (second started) start))))))))
 
 (def model-failed (fn (c problem)
+  (if (any? (fn (f) (with-handler (* p) #f (f c problem))) (live-fns *failure-takers*)) nil
+      (model-failed-ends c problem))))
+(def model-failed-ends (fn (c problem)
   (add-entry c 'system (list (say (list "The model failed: " (get problem 'kind) ": " (clip (get problem 'message) 1500)
                                         "\nSend a message to try again."))))
   (commit (list 'ready c #f))))

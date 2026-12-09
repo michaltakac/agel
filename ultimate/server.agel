@@ -35,6 +35,7 @@
 
 (def load-static (fn ()
   (def *static* (dict "/ref.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/ref.css")))
+                       "/diffs.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/diffs.css")))
                       "/ui.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/ui.css")))
                       "/ui.js" (list "text/javascript; charset=utf-8" (fs/read (path-join *clone* "web/ui.js")))
                       "/favicon.svg" (list "image/svg+xml" (favicon))
@@ -296,6 +297,8 @@
         (list (cons (patch "title" "" title) (car acc))
               (assoc (second acc) 'sent (assoc (get (second acc) 'sent) 'title title)))))))
 
+;; what the Review surface shows besides the diff itself
+(def review-key (fn (page) (list (get page 'comments) (get page 'review-writing) (get page 'review-note) (get page 'review-noting) (get page 'review-to) (get page 'review-sent) (choice "review-layout" "split"))))
 (def mainkey (fn (page) (list (get page 'surface) (get page 'view) (get page 'target) (get page 'item))))
 
 (def main-patches (fn (acc)
@@ -307,7 +310,8 @@
                                    'blocks (if (= (get page 'surface) "agent") (map-list (fn (b) (list (car b) (second b))) (conv-blocks c)) nil)
                                    'open (if (= (get page 'surface) "agent") (fold (fn (m b) (if (block-open? c b) (assoc m (car b) (block-html c b)) m)) (dict) (conv-blocks c)) (dict))
                                    'sent (fields (get page 'sent) (list 'live (if (= (get page 'surface) "agent") (render-live c) nil)
-                                                                        'head nil 'composer nil 'headers (if (= (get page 'surface) "agent") (render-conv-headers c) nil) 'surface-html html))))))
+                                                                        'head nil 'composer nil 'headers (if (= (get page 'surface) "agent") (render-conv-headers c) nil) 'surface-html html
+                                                                        'review-key (if (= (get page 'surface) "review") (review-key page) nil)))))))
         (if (= (get page 'surface) "agent")
             (let ((c (get page 'view)))
               (transcript-patches (region (region (region (region acc 'head (render-head c) "conv-head")
@@ -315,7 +319,13 @@
                                                   'composer (render-composer c page) "composer-wrap")
                                           'live (render-live c) "live")
                                   c))
-            (if (= (get page 'surface) "review") acc
+            (if (= (get page 'surface) "review")
+                ; git runs only when what the page shows of the review changed
+                (let ((key (review-key page)))
+                  (if (= key (get (get page 'sent) 'review-key)) acc
+                      (let ((html (render-main page)))
+                        (list (cons (patch "replace" "main" html) (car acc))
+                              (assoc page 'sent (fields (get page 'sent) (list 'review-key key 'surface-html html)))))))
                 (let ((html (render-main page)))
                   (if (= html (get (get page 'sent) 'surface-html)) acc
                       (list (cons (patch "replace" "main" html) (car acc))
@@ -387,13 +397,22 @@
                              (if t (input *standing* (say (list (if (= (get t 'owner) 'user) "Help me with to-do #" "Work on to-do #") (get t 'id) ": " (get t 'text)))) nil))
   (if (= name "automation-run") (let ((a (find-first (fn (a) (= (get a "name") (arg body "name"))) (automations)))) (if a (fire! a (clock/epoch-ms)) nil))
   (if (= name "automation-toggle") (let ((key (cat "automation-off:" (arg body "name")))) (choose! key (not (choice key #f))))
-  (if (= name "review-line") (set-page page 'comments (append (or2 (get page 'comments) nil) (list (list (arg body "file") (arg-int body "line") (or2 (text/trim (text-of (or2 (arg body "text") ""))) "(no text)")))))
-  (if (= name "review-discard") (set-page page 'comments nil)
-  (if (= name "review-send") (begin (input (or2 (arg-int body "to") *standing*)
-                                           (str (list "Review comments:\n" (unlines (map-list (fn (cm) (say (list "- " (car cm) ":" (second cm) " — " (third cm)))) (get page 'comments))))))
-                                    (set-page page 'comments nil))
+  (if (= name "review-write") (if (if (arg body "file") (arg-int body "start") #f)
+                                  (set-page page 'review-writing (list (arg body "file") (arg-int body "start") (max2 (arg-int body "start") (or2 (arg-int body "end") (arg-int body "start"))) (if (= (arg body "side") "old") "old" "new") (arg body "id")))
+                                  nil)
+  (if (= name "review-cancel") (set-page page 'review-writing nil)
+  (if (= name "review-line") (review-save! body page)
+  (if (= name "review-edit") (let ((cm (find-first (fn (cm) (= (get cm 'id) (arg body "id"))) (or2 (get page 'comments) nil))))
+                               (if cm (set-page page 'review-writing (list (get cm 'file) (get cm 'start) (get cm 'end) (get cm 'side) (get cm 'id))) nil))
+  (if (= name "review-delete") (set-page page 'comments (filter (fn (cm) (not (= (get cm 'id) (arg body "id")))) (or2 (get page 'comments) nil)))
+  (if (= name "review-note") (set-page page 'review-note (text/trim (text-of (or2 (arg body "text") ""))))
+  (if (= name "review-noting") (set-page page 'review-noting #t)
+  (if (= name "review-to") (set-page page 'review-to (arg-int body "to"))
+  (if (= name "review-discard") (begin (set-page page 'comments nil) (set-page page 'review-note nil) (set-page page 'review-noting nil))
+  (if (= name "review-send") (review-send! body page)
+  (if (= name "review-sent-close") (set-page page 'review-sent nil)
       (if (has-key? *ext-actions* name) ((get *ext-actions* name) body page)
-      (json-response 404 (dict "error" (cat "Unknown action " name)))))))))))))))))))))))))))
+      (json-response 404 (dict "error" (cat "Unknown action " name)))))))))))))))))))))))))))))))))))
 
 ; A card's answers: for question i, "o<i>" (something else) wins over the
 ; chosen or typed "a<i>".

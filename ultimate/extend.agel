@@ -218,6 +218,15 @@
 
 (def *holds* nil)
 (def defhold (fn (f) (def *holds* (append *holds* (list (owned f))))))
+;; (defmodelfailure (fn (c problem) took-over?)): an extension takes a failed
+;; model call over (the pause holds a rate-limited run to retry on Play);
+;; when none does, the run ends with the error as before.
+(def *failure-takers* nil)
+(def defmodelfailure (fn (f) (def *failure-takers* (append *failure-takers* (list (owned f))))))
+;; (defrole 'role (fn (c entry) html)): how an extension's own entry kind
+;; shows in the transcript; the model never sees such entries.
+(def *role-renderers* (dict))
+(def defrole (fn (role render) (def *role-renderers* (assoc *role-renderers* role render))))
 
 ; (grant "tool" '("ultimate" "coordinator")) or (grant "tool" 'all): an
 ; extension's tool joins those agents' lists while the extension is on.

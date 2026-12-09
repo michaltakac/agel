@@ -16,6 +16,7 @@ http.agel
 ext.agel
 icons.agel
 web.agel
+diffs.agel
 server.agel
 extensions/models.agel
 extensions/manager.agel
