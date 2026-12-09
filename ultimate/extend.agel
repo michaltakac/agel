@@ -115,6 +115,11 @@
 (def *entry-buttons* nil)
 (def defentry (fn (render) (def *entry-buttons* (append *entry-buttons* (list (owned render))))))
 ;; above an assistant entry, inside it: (fn (c entry) html)
+(def *titlebar-items* nil)   ; (fn (page) html) at the title bar's right
+(def deftitlebar (fn (render) (def *titlebar-items* (append *titlebar-items* (list (owned render))))))
+(def *row-ends* nil)         ; (fn (c) html) at the end of a sidebar row's title line
+(def defrowend (fn (render) (def *row-ends* (append *row-ends* (list (owned render))))))
+(def *render-page* nil)      ; the page whose sidebar is being drawn
 (def *entry-above* nil)
 (def defabove (fn (render) (def *entry-above* (append *entry-above* (list (owned render))))))
 

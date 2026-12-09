@@ -295,7 +295,7 @@ Large gaps first:
 
 ## presence
 
-- **medium**: Presence shows only an anonymous count of other open pages, including your own other tabs. Missing: per-person faces with initials and colour, a tooltip naming their surface or conversation, faces on sidebar rows, idle fading, and grouping by Tailscale login.
+- **closed** (medium): Presence shows only an anonymous count of other open pages, including your own other tabs. Missing: per-person faces with initials and colour, a tooltip naming their surface or conversation, faces on sidebar rows, idle fading, and grouping by Tailscale login. Now each page records its Tailscale login and name (event stream and GET /), and presence groups pages by person: a login other than the machine owner is its own person; this machine's browser and the owner's devices are one, named after this machine's user. The title bar shows a face per other person (initials on a hue of their own, up to four, then +n) whose tooltip names their conversation or surface, and the sidebar row of the conversation someone looks at shows their small face. A page reports `visibilitychange`; a person whose every page is hidden fades and reads idle; closing the last page removes them. You never see your own face. `tests/presence.sh` on both seeds. Not done: pages an agent drives are not told apart (the port has no agent-driven pages to mark).
   - README: "Each other person shows as a small face (initials on a colour of their own) in the title bar"
   - Port: extensions/presence.agel (6 lines) counts map-keys *pages* and draws identical dots. rg 'initials|visibilitychange|row-end' finds nothing.
 

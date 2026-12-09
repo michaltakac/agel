@@ -115,7 +115,7 @@
 
 (def drop-conn (fn (h)
   (let ((page (get (get *conns* h) 'page)))
-    (if page (def *pages* (dissoc *pages* page)) nil)
+    (if page (begin (def *pages* (dissoc *pages* page)) (fire 'pages page)) nil)
     (def *conns* (dissoc *conns* h))
     (net/close h))))
 
@@ -206,7 +206,9 @@
 (def open-stream (fn (h request)
   (def *next-page* (+ *next-page* 1))
   (let ((id *next-page*))
-    (let ((page (fields (page-from-query (start-page request) (get request 'query)) (list 'id id 'conn h 'sent (dict) 'blocks nil 'mainkey nil 'version -1))))
+    (let ((page (fields (page-from-query (start-page request) (get request 'query))
+                        (list 'id id 'conn h 'sent (dict) 'blocks nil 'mainkey nil 'version -1
+                              'login (header request "tailscale-user-login") 'uname (header request "tailscale-user-name")))))
       (def *pages* (assoc *pages* id page))
       (def *conns* (assoc *conns* h (assoc (get *conns* h) 'page id)))
       (net/send h (sse-head))
@@ -214,6 +216,7 @@
       ; The page was just rendered for GET /; remember it as sent so the
       ; first push carries only what changed since.
       (def *pages* (assoc *pages* id (fields (second (full-patches page)) (list 'version *commits* 'lv (live-version)))))
+      (fire 'pages id)
       'stream))))
 
 (def set-page (fn (page key value)
@@ -231,7 +234,8 @@
 ;; the same second (the token rate and relative times change no faster).
 (def *page-cache* (list nil ""))
 (def page-html (fn (request)
-  (let ((page (page-from-query (start-page request) (get request 'query))))
+  (let ((page (fields (page-from-query (start-page request) (get request 'query))
+                      (list 'login (header request "tailscale-user-login") 'uname (header request "tailscale-user-name")))))
     (let ((key (list page *seq* *settings-gen* *commits* (live-version) (/ (clock/epoch-ms) 1000))))
       (if (= (car *page-cache*) key) (second *page-cache*)
           (let ((html (render-page page))) (def *page-cache* (list key html)) html))))))
