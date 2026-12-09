@@ -6,7 +6,7 @@
 ## same values, the same step counts and the same condition kinds as the
 ## Rust runtime on the shared corpus in `conformance/`.
 ##
-## Not yet here: macros, modules, protocols, agents, model requests and
+## Not yet here: macros, agents, model requests and
 ## capabilities. A program that uses them gets `unsupported/seed`.
 ##
 ##   nim c -d:release agel.nim
@@ -37,13 +37,13 @@ type
     bTextConcat = "text-concat", bTextSymbol = "text-symbol",
     bApply = "apply", bSignal = "signal"
 
-  ValueKind = enum vkNil, vkBool, vkInt, vkStr, vkSym, vkList, vkMap, vkClosure, vkBuiltin, vkHost
+  ValueKind = enum vkNil, vkBool, vkInt, vkStr, vkSym, vkList, vkMap, vkClosure, vkBuiltin, vkHost, vkProtocol, vkModule
   Value = ref object
     case kind: ValueKind
     of vkNil: discard
     of vkBool: b: bool
     of vkInt: i: int64
-    of vkStr, vkSym: s: string
+    of vkStr, vkSym, vkModule: s: string
     of vkList:
       ## A shared cons cell: `len` elements from here; the empty list has
       ## `len == 0` and no head. `tail` is nil at the end.
@@ -55,14 +55,23 @@ type
       params: seq[string]
       body: seq[Expr]
       env: Env
+      module: string
     of vkBuiltin: builtin: Builtin
     of vkHost: host: int
+    of vkProtocol:
+      protocolName: string
+      messages: seq[(string, seq[string])] ## sorted by tag
 
   ## A lexical frame: a few names, searched linearly, then the parent.
   Env = ref object
     names: seq[string]
     values: seq[Value]
     parent: Env
+    module: string ## the module being evaluated in; "" at the top level
+
+  ModuleData = object
+    bindings: Table[string, Value]
+    exports: seq[string] ## sorted, no repeats
 
   HostProc = proc (args: seq[Value]): Value
 
@@ -250,6 +259,8 @@ proc `$`(value: Value): string =
     "{" & parts.join(" ") & "}"
   of vkClosure: "#<closure>"
   of vkBuiltin, vkHost: "#<builtin>"
+  of vkProtocol: "#<protocol:" & value.protocolName & ">"
+  of vkModule: "#<module:" & value.s & ">"
 
 proc `==`(a, b: Value): bool =
   if a.isNil or b.isNil: return a.isNil and b.isNil
@@ -258,7 +269,7 @@ proc `==`(a, b: Value): bool =
   of vkNil: true
   of vkBool: a.b == b.b
   of vkInt: a.i == b.i
-  of vkStr, vkSym: a.s == b.s
+  of vkStr, vkSym, vkModule: a.s == b.s
   of vkList:
     if a.len != b.len: return false
     var (left, right) = (a, b)
@@ -277,6 +288,7 @@ proc `==`(a, b: Value): bool =
   of vkClosure: system.`==`(a, b) # identity; the Rust runtime compares contents
   of vkBuiltin: a.builtin == b.builtin
   of vkHost: a.host == b.host
+  of vkProtocol: a.protocolName == b.protocolName and a.messages == b.messages
 
 proc typeName(value: Value): string =
   case value.kind
@@ -288,6 +300,8 @@ proc typeName(value: Value): string =
   of vkList: "list"
   of vkMap: "map"
   of vkClosure, vkBuiltin, vkHost: "callable"
+  of vkProtocol: "protocol"
+  of vkModule: "module"
 
 proc truthy(value: Value): bool =
   not (value.kind == vkNil or (value.kind == vkBool and not value.b))
@@ -295,6 +309,7 @@ proc truthy(value: Value): bool =
 # ------------------------------------------------------------ runtime
 
 var globals: Table[string, Value]
+var modules: Table[string, ModuleData]
 
 proc tick(rt: var Runtime) =
   if rt.fuel == 0:
@@ -320,9 +335,12 @@ proc lookup(env: Env, name: string): Value =
     for index in countdown(scope.names.high, 0):
       if scope.names[index] == name: return scope.values[index]
     scope = scope.parent
+  if env.module.len > 0 and modules.hasKey(env.module):
+    let found = modules[env.module].bindings.getOrDefault(name, nil)
+    if found != nil: return found
   globals.getOrDefault(name, nil)
 
-proc child(env: Env): Env = Env(parent: env)
+proc child(env: Env): Env = Env(parent: env, module: env.module)
 
 proc bindName(env: Env, name: string, value: Value) =
   for index in 0 ..< env.names.len:
@@ -415,6 +433,14 @@ proc letBindings(items: seq[Expr], env: Env, rt: var Runtime): Env =
   result = env.child
   for (name, value) in evaluated: result.bindName(name, value)
 
+proc defineValue(module, name: string, value: Value) =
+  if module.len == 0: globals[name] = value
+  elif modules.hasKey(module): modules[module].bindings[name] = value
+  else: raise condition("module/not-found", "module does not exist: " & module)
+
+const protocolTypes = ["any", "nil", "bool", "int", "string", "symbol", "list", "map",
+                       "agent", "module", "capability", "callable", "protocol"]
+
 proc unsupported(name: string): ref AgelCondition =
   condition("unsupported/seed", "the Nim seed does not implement " & name & " yet")
 
@@ -443,12 +469,12 @@ proc evalSpecial(items: seq[Expr], env: Env, rt: var Runtime, handled: var bool)
     expectArity("def", items.len - 1, 2)
     let name = exprSymbol("def", items[1])
     let value = eval(items[2], env, rt)
-    globals[name] = value
+    defineValue(env.module, name, value)
     value
   of "fn":
     if items.len < 3: raise condition("arity", "fn expects parameters and a body")
     let params = parseParams("fn", items[1])
-    Value(kind: vkClosure, params: params, body: items[2 .. ^1], env: env)
+    Value(kind: vkClosure, params: params, body: items[2 .. ^1], env: env, module: env.module)
   of "let":
     let local = letBindings(items, env, rt)
     evalSequence(items.toOpenArray(2, items.high), local, rt)
@@ -493,7 +519,63 @@ proc evalSpecial(items: seq[Expr], env: Env, rt: var Runtime, handled: var bool)
     restart.restartName = name
     restart.arguments = arguments
     raise restart
-  of "defmacro", "defprotocol", "macroexpand-1", "module", "export", "import":
+  of "defprotocol":
+    if items.len < 2: raise condition("arity", "defprotocol expects a name")
+    let name = exprSymbol("defprotocol", items[1])
+    var messages: seq[(string, seq[string])]
+    for clause in items[2 .. ^1]:
+      if clause.kind != ekList:
+        raise condition("protocol/syntax", "protocol message declarations must be lists")
+      if clause.items.len == 0:
+        raise condition("protocol/syntax", "protocol message declarations cannot be empty")
+      let tag = exprSymbol("defprotocol", clause.items[0])
+      if tag.startsWith("system/"):
+        raise condition("protocol/reserved-tag", "message tags beginning with system/ are reserved")
+      var types: seq[string]
+      for typeExpr in clause.items[1 .. ^1]:
+        let typeName = exprSymbol("defprotocol", typeExpr)
+        if typeName notin protocolTypes:
+          raise condition("protocol/unknown-type", "unknown protocol type: " & typeName)
+        types.add typeName
+      for known in messages:
+        if known[0] == tag:
+          raise condition("protocol/duplicate-message", "protocol " & name & " repeats message " & tag)
+      messages.add (tag, types)
+    messages.sort(proc (a, b: (string, seq[string])): int = cmp(a[0], b[0]))
+    let protocol = Value(kind: vkProtocol, protocolName: name, messages: messages)
+    defineValue(env.module, name, protocol)
+    protocol
+  of "module":
+    if items.len < 2: raise condition("arity", "module expects a name and body")
+    let name = exprSymbol("module", items[1])
+    modules[name] = ModuleData()
+    let inner = Env(parent: env, module: name)
+    discard evalSequence(items.toOpenArray(2, items.high), inner, rt)
+    for exported in modules[name].exports:
+      if not modules[name].bindings.hasKey(exported):
+        raise condition("module/missing-export", "module " & name & " exports undefined name " & exported)
+    Value(kind: vkModule, s: name)
+  of "export":
+    if env.module.len == 0:
+      raise condition("module/context", "export is only valid inside a module")
+    for item in items[1 .. ^1]:
+      let name = exprSymbol("export", item)
+      if name notin modules[env.module].exports:
+        modules[env.module].exports.add name
+        modules[env.module].exports.sort()
+    nilValue
+  of "import":
+    expectArity("import", items.len - 1, 1)
+    let sourceName = exprSymbol("import", items[1])
+    if not modules.hasKey(sourceName):
+      raise condition("module/not-found", "module does not exist: " & sourceName)
+    let source = modules[sourceName]
+    for name in source.exports:
+      if source.bindings.hasKey(name):
+        defineValue(env.module, name, source.bindings[name])
+        defineValue(env.module, sourceName & "/" & name, source.bindings[name])
+    Value(kind: vkModule, s: sourceName)
+  of "defmacro", "macroexpand-1":
     raise unsupported(head.s)
   else:
     handled = false
@@ -774,7 +856,7 @@ proc apply(function: Value, arguments: seq[Value], rt: var Runtime): Value =
     var arguments = arguments
     # One frame for a whole chain of tail calls, as in the Rust runtime.
     while true:
-      let callEnv = Env(parent: closure.env, names: closure.params, values: arguments)
+      let callEnv = Env(parent: closure.env, names: closure.params, values: arguments, module: closure.module)
       let outcome = evalBody(closure.body, callEnv, rt)
       if outcome.kind == tkValue: return outcome.value
       let next = outcome.function
@@ -799,6 +881,7 @@ type
 
 proc freshWorld() =
   globals = initTable[string, Value]()
+  modules = initTable[string, ModuleData]()
   for builtin in Builtin: globals[$builtin] = Value(kind: vkBuiltin, builtin: builtin)
 
 proc evaluate(source: string, fuel = defaultFuel): Outcome =
@@ -810,6 +893,7 @@ proc evaluate(source: string, fuel = defaultFuel): Outcome =
     return Outcome(failure: "read", message: "read error at byte " & $error.offset & ": " & error.msg)
   if forms.len == 0: return Outcome()
   let saved = globals
+  let savedModules = modules
   var rt = Runtime(fuel: fuel, budget: fuel)
   let env = Env()
   try:
@@ -817,9 +901,11 @@ proc evaluate(source: string, fuel = defaultFuel): Outcome =
     result.steps = rt.budget - rt.fuel
   except AgelCondition as error:
     globals = saved
+    modules = savedModules
     result = Outcome(failure: error.kind, message: error.msg)
   except AgelRestart:
     globals = saved
+    modules = savedModules
     result = Outcome(failure: "control/unhandled-restart")
 
 
@@ -1642,12 +1728,14 @@ proc agelEval(args: seq[Value]): Value =
   let source = hostText("agel/eval", args[0])
   let fuel = max(0'i64, hostInt("agel/eval", args[1]))
   let savedGlobals = globals
+  let savedModulesOuter = modules
   let savedDepth = maxCallDepth
   freshWorld()
   installHost()
   maxCallDepth = 512
   let outcome = evaluate(source, fuel)
   globals = savedGlobals
+  modules = savedModulesOuter
   maxCallDepth = savedDepth
   if outcome.failure.len == 0:
     hostMap([("ok", boolValue(true)), ("values", listOrNil(outcome.values)),

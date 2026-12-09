@@ -38,7 +38,7 @@ AGEL_HOST="seeds/nim/agel host" sh ultimate/tests/all.sh
 Lists are cons cells that store their length, so `cons`, `cdr` and `count`
 take constant time, as in the Rust runtime.
 
-Not yet here: macros, modules, protocols, agents, model requests,
+Modules and `defprotocol` are here. Not yet here: macros, agents, model requests,
 capabilities and the surface notation. A program that uses one of the first
 six gets the condition `unsupported/seed`. Closures compare by identity here
 and by contents in Rust, so the corpus does not compare closures.
