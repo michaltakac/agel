@@ -18,7 +18,10 @@ trap cleanup EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi"
 fail() { echo "row-menu: FAIL: $*"; tail -30 "$work/out"; exit 1; }
-expect() { printf '%s' "$1" | grep -q -- "$2" || fail "$3: no '$2'"; }
+expect() { grep -q -- "$2" <<EOF || fail "$3: no '$2'"
+$1
+EOF
+}
 wait_for() { # pattern file
   n=0
   until grep -q -- "$1" "$2" 2>/dev/null; do
@@ -56,6 +59,22 @@ expect "$page" 'data-action="row-rename" data-conversation="3"' "Rename"
 expect "$page" 'data-post="/api/row-conclude" data-arg-conversation="3"' "Conclude"
 expect "$page" 'data-row-title' "the title marked for inline rename"
 
+# ---- in flight: the scout under its branch, the checkout's edits, unread
+expect "$page" 'data-child-row="4"' "the subagent nested under its branch"
+expect "$page" 'data-row-edits' "the branch's uncommitted edits"
+expect "$page" '+ 1 edit' "the edit count"
+expect "$page" 'data-unread' "the unread mark on a branch never opened"
+post /api/view '{"conversation": "3"}'
+post /api/view '{"conversation": "2"}'
+wait_for '"seen:3"' "$j"
+page=$(curl -s "$url/")
+printf '%s' "$page" | grep -q 'data-unread' && fail "still unread after it was opened"
+(cd "$(sed -n 's/.* workspace 3 "\([^"]*\)".*/\1/p' "$j" | head -1)" && git add b.txt && git -c user.name=t -c user.email=t@example.com commit -qm b)
+post /api/row-rename '{"conversation": 3, "title": "Feature B"}'
+wait_for 'data-row-commits' "$work/events"
+expect "$(curl -s "$url/")" '1 commit</span>' "the commit count after a commit in the checkout"
+(cd "$(sed -n 's/.* workspace 3 "\([^"]*\)".*/\1/p' "$j" | head -1)" && echo c > c.txt)
+
 # ---- Rename
 post /api/row-rename '{"conversation": 3, "title": "Feature B, renamed"}'
 wait_for '"Feature B, renamed"' "$j"
@@ -64,14 +83,14 @@ expect "$(curl -s "$url/")" 'Feature B, renamed' "the new title in the sidebar"
 # ---- Conclude: the uncommitted file opens the dialog, nothing concludes
 post /api/row-conclude '{"conversation": 3}'
 wait_for 'data-row-pending' "$work/events"
-expect "$(cat "$work/events")" '1 uncommitted file' "the dialog names the work"
+expect "$(cat "$work/events")" '1 uncommitted file(s), 1 unlanded commit(s)' "the dialog names the work"
 expect "$(cat "$work/events")" 'Conclude anyway' "the dialog's button"
 grep -q '(status 3 concluded)\|status 3 concluded' "$j" && fail "concluded despite pending work"
 # Conclude anyway: concluded, its checkout kept
 post /api/row-conclude '{"conversation": 3, "confirm": "1"}'
 wait_for 'status 3 concluded' "$j"
 dir=$(sed -n 's/.* workspace 3 "\([^"]*\)".*/\1/p' "$j" | head -1)
-[ -n "$dir" ] && [ -f "$dir/b.txt" ] || fail "the pending checkout was not kept ($dir)"
+[ -n "$dir" ] && [ -f "$dir/c.txt" ] || fail "the pending checkout was not kept ($dir)"
 page=$(curl -s "$url/")
 expect "$page" 'data-post="/api/row-resume" data-arg-conversation="3"' "Resume on a concluded row"
 

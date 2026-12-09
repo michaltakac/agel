@@ -5,5 +5,8 @@
   "Started the branch."
   "Noted the branch report.")
 (coordinator
+  "Scouting first.\n```call\n(subagent \"scout\" \"Look at a.txt.\")\n```"
   "Writing.\n```call\n(bash \"echo b > b.txt\")\n```"
   "Wrote b.txt; not committed.")
+(scout
+  "a.txt says hi.")

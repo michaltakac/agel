@@ -141,15 +141,52 @@
              "<span class=\"flex w-full min-w-0 items-center gap-2 pr-5 font-mono text-[10px] leading-4 text-muted-foreground\">" sub-html age-html "</span></span></a></div>"))))
 (def age-span (fn (ms) (if (nil? ms) "" (str (list "<span class=\"ml-auto shrink-0 text-muted-foreground/80\">" (ago ms) "</span>")))))
 
+;; A branch with a checkout shows its commits not yet on the target and its
+;; uncommitted edits, each opening Review. Read again only when the journal
+;; moves (an agent's tool call, a run starting or ending), never on a timer.
+(def *row-progress* (dict))
+(def row-progress (fn (c)
+  (let ((ws (conv-field c 'workspace)) (cached (get-or *row-progress* c nil)))
+    (if (if (nil? ws) #t (not (fs/dir? (get ws 'dir)))) nil
+        (if (if cached (= (car cached) *seq*) #f) (second cached)
+            (let ((v (list (or2 (text->int (text/trim (git-out (get ws 'dir) (list "rev-list" "--count" (str (list (or2 (get ws 'target) (get ws 'base)) ".." (get ws 'branch))))))) 0)
+                           (count (filter (fn (l) (not (= l ""))) (lines (git-out (get ws 'dir) (list "status" "--porcelain"))))))))
+              (def *row-progress* (assoc *row-progress* c (list *seq* v)))
+              v))))))
+(def row-progress-html (fn (c)
+  (let ((p (row-progress c)))
+    (if (nil? p) ""
+        (str (list (if (< 0 (car p)) (str (list "<span role=\"link\" href=\"?surface=review&conversation=" c "\" data-nav data-row-commits class=\"shrink-0 hover:text-foreground\">" (car p) (if (= (car p) 1) " commit" " commits") "</span>")) "")
+                   (if (< 0 (second p)) (str (list "<span role=\"link\" href=\"?surface=review&conversation=" c "\" data-nav data-row-edits class=\"shrink-0 text-diff-add hover:text-foreground\">+ " (second p) (if (= (second p) 1) " edit" " edits") "</span>")) "")))))))
+;; Subagents under the branch that started them, one indent per depth: mark,
+;; role, #id, state.
+(def child-rows (fn (c depth page)
+  (str (map-list (fn (k) (cat (str (list "<a" (nav-attrs k) " data-child-row=\"" k "\" class=\"mx-2 flex h-7 items-center gap-1.5 rounded-md pr-2 text-[12px] hover:bg-sidebar-accent/50" (if (= (get page 'view) k) " bg-sidebar-accent" "") "\" style=\"padding-left:" (+ 12 (* 14 depth)) "px\">"
+                                          (agent-mark (or2 (conv-field k 'agent) "") 'sm (presence-of k))
+                                          "<span class=\"truncate text-foreground/85\">" (e (or2 (conv-field k 'agent) "subagent")) "</span>"
+                                          "<span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">#" k "</span>"
+                                          "<span class=\"ml-auto shrink-0 font-mono text-[10px] text-muted-foreground\">" (child-state k) "</span></a>"))
+                              (child-rows k (+ depth 1) page)))
+                 (children-of c)))))
+;; Unread: a row with entries since the person last had it on screen.
+(def *seen-view* (dict))
+(def seen-count (fn (c) (choice (say (list "seen:" c)) 0)))
+(def unread? (fn (c page) (if (= (get page 'view) c) #f (< (seen-count c) (count (conv-field c 'entries))))))
+(on 'navigate (fn (page)
+  (let ((old (get-or *seen-view* (get page 'id) nil)) (now (get page 'view)))
+    (def *seen-view* (assoc *seen-view* (get page 'id) now))
+    (each (fn (c) (if (if c (conv-exists? c) #f) (choose! (say (list "seen:" c)) (count (conv-field c 'entries))) nil)) (list old now)))))
+
 ; a branch row carries its … menu (extensions/row-menu.agel) inside the row
 (def row-with-menu (fn (c row) (cat (text-slice row 0 (- (size row) 6)) (cat (row-menu-html c) "</div>"))))
 (def side-item (fn (c page)
   (let ((feature (conv-field c 'sum-feature)) (summary (conv-field c 'sum-summary)) (activity (conv-field c 'sum-activity)) (s (conv-state c)))
     (row-with-menu c (side-row c (agent-mark "branch" 'md (presence-of c))
-              (str (list (if feature (str (list "<span class=\"shrink-0 rounded-sm bg-muted px-1 font-mono text-[10px] text-muted-foreground\">" (e feature) "</span>")) "")
+              (str (list (if (unread? c page) "<span data-unread title=\"New since you looked\" class=\"inline-block size-1.5 shrink-0 self-center rounded-full bg-brand\"></span>" "")
+                         (if feature (str (list "<span class=\"shrink-0 rounded-sm bg-muted px-1 font-mono text-[10px] text-muted-foreground\">" (e feature) "</span>")) "")
                          "<span data-row-title class=\"truncate text-[13px] leading-5 font-semibold text-foreground\"" (if summary (attr "title" summary) "") ">" (e (conv-title c)) "</span>"
                          "<span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">#" c "</span>"))
-              (str (list "<span class=\"min-w-0 truncate" (if (= s 'waits) " text-amber-700 dark:text-amber-300" "") "\">" (e (or2 activity (state-text c))) "</span>"))
+              (str (list "<span class=\"min-w-0 truncate" (if (= s 'waits) " text-amber-700 dark:text-amber-300" "") "\">" (e (or2 activity (state-text c))) "</span>" (row-progress-html c)))
               (age-span (last-time c)) (= (get page 'view) c))))))
 
 
@@ -188,7 +225,7 @@
       "<span class=\"flex min-w-0 flex-1 flex-col\"><span class=\"flex min-w-0 items-baseline gap-1.5\"><span class=\"truncate text-[13px] leading-5 font-semibold text-foreground\">Lander</span><span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">@lander</span></span>"
       "<span class=\"flex w-full min-w-0 items-center gap-2 pr-5 font-mono text-[10px] leading-4 text-muted-foreground\"><span class=\"shrink-0\">" (if (< 0 queue) (say (list "landing · queue " queue)) "idle") "</span></span></span></span></div>"
       "</fieldset>"
-      (side-section "In flight" (map-list (fn (c) (side-item c page)) (filter (fn (c) (not (member? (conv-field c 'status) '(concluded)))) (branches))) #t)
+      (side-section "In flight" (map-list (fn (c) (cat (side-item c page) (child-rows c 1 page))) (filter (fn (c) (not (member? (conv-field c 'status) '(concluded)))) (branches))) #t)
       (side-section "Active automations"
                     (map-list (fn (a) (str (list "<span" (attr "title" (get a "name")) " class=\"shrink-0 items-center text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 group/row mx-2 flex h-7 min-w-0 justify-start gap-2 rounded-md pr-2 pl-2.5 text-left font-normal outline-none hover:bg-sidebar-accent/50 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset\">"
                                                  "<span class=\"pointer-events-none inline-block size-1.5 shrink-0 rounded-full " (if (automation-on? a) "bg-success" "bg-muted-foreground/40") "\"></span>"
