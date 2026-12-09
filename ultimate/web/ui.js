@@ -156,6 +156,40 @@
     if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); undoAnswer(); }
     else if (e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); flushAnswer(); }
   }, true);
+  // A question card's keys, as the original's: a letter (y/n on Yes/No, o
+  // for Something else) or a step's number chooses on the first question
+  // still unanswered, else the last; on several choice it toggles.
+  document.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.key.length !== 1) return;
+    if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+    const cards = [...document.querySelectorAll("form.question")]; const card = cards[cards.length - 1]; if (!card) return;
+    const qs = [...card.querySelectorAll("[data-question]")]; if (!qs.length) return;
+    const q = qs.find((x) => !x.querySelector("input:checked")) || qs[qs.length - 1];
+    const k = e.key.toLowerCase();
+    if (k === "o") { const o = q.querySelector('input[type=text][name^="o"]'); if (o) { e.preventDefault(); o.focus(); } return; }
+    const opt = [...q.querySelectorAll("label.q-opt")].find((l) => (l.querySelector(".q-letter")?.textContent || l.textContent).trim().toLowerCase() === k);
+    const input = opt?.querySelector("input[type=radio], input[type=checkbox]"); if (!input) return;
+    e.preventDefault();
+    input.checked = input.type === "checkbox" ? !input.checked : true;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  // An option's preview follows the hovered or focused option, and the
+  // chosen one when the pointer leaves.
+  function showPreview(q, opt) {
+    const box = q?.querySelector("[data-previews]"); if (!box) return;
+    const opts = [...q.querySelectorAll("label.q-opt")].filter((l) => l.querySelector("input[type=radio], input[type=checkbox]"));
+    let i = opts.indexOf(opt);
+    if (i < 0) i = opts.findIndex((l) => l.querySelector("input:checked"));
+    if (i < 0) return;
+    box.querySelectorAll("[data-preview]").forEach((p) => { p.hidden = Number(p.dataset.preview) !== i; });
+  }
+  for (const ev of ["pointerover", "focusin", "change"]) document.addEventListener(ev, (e) => {
+    const opt = e.target.closest?.("label.q-opt"); if (!opt) return;
+    showPreview(opt.closest("[data-question]"), ev === "change" ? null : opt);
+  });
+  document.addEventListener("pointerout", (e) => {
+    const q = e.target.closest?.("[data-question]"); if (q && !q.contains(e.relatedTarget)) showPreview(q, null);
+  });
   document.addEventListener("submit", (e) => {
     const f = e.target.closest("form[data-form]"); if (!f) return;
     e.preventDefault();

@@ -13,7 +13,8 @@
     (let ((h (proc/spawn (append (text/split (or2 (env/get "AGEL_HOST") (path-join (path-join *clone* "..") "target/release/agel-host")) " ")
                                  (append (map-list (fn (f) (path-join *clone* f)) (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join *clone* "manifest")))))
                                          (append (list "--" "web" "--project" project "--home" home "--port" (int->text port) "--no-open" "--provider" *provider*)
-                                                 (append (if *user-dir* (list "--user-dir" *user-dir*) nil)
+                                                 ; a worktree of a trusted project is that project: its .ultimate/ loads too
+                                                 (append (append (if *user-dir* (list "--user-dir" *user-dir*) nil) (if *trusted* (list "--trust") nil))
                                                          (let ((m (if owner (preview-model) nil))) (if m (list "--model" m) nil))))))
                          project nil))
           (url (say (list "http://127.0.0.1:" port))))

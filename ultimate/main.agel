@@ -50,6 +50,7 @@
     (def *user-dir* (or2 (option "--user-dir") (let ((home (env/get "HOME"))) (if home (cat home "/.ultimate") nil))))
     (def *trusted* (or2 (option "--trust") #f))
     (load-layers)
+    (load-layer-extensions)
     (if (option "--script") (load-script (option "--script")) (def *script* (dict)))
     (adopt-pending-chapter!)
     (def *replayed* (journal-open (chapter-journal (active-chapter))))

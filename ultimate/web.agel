@@ -280,20 +280,58 @@
   (str (list "<label class=\"q-opt rounded-md border duration-150 border-border/70 bg-background/40 hover:border-border hover:bg-muted/60 flex min-h-9 w-full cursor-pointer items-start gap-2.5 px-2.5 py-2 text-left text-[13px] leading-snug\">"
              key-html "<span class=\"min-w-0 flex-1 pt-px\">" body "</span>"
              (if pick "<span class=\"pick mt-0.5 shrink-0 rounded-full border border-brand/30 bg-brand/10 px-1.5 py-px font-mono text-[10px] text-brand\">my pick</span>" "") "</label>"))))
-(def option-key (fn (letter)
-  (str (list "<span class=\"q-key mt-px flex size-5 shrink-0 items-center justify-center border font-mono text-[10px] transition-colors duration-150 rounded-full border-border bg-background/60 text-muted-foreground\"><span class=\"q-letter\">" letter "</span>" (icon "check" "q-check size-3") "</span>"))))
+(def option-key (fn (letter multi)
+  (str (list "<span class=\"q-key mt-px flex size-5 shrink-0 items-center justify-center border font-mono text-[10px] transition-colors duration-150 " (if multi "rounded-[5px]" "rounded-full") " border-border bg-background/60 text-muted-foreground\"><span class=\"q-letter\">" letter "</span>" (icon "check" "q-check size-3") "</span>"))))
+;; a drafted multi answer is its labels joined with ", "
+(def drafted-has? (fn (drafted opt multi) (if (nil? drafted) #f (if multi (member? opt (map-list text/trim (text/split drafted ","))) (= opt drafted)))))
+(def option-label-html (fn (opt detail)
+  (str (list "<span class=\"text-foreground\">" (e opt) "</span>"
+             (if detail (str (list "<span class=\"mt-0.5 block text-xs text-muted-foreground\">" (e detail) "</span>")) "")))))
+(def question-options (fn (i q drafted)
+  (let ((kind (get q 'kind)) (opts (get q 'options)) (multi (= (get q 'kind) "multi")))
+    (if (= kind "scale")
+        (str (list "<div class=\"flex flex-col gap-1\" data-scale><div class=\"flex flex-wrap gap-1\">"
+                   (str (map-list (fn (opt) (str (list "<label class=\"q-opt flex size-9 cursor-pointer items-center justify-center rounded-md border border-border/70 bg-background/40 font-mono text-[12px] hover:bg-muted/60\"><input type=\"radio\" hidden" (attr "name" (say (list "a" i))) (attr "value" opt) (if (= opt drafted) " checked" "") ">" (e opt) "</label>"))) opts))
+                   "</div>" (if (if (get q 'low) #t (get q 'high))
+                                (str (list "<div class=\"flex justify-between font-mono text-[10.5px] text-muted-foreground\"><span>" (e (or2 (get q 'low) "")) "</span><span>" (e (or2 (get q 'high) "")) "</span></div>")) "")
+                   "</div>"))
+        (with-previews q drafted (str (list "<div class=\"grid content-start gap-1.5" (if (= kind "confirm") " grid-cols-2" "") "\">"
+                   (str (map-list (fn (j) (let ((opt (nth opts j)) (detail (if (get q 'details) (nth (get q 'details) j) nil)))
+                                            (option-row (str (list (if multi
+                                                                       (str (list "<input type=\"checkbox\" hidden" (attr "name" (say (list "m" i "-" j))) (attr "value" opt) (if (if (some? drafted) (drafted-has? drafted opt #t) (= j (get q 'pick))) " checked" "") ">"))
+                                                                       (str (list "<input type=\"radio\" hidden" (attr "name" (say (list "a" i))) (attr "value" opt) (if (if (some? drafted) (= opt drafted) (= j (get q 'pick))) " checked" "") ">")))
+                                                                   (option-key (if (= kind "confirm") (if (= j 0) "y" "n") (nth letters j)) multi)))
+                                                        (option-label-html opt detail) (= j (get q 'pick)))))
+                                  (range 0 (count opts))))
+                   (let ((other (if (some? drafted) (if multi
+                                                         (text/join (filter (fn (x) (not (member? x opts))) (map-list text/trim (text/split drafted ","))) ", ")
+                                                         (if (member? drafted opts) "" drafted)) "")))
+                     (str (list "<div class=\"" (if (= kind "confirm") "col-span-2" "") "\">"
+                                (option-row (option-key "o" multi) (str (list "<input type=\"text\"" (attr "name" (say (list "o" i))) (if (= other "") "" (attr "value" other)) " placeholder=\"Something else…\" class=\"w-full border-0 bg-transparent p-0 text-[13px] text-foreground outline-0 placeholder:text-muted-foreground\">")) #f)
+                                "</div>")))
+                   "</div>")))))))
+;; an option's Markdown preview shows beside the options for the hovered or
+;; chosen one (the drafted answer, else the pick, else the first)
+(def with-previews (fn (q drafted options-html)
+  (let ((previews (or2 (get q 'previews) nil)))
+    (if (not (any? some? previews)) options-html
+        (let ((shown (let ((d (if drafted (index-of drafted (get q 'options)) nil))) (or2 d (or2 (get q 'pick) 0)))))
+          (str (list "<div class=\"@container\"><div class=\"grid gap-2 @lg:grid-cols-2\">" options-html
+                     "<div class=\"relative min-h-24 min-w-0\" data-previews>"
+                     (str (map-list (fn (j) (str (list "<div class=\"flex min-w-0 flex-col rounded-md border border-border/70 bg-background/70 @lg:absolute @lg:inset-0\"" (attr "data-preview" j) (if (= j shown) "" " hidden") ">"
+                                                       "<div class=\"border-b border-border/60 px-2.5 py-1 font-mono text-[10px] text-muted-foreground\">preview · " (e (nth (get q 'options) j)) "</div>"
+                                                       "<div class=\"markdown min-h-0 min-w-0 flex-1 overflow-auto px-2.5 py-2 text-xs leading-relaxed\">"
+                                                       (let ((p (nth previews j))) (if p (md p) "<span class=\"text-muted-foreground\">No preview for this option.</span>")) "</div></div>")))
+                                    (range 0 (count previews))))
+                     "</div></div></div>")))))))
 (def question-body (fn (id i q drafted)
-  (str (list "<div data-question=\"" i "\"><fieldset class=\"relative min-w-0 rounded-md border duration-200 border-border/80 bg-background/50\"><legend class=\"sr-only\">" (e (get q 'q)) "</legend>"
+  (str (list "<div data-question=\"" i "\"" (attr "data-kind" (get q 'kind)) "><fieldset class=\"relative min-w-0 rounded-md border duration-200 border-border/80 bg-background/50\"><legend class=\"sr-only\">" (e (get q 'q)) "</legend>"
              "<div class=\"flex w-full items-center gap-2.5 px-2.5 py-2 text-left\"><span class=\"flex size-5 shrink-0 items-center justify-center rounded-full font-mono text-[10px] bg-brand/15 text-brand\">" (+ i 1) "</span>"
              "<span class=\"min-w-0 flex-1 text-[13px] leading-snug text-foreground\">" (e (get q 'q)) "</span></div>"
              "<div class=\"grid content-start gap-1.5 px-2.5 pt-0.5 pb-2.5\">"
-             (if (empty? (get q 'options))
-                 (str (list "<input type=\"text\"" (attr "name" (say (list "a" i))) (if (some? drafted) (attr "value" drafted) "") " placeholder=\"Your answer…\" class=\"rounded-md border border-border/70 bg-background/40 px-2.5 py-2 text-[13px] outline-none focus:border-foreground/25\">"))
-                 (str (list (str (map-list (fn (j) (let ((opt (nth (get q 'options) j)))
-                                                     (option-row (str (list "<input type=\"radio\" hidden" (attr "name" (say (list "a" i))) (attr "value" opt) (if (if (some? drafted) (= opt drafted) (= j (get q 'pick))) " checked" "") ">" (option-key (nth letters j))))
-                                                                 (str (list "<span class=\"text-foreground\">" (e opt) "</span>")) (= j (get q 'pick)))))
-                                           (range 0 (count (get q 'options)))))
-                            (option-row (option-key "o") (str (list "<input type=\"text\"" (attr "name" (say (list "o" i))) (if (if (some? drafted) (not (member? drafted (get q 'options))) #f) (attr "value" drafted) "") " placeholder=\"Something else…\" class=\"w-full border-0 bg-transparent p-0 text-[13px] text-foreground outline-0 placeholder:text-muted-foreground\">")) #f))))
+             (if (= (get q 'kind) "text")
+                 (str (list "<input type=\"text\"" (attr "name" (say (list "a" i))) (if (some? drafted) (attr "value" drafted) "") (attr "placeholder" (or2 (get q 'placeholder) "Your answer…")) " class=\"rounded-md border border-border/70 bg-background/40 px-2.5 py-2 text-[13px] outline-none focus:border-foreground/25\">"))
+                 (question-options i q drafted))
              "</div></fieldset></div>"))))
 
 (def results-by-call (fn (tool-entries)

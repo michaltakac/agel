@@ -416,15 +416,21 @@
 
 ; A card's answers: for question i, "o<i>" (something else) wins over the
 ; chosen or typed "a<i>".
+;; One question's answer from the card's form: a multi joins its checked
+;; options and anything typed; otherwise the typed text wins over the pick.
+(def card-answer (fn (body i q)
+  (let ((other (text/trim (text-of (or2 (arg body (say (list "o" i))) "")))))
+    (if (= (get q 'kind) "multi")
+        (let ((picked (filter (fn (x) (not (= x ""))) (map-list (fn (j) (text-of (or2 (arg body (say (list "m" i "-" j))) ""))) (range 0 (count (get q 'options)))))))
+          (let ((all (if (= other "") picked (append picked (list other))))) (if (empty? all) nil (text/join all ", "))))
+        (if (= other "") (let ((a (arg body (say (list "a" i))))) (if (= (text-of (or2 a "")) "") nil a)) other)))))
 (def answer-card (fn (body)
   (let ((c (arg-int body "conversation")) (call (arg body "call")))
     (let ((op (get *inflight* c)))
       (if (if op (= (car (get op 'call)) call) #f)
           (let ((qs (ask-questions (cdr (second (get op 'call))))))
             (answer! call qs
-                     (map-list (fn (i) (let ((other (text/trim (text-of (or2 (arg body (say (list "o" i))) "")))))
-                                         (if (= other "") (let ((a (arg body (say (list "a" i))))) (if (= (text-of (or2 a "")) "") nil a)) other)))
-                               (range 0 (count qs)))
+                     (map-list (fn (i) (card-answer body i (nth qs i))) (range 0 (count qs)))
                      (text/trim (text-of (or2 (arg body "note") "")))))
           nil)))))
 

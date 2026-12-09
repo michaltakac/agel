@@ -41,18 +41,35 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
   - `codemode` evaluates Agel in a sandbox that holds the journal and query
     helpers.
 - **Isolated branches and the lander.** A branch can get its own git
-  worktree. Submissions queue for the lander, which handles them one at a
-  time:
-  1. merge the target branch in;
+  worktree. Settings `isolates.worktree.setup` lists shell commands run in
+  a new worktree (with `ULTIMATE_SOURCE` naming the project) before its
+  first tool call; a failure is reported to the branch, and its next tool
+  call retries. Submissions queue for the lander, which handles them one at
+  a time:
+  1. merge the target branch in and run the worktree setup again;
   2. run the configured checks, rerunning them once to tell a flaky check
-     from a broken one;
-  3. fast-forward the target, retrying up to three times;
+     from a broken one. A check is a command or `{"command", "timeout"}`
+     (seconds, default 600); an array of checks is a group that runs at
+     once ("a & b");
+  3. fast-forward the target, retrying up to three times, and with
+     settings `lander.push` push it to that remote (never forced; a failed
+     push is reported, the landing stands);
   4. report to the conversation that started the branch, which wakes.
 - **Layers.** Agents, skills and `settings.json` come from three layers:
   the clone, the user directory, then the project's `.ultimate/`. The
   project layer is read only when `--trust` is given. A later agent of the
   same name replaces an earlier one, unless it only has `addTools`; then it
-  overlays (adds tools, appends its instructions).
+  overlays (adds tools, appends its instructions). Agel files in a
+  non-builtin layer's `extensions/` load at boot, each form in its own
+  handler, so a broken file is listed on the Extensions panel and in
+  `(debug "extensions")` and the rest still load. The Agel repository has
+  its own `.ultimate/` (families, worktree setup, lander checks, reviewer
+  agents) as an example.
+- **Review team.** The `reviewer` agent runs the original's flow: it
+  starts every `reviewer-*` definition at once with one
+  `(subagent ("reviewer-a" "reviewer-b") task)` call (a list of agents runs
+  them in parallel and answers when all have), then an
+  `adversarial-reviewer` pass, and merges the verdicts.
 - **Providers.** `claude-code` drives Claude Code the way the original's
   provider (Pi's `pi-claude-code`) does: Claude Code's own tools, settings,
   slash commands and the user's MCP servers are off, and Ultimate's tools
@@ -215,8 +232,8 @@ is left; missing: not ported):
 | system, activity | done | `web.agel` | Full width without the sidebar, as the original's. Tabs Agents, Shortcuts, UI changes and Instance. Agents: an agent timeline over 30 min, 2 h or 24 h with the original's axis and lanes (runs are the spans between a conversation's `ready` records) and the event log with the original's source chips: all, events, tools, model, actions (what the user did: answers, choices, UI changes, queued input, to-dos, side chats), services (limits readings, cloud backups, ACP sessions, classifier pauses, showme verification) and reactors (automations firing, dreams, compaction, summaries, model fallbacks, goal decisions, drafted answers), errors only and a text filter, read from the last 256 KiB of the journal |
 | conversations, lineage, messages, entries | done | `forest.agel`, `store.agel`, `extensions/summaries.agel` | A summary model writes each branch's title, summary and feature when it starts, when it is steered and when it hands work to a subagent, and an activity line after each final reply, with the original's prompts and limits (80, 420, 32 characters and three words, 160); the sidebar shows the feature, the title, the activity and the summary on hover. The model is `summaryModel` in settings (`off` turns it off), else Claude Haiku through Claude Code, else the conversation's model. The calls run one at a time through a hidden conversation, so each is in the journal. A reply also refreshes the branch's tree-tally abstract (Ask, Diverged, State, Areas, Open) from its original intent and the previous abstract; the Memory surface and `/tally` show it |
 | subagents, workspaces, codemode, coding-tools, prompt, self | done | core | Commits made through `bash` carry `Ultimate-Conversation:` (`extensions/commit-trailer.agel`) |
-| questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel`, `extensions/talk.agel`, `agents/side-question.md` | **Talk it through** on a card, as the original's side-chat question flow: a side chat forked from the agent that asked (its recent transcript, the asking message and the card with keys and "(your pick)" in the first message), on a read-only agent (`read`, `memory`, `search`, `fetch`, `draft_answers`); `draft_answers` fills the card's picks and note as a draft the user still sends, and refuses once the question is answered. The Inbox shows the chat under the card with its own input; on the agent surface it opens in the Side chat panel |
-| review | done | `web.agel` | Full width with its own file list, as the original's. A picker between uncommitted changes and each branch with a workspace, total and per-file +/− counts, split or unified layout (kept as a choice), A/D/M/R status letters and directory groups in the file list. Each file is drawn in the markup of the original's diff component (@pierre/diffs 1.5.2, with its stylesheet, `web/diffs.css`, Apache-2.0) inside a shadow root: the header with change icon and counts, bars, word-level changes inside paired lines (diffWordsWithSpace-style tokens), "N unmodified lines" separators, buffers where one side has no line, the original's theme overrides. `diffs.agel` writes that markup in Agel. Click or drag line numbers (or the "+" on hover) to open the inline composer ("What should change here?", Enter comments, Esc cancels); pending drafts sit under their lines with Edit and Delete; the footer has the count, "+ note", Discard and Send review (N) to the recipient picked in the header, and the sent text is the original's (`Review of ‹spec› (N comments)`, the note, each comment's place, side, fenced excerpt and text). Syntax colours come from a small tokenizer per language with the vitesse themes' colours, where the original runs Shiki's TextMate grammars, so token boundaries can differ |
+| questions, todos, plan, side-chat, automations, onboarding | done | `ext.agel`, `extensions/talk.agel`, `agents/side-question.md` | The original's question kinds: choice, multi (square checkboxes, several answers), confirm (Yes/No side by side, y/n keys), scale (numbered steps with end labels, at most 10) and text (with a placeholder); options with a detail line, a recommended pick ("my pick", chosen when the card opens) and a Markdown preview beside the options that follows the hovered or chosen one; the tool refuses repeated labels or questions and an option named "Something else"/"Other" (the card adds it). Letter keys choose on the first unanswered question. The answer reads as the original's (`1a. Topic: option`, `2a,b. Topic: a, b`, `3: text`, then `Note: …`). **Talk it through** on a card, as the original's side-chat question flow: a side chat forked from the agent that asked (its recent transcript, the asking message and the card with keys and "(your pick)" in the first message), on a read-only agent (`read`, `memory`, `search`, `fetch`, `draft_answers`); `draft_answers` fills the card's picks and note as a draft the user still sends, and refuses once the question is answered. The Inbox shows the chat under the card with its own input; on the agent surface it opens in the Side chat panel |
+| review | done | `web.agel` | Full width with its own file list, as the original's. A picker between uncommitted changes and each branch with a workspace, total and per-file +/− counts, split or unified layout (kept as a choice), A/D/M/R status letters and directory groups in the file list. Each file is drawn in the markup of the original's diff component (@pierre/diffs 1.5.2, with its stylesheet, `web/diffs.css`, Apache-2.0) inside a shadow root: the header with change icon and counts, bars, word-level changes inside paired lines (diffWordsWithSpace-style tokens), "N unmodified lines" separators, buffers where one side has no line, the original's theme overrides. `diffs.agel` writes that markup in Agel. Click or drag line numbers (or the "+" on hover) to open the inline composer ("What should change here?", Enter comments, Esc cancels); pending drafts sit under their lines with Edit and Delete; the footer has the count, "+ note", Discard and Send review (N) to the recipient picked in the header, and the sent text is the original's (`Review of ‹spec› (N comments)`, the note, each comment's place, side, fenced excerpt and text). Untracked files count as uncommitted changes; a file over 400 KB of patch, or past 8 MB in all, is listed as "Too large to show here" and binary files as "Binary file", with the original's caps; files off screen are skipped by the browser (`content-visibility: auto`). Syntax colours come from a tokenizer in Agel with per-language rules (variables, properties, CSS units, shell commands and redirects, JSON keys, block comments and docstrings across lines) and the vitesse themes' colours; on eight sample files (Python, JavaScript, TypeScript, Rust, Go, shell, CSS, JSON) it gives 94% of characters the colour Shiki gives them in the original (Rust and shell lowest, at 88%) |
 | dream | done | `extensions/dream.agel`, `chapters.agel`, `skills/dream` | The original's flow: the two dream automations open "Start dreaming now?" on @ultimate (Start, In 2 hours, Tomorrow 9:00, Skip) and ask it to park a handoff (`dream "park"`), and hold themselves while an ask, a dream or a prepared chapter is pending; Start (or ⌘K Dream…) wakes @ultimate with `[dream.requested]` and the next branch it starts is the dream; once that is concluded, "The dream is done" offers Fall asleep…, @ultimate prepares the next chapter (`dream "prepare"`: name, three learned lines, a handover of at most 12 000 characters, with the open conversations it does not name), and Fall asleep (refused while anything works) builds the seed (memory, open to-dos, open questions, choices, the ids to continue from), takes a final cloud backup when cloud is on (skipped with its reason otherwise), and switches. **Chapters**: one journal per chapter (`<home>/journal.agel` is the first, later ones in `<home>/chapters/<name>/`, listed in `chapters.json`), a switch is `pending-chapter.json` and a restart through the supervisor, the new chapter applies its seed once (conversation and entry ids continue), wakes @ultimate with `[dream.chapter]`, starts its first backup, and shows a morning card with Back to the previous chapter; ⌘K Chapters… lists them with Switch, the status line names a later chapter, and `dream "read"` / `dream "continue"` reach a conversation of another chapter (continued as a branch with a recap). `dream "stats"` and ⌘K Tool stats… report each tool's calls, failures and mean time over the last 7 days, the 20 most frequent errors with their newest conversations, and the tools never called, as the original's `stats` action does. Difference: the original re-creates automations and scripts from the seed; this port's automations are settings, so they carry over by themselves |
 | models | done | `extensions/models.agel`, `extensions/families.agel` | Model and effort per conversation (`⌘M`); subconversations inherit. Model families as the original's: default ("Ultimate"), review, fast, tiny, design and chat built in, more added in the Families dialog (model, thinking, color, remove; the agents and features on each, and pinned definitions); agent definitions name one (`family:`), a `model` pin wins; summaries run on tiny and previews on fast unless assigned elsewhere or pinned (`summaryModel`, `instance.model`); layers from the user's settings, `model-families.json` (this project's entry, the first save also `recent`) and the project's settings; a family whose provider has no login runs the same model id on one that has, else the default family; the model dialog picks a family and the chip names it. A conversation whose model's provider has no login switches when its next input is placed: the same id on a provider with a login (a subscription only to a subscription), else its definition's pin, else the instance's model; with none it keeps the model and says so once (a `model-fallback` record and a system entry). A reply on another model or thinking level than the one before gets a divider (`ran` records only the changes). The catalogue refresh from pi.dev is under Pi's API-key providers |
 | claude-code | done | `model.agel`, `claude-native.agel` | The Claude subscription, as the original's provider drives Claude Code: native tools through an "sdk" MCP server answered over the control protocol, one warm process per conversation, its Claude Code session resumed after restarts and swaps; streams, rate-limit readings for `limits`; its own tools and the user's MCP servers off. Models from every logged-in provider share one picker (`provider/model`) |
@@ -309,19 +326,18 @@ Still different:
   and the network stay open, and caches outside the project (npm, pip)
   cannot be written. `tests/confine.sh` checks it on both seeds on macOS;
   the `bwrap` path has not been run.
-- Review's syntax colours come from a small tokenizer with the vitesse
-  colours rather than Shiki's grammars, and long files are not
-  virtualized.
+- Review's syntax colours come from Agel rules, not Shiki's grammars: 94%
+  of characters match on the samples above. Where they differ it is mostly
+  placeholders inside strings (Rust's `{}`, a shell `$(…)` in quotes).
+  Long diffs are not windowed as the original's virtualizer does; the
+  browser skips drawing files off screen instead.
 - The model, limits and warm controls open popovers by the control, as
   the original's; their contents are the port's.
-- The footer shows no token rate (↓ tok/s) and no notice of updates to
-  the Ultimate clone.
-- Skills the original ships that the port lacks: archive,
-  integrate-ultimate, adopt-ultimate-setup, and the ones about the
-  original's own TypeScript stack (solid-ui, pi-harness, verify-ui,
-  ui-preview-round, write-extension).
-- "Something else…" on a question card is a free-text option in both;
-  the original's card also offers per-option notes.
+- Skills about the original's own TypeScript stack (solid-ui, pi-harness,
+  verify-ui, ui-preview-round, write-extension) are not shipped; archive,
+  integrate-ultimate and adopt-ultimate-setup are, rewritten for the port
+  (codemode queries, `(debug "models")`, `(debug "agents")`, extensions in
+  `.ultimate/extensions/`).
 
 ## Tests
 
@@ -332,7 +348,7 @@ of them:
 | Test | What it proves |
 |---|---|
 | `prelude-test.agel` (26 checks) | List, text and JSON helpers, including 100 000-element lists and UTF-8 escapes |
-| `core-test.agel` (50 checks) | Layer overlay and trust, the settings deep merge, memory rules, edit rules, notes, notify, conclude and resume, replay equality, the transcript cache |
+| `core-test.agel` (73 checks) | Layer overlay and trust, the settings deep merge, memory rules, edit rules, notes, notify, conclude and resume, replay equality, the transcript cache; question kinds, their validation, the card each draws, its form answers and the reply wording |
 | `scenario.sh` | The end-to-end run described below, with a golden transcript |
 | `recovery.sh` | `kill -9` in the middle of a tool call (the unsafe call answered "interrupted", the safe one rerun), then a torn journal tail |
 | `swap.sh` | Under the supervisor: one swap that passes, then a broken prelude that is rolled back, with the conversation finishing on the restored core |
@@ -345,7 +361,8 @@ of them:
 | `confine.sh` | With `ULTIMATE_CONFINE=1`: `write`, `edit` and `bash` write in the working directory and `/tmp`; a write outside, a `..` path, an edit outside and a `bash` write outside are refused or blocked by the sandbox, while `bash` still reads outside. Skipped when neither `sandbox-exec` nor `bwrap` is installed |
 | `host-swap.sh` | Under the supervisor, on a copy of the seed's source: @ultimate edits the host and calls `(rebuild-host)`; the rebuilt host passes the corpus and the self-test and the core's own process is then the new binary. A host whose `*` starts from 2 builds but is refused by the corpus, one that does not compile is refused at build, and the conversation finishes on generation 1. About 7 s on Rust, 5 s on Nim |
 | `events-test.agel` (40 checks) | The event words on each host: processes, an open stdin written in order and past a pipe's buffer, sockets, `io/wait`, UTF-8 cuts and invalid bytes, 1 MB in and out, closing twice |
-| `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal; Review in the diff component's markup (shadow root, split, word change, file list, `/diffs.css`), a line comment through the composer to a pending draft and the footer, and the sent review in the original's text with the excerpt |
+| `web.sh` | The web server over HTTP with curl as the browser: the page and assets, a foreign Host refused, the event stream, a message from the composer, a question card answered, the plan and to-do it leaves, timestamps in the journal; Review in the diff component's markup (shadow root, split, word change, file list, `/diffs.css`, an untracked file, a binary placeholder), a line comment through the composer to a pending draft and the footer, and the sent review in the original's text with the excerpt |
+| `team.sh` | With a scripted model, user-layer settings and agents: a worktree setup that writes a file and sees `ULTIMATE_SOURCE`; a user extension's tool (and a broken extension listed as a load error); the reviewer starting `reviewer-a` and `reviewer-b` in one call with both answers back; the lander running a check and a group with a timeout ("passed: sh hello.sh & test -f setup-ran") and pushing the landed `main` to a bare remote |
 | `pause.sh` | The rate-limit pause on a scripted provider that answers 429 once: with Play by itself off the run holds (card, chip, popover) and nothing retries until Play, then it answers with a note; with it at 1 minute (shortened by `ULTIMATE_PAUSE_MINUTE_MS`) the run plays by itself with a divider; a Pause you press never plays by itself |
 | `names.sh` | No two manifest files define the same top-level name (Agel has one namespace), except deliberate wrappers |
 | `ext.sh` | Every panel, dialog and surface renders; status, manifest, attachments, secrets (never in the journal, mode 600), shortcuts, the model picker, pause and play; a hands-off goal whose turns call an MCP server written in Agel, draw a diagram and start a background test; then the anthropic provider against an Agel Messages-API endpoint, with usage, cost and compaction; documents, the UI change log, a Tailscale user on a phone (sender line with time zone, their own place for new pages); then, against the same endpoint standing in for OpenAI, GitHub and TypeSafe (`HOME` and Pi's directory are temporary, no real login is touched): ChatGPT and Copilot device logins and turns, the ChatGPT usage limit, `classify` from codemode and the Jev phase, the `ui` tool, `browser` driving this instance's page in a real headless Chrome (skipped without Chrome), Web Push whose VAPID signature openssl verifies and a 410 that drops the subscription, and an ACP agent written in Agel: its turn, a permission card, Ultimate's tools over MCP, a file read, Stop |
@@ -394,20 +411,25 @@ onboarding off. Four runs; 20 turns per kind in each.
 
 | Median of 4 runs (range) | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
-| Boot: spawn until `GET /` answers | 356 ms (289–397) | 318 ms (281–349) | 8 091 ms (7 597–8 439) |
-| Memory footprint of the process tree, idle | 22.4 MiB (22.2–23.0) | 20.2 MiB (20.0–20.4) | 488 MiB (486–490) |
-| … after the 40 turns | 17.4 MiB (17.2–17.8) | 14.6 MiB (14.6–15.6) | 487 MiB (486–489) |
-| Resident memory (RSS), idle / after | 33.6 / 43.5 MiB | 30.8 / 40.2 MiB | 692 / 693 MiB |
-| CPU time of the process tree, whole run | 3.2 s (3.1–3.2) | 3.0 s (3.0–3.0) | 8.2 s (7.9–8.2) |
-| Turn with one reply: median / p90 | 85 / 103 ms | 82 / 95 ms | 96 / 119 ms |
-| Turn with one shell call (two model calls): median / p90 | 141 / 157 ms | 146 / 262 ms | 193 / 216 ms |
-| Request to the model, mean bytes per call (text turns) | 9.0 KB | 9.0 KB | 55.8 KB |
-| Page: HTML / with its scripts, styles and icon | 40.0 / 331 KB | 40.0 / 331 KB | 3.9 / 1 486 KB |
-| `GET /` latency, median of 30 | 21.8 ms (21.6–21.9) | 19.6 ms (19.6–19.8) | 3.2 ms (3.1–3.2) |
+| Boot: spawn until `GET /` answers | 328 ms (279–335) | 277 ms (274–280) | 6 933 ms (6 827–8 179) |
+| Memory footprint of the process tree, idle | 23.9 MiB (23.4–24.1) | 21.7 MiB (21.3–21.7) | 489 MiB (486–490) |
+| … after the 40 turns | 18.6 MiB (18.2–19.5) | 15.7 MiB (15.7–34.5) | 491 MiB (489–492) |
+| Resident memory (RSS), idle / after | 35.0 / 44.9 MiB | 32.2 / 42.8 MiB | 685 / 689 MiB |
+| CPU time of the process tree, whole run | 3.3 s (3.3–3.3) | 3.0 s (3.0–3.1) | 8.0 s (7.9–8.2) |
+| Turn with one reply: median / p90 | 77 / 86 ms | 77 / 81 ms | 111 / 124 ms |
+| Turn with one shell call (two model calls): median / p90 | 130 / 148 ms | 126 / 142 ms | 192 / 206 ms |
+| Request to the model, mean bytes per call (text turns) | 11.1 KB | 11.1 KB | 55.8 KB |
+| Page: HTML / with its scripts, styles and icon | 40.0 / 338 KB | 40.0 / 338 KB | 3.9 / 1 486 KB |
+| `GET /` latency, median of 30 | 22.5 ms (22.3–22.6) | 20.2 ms (20.1–20.5) | 3.2 ms (3.1–3.3) |
 | State directory after the run | 24 KB | 24 KB | 58 MB |
 
 Both sides run with every extension they ship loaded: 57 on Ultimate in
-Agel, the reference's own set. Each run starts the three servers fresh, one
+Agel, the reference's own set. Measured after the question kinds, the
+review team and the tokenizer rules: against the previous set (9.0 KB per
+model request, 331 KB of page), the request grew by 2.1 KB (tool
+descriptions, among them the longer `ask` and `debug`, and the agent
+list), and the page by 7 KB of card and preview code; turns are a little faster (77
+against 85 ms on Rust), within the runs' spread. Each run starts the three servers fresh, one
 after another. Memory is macOS's physical footprint (`footprint`, what
 Activity Monitor shows: resident plus compressed pages, without clean
 pages the system can drop), which holds steady across runs; RSS is kept

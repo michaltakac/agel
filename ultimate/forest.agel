@@ -137,11 +137,35 @@
 
 ; ---- subagents: a child conversation run to its answer, reported once
 
+;; A list of agents starts every one on the task at once (a review team);
+;; the call answers when all have, each answer under its child, a child
+;; that ends without one marked missing.
+(def subagents (fn (caller agents task call)
+  (let ((unknown (find-first (fn (a) (nil? (get *agents* a))) agents)))
+    (if unknown (fail (cat "no agent definition named " unknown))
+        (let ((children (map-list (fn (a) (list a (memo (say (list "subagent:" call ":" a))
+                                                          (fn () (let ((id (new-conv 'subagent a (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
+                                                                   (input id (team-brief a task)) id)))))
+                                  agents)))
+          (pending (dict 'handle nil 'children children
+                         'poll (fn () (if (any? (fn (ch) (if (has-work? (second ch)) #t (in-flight? (second ch)))) children) nil
+                                          (ok (text/join (map-list (fn (ch) (let ((answer (final-answer (second ch))))
+                                                                              (say (list "Subagent #" (second ch) " (" (car ch) ") " (if answer (cat "answered:\n" answer) "is missing: it ended without an answer")))))
+                                                                   children)
+                                                         "\n\n")))))))))))
+;; The shipped reviewer leads every reviewer-* definition: its task names them.
+(def team-brief (fn (agent task)
+  (let ((team (filter (fn (n) (if (starts-with? n "reviewer-") #t (= n "adversarial-reviewer"))) (sort-names (map-keys *agents*)))))
+    (if (if (= agent "reviewer") (not (empty? team)) #f)
+        (str (list "Available definitions: " (text/join team ", ") "\n\n" task))
+        task))))
+(def sort-names (fn (xs) (if (empty? xs) nil (let ((p (car xs))) (append (sort-names (filter (fn (x) (text-before? x p)) (cdr xs))) (cons p (sort-names (filter (fn (x) (not (text-before? x p))) (cdr xs)))))))))
+
 (def subagent (fn (caller agent task call)
   (if (nil? (get *agents* agent)) (fail (cat "no agent definition named " agent))
       (let ((child (memo (say (list "subagent:" call))
                          (fn () (let ((id (new-conv 'subagent agent (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
-                                  (input id task)
+                                  (input id (team-brief agent task))
                                   id)))))
         ; The caller waits while the child works; the scheduler runs the
         ; child's steps and this answers once the child has none left.
@@ -209,8 +233,10 @@
             (if (= answer "") "(no memories)" answer))))))
 (deftool "branch" #f "- (branch prompt [title isolated]): start a coordinator branch for a feature or fix (@ultimate only); isolated #t gives it a git worktree."
   (fn (ctx args) (start-branch (get ctx 'conv) (arg-text args 0 "branch") (second args) (third args))))
-(deftool "subagent" #f "- (subagent agent task): run a subagent (scout, worker, reviewer, ...) on a bounded task and get its answer."
-  (fn (ctx args) (subagent (get ctx 'conv) (arg-text args 0 "subagent") (arg-text args 1 "subagent") (get ctx 'call))))
+(deftool "subagent" #f "- (subagent agent task): run a subagent (scout, worker, reviewer, ...) on a bounded task and get its answer. (subagent (agent ...) task) runs several at once on the same task and answers with every answer."
+  (fn (ctx args) (if (= (type-of (car args)) 'list)
+                     (subagents (get ctx 'conv) (map-list text-of (car args)) (arg-text args 1 "subagent") (get ctx 'call))
+                     (subagent (get ctx 'conv) (arg-text args 0 "subagent") (arg-text args 1 "subagent") (get ctx 'call)))))
 (deftool "note" #f "- (note to text): leave context for conversation `to` (an id or 'root) without waking it."
   (fn (ctx args) (note (get ctx 'conv) (car args) (arg-text args 1 "note"))))
 (deftool "notify" #f "- (notify id [wake]): be told when conversation id finishes; wake #f makes it a note."

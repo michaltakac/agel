@@ -1,0 +1,16 @@
+; Replies for tests/team.sh, per agent, in order (the scripted provider).
+(ultimate
+  "```call\n(branch \"Make hello.sh greet the user by name, read from NAME, defaulting to world.\" \"Greet by name\" #t)\n```"
+  "Started a branch for it; I'll report when it finishes."
+  "```call\n(debug \"extensions\")\n```"
+  "Landed and pushed.")
+(coordinator
+  "```call\n(bash \"cat source.txt && ls setup-ran\")\n(hello \"coordinator\")\n```"
+  "```call\n(edit \"hello.sh\" \"echo hello\" \"echo \\\"Hello, ${NAME:-world}!\\\"\")\n(bash \"git add -A && git commit -qm 'Greet by name' && git log --oneline -1\")\n(subagent \"reviewer\" \"Review HEAD~1..HEAD: hello.sh greets by name.\")\n```"
+  "```call\n(workspace \"submit\" \"None\")\n```"
+  "hello.sh greets by name; the team approved; submitted for landing.")
+(reviewer
+  "```call\n(subagent (\"reviewer-a\" \"reviewer-b\") \"Review HEAD~1..HEAD: hello.sh greets by name.\")\n```"
+  "APPROVED: both reviewers found nothing blocking.")
+(reviewer-a "APPROVED · correctness: no findings.")
+(reviewer-b "APPROVED · simplicity: no findings.")

@@ -37,6 +37,29 @@
           (let ((listed (fn (k) (let ((ex (get-or (if (= (type-of *settings*) 'map) *settings* (dict)) "extensions" nil)))
                                   (if (= (type-of ex) 'map) (member? name (or2 (get-or ex k nil) nil)) #f)))))
             (if (listed "enable") #t (if (listed "disable") #f (if x (third x) #t))))))))))
+;; Extensions beside the built-in ones: every `*.agel` in the user
+;; directory's `extensions/`, then the trusted project's
+;; `.ultimate/extensions/`, each form evaluated into the running world after
+;; the built-ins, so a later one wins. A file that does not read or a form
+;; that fails is recorded with its message and the rest still load.
+(def *ext-load-errors* nil)
+(def layer-extension-files (fn ()
+  (fold (fn (acc layer)
+          (if (= (car layer) 'builtin) acc
+              (let ((dir (path-join (second layer) "extensions")))
+                (if (fs/dir? dir)
+                    (append acc (map-list (fn (f) (path-join dir f)) (sort-names (filter (fn (f) (ends-with? f ".agel")) (fs/list dir)))))
+                    acc))))
+        nil (layers))))
+(def load-layer-extensions (fn ()
+  (def *ext-load-errors* nil)
+  (each (fn (path)
+          (let ((forms (with-handler (* p) (begin (def *ext-load-errors* (append *ext-load-errors* (list (list path (cat "does not read: " (get p 'message)))))) nil)
+                         (agel/read (or2 (fs/read path) "")))))
+            (def *current-ext* nil)
+            (each (fn (form) (with-handler (* p) (def *ext-load-errors* (append *ext-load-errors* (list (list path (get p 'message))))) (eval form))) forms)))
+        (layer-extension-files))))
+
 ; Registrations carry their extension; one turned off drops out.
 (def owned (fn (f) (list *current-ext* f)))
 (def live-fns (fn (entries) (map-list second (filter (fn (x) (ext-on? (car x))) entries))))

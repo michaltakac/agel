@@ -57,6 +57,11 @@
 ; (ask "Make sense?" ("Got it" "Tell me more" "Skip the rest") 0)
 ; (ask "What is this project about?")
 ; (ask (("Which database?" ("Postgres" "SQLite")) ("Anything else?")))
+; Kinds, as the original's: choice (options, one), multi (options, any),
+; confirm (Yes/No), scale (options are min max [low-label high-label]) and
+; text (no options). An option is a label or (label detail).
+; (ask (("Which checks?" ("lint" ("tests" "about 4 minutes")) nil multi)
+;       ("Ship it now?" nil nil confirm) ("How risky?" (1 5 "safe" "risky") nil scale)))
 ; The call stays open until the user answers on the card; the answer is
 ; this call's result. It is replay-safe: after a restart the card is open
 ; again, and an answer given before the restart is already in the journal.
@@ -64,16 +69,40 @@
 (defrecord 'answer (fn (args) (put-in 'answers (car args) (second args))))
 (def answer-of (fn (call) (get (map-of 'answers) call)))
 
+(def question-kinds '("choice" "multi" "confirm" "scale" "text"))
+(def option-label (fn (o) (if (= (type-of o) 'list) (text-of (car o)) (text-of o))))
+(def option-detail (fn (o) (if (= (type-of o) 'list) (if (second o) (text-of (second o)) nil) nil)))
+(def option-preview (fn (o) (if (= (type-of o) 'list) (if (third o) (text-of (third o)) nil) nil)))
+(def other-label? (fn (l) (member? (lower-ascii (text/trim l)) '("something else" "something else…" "something else..." "other"))))
 (def question (fn (form)
-  (let ((q (car form)) (options (second form)) (pick (third form)))
-    (if (not (= (type-of q) 'string)) (signal 'tool/arguments "each question needs its text first")
-        (dict 'q q 'options (if (= (type-of options) 'list) (map-list text-of options) nil)
-              'pick (if (= (type-of pick) 'int) pick nil))))))
+  (let ((q (car form)) (options (second form)) (pick (third form)) (given (if (fourth form) (text-of (fourth form)) nil)))
+    (let ((opts (if (= (type-of options) 'list) options nil)))
+      (let ((kind (if given given (if (empty? opts) "text" "choice"))))
+        (if (not (= (type-of q) 'string)) (signal 'tool/arguments "each question needs its text first")
+        (if (not (member? kind question-kinds)) (signal 'tool/arguments (say (list "\"" q "\": kind is one of choice, multi, confirm, scale, text")))
+        (if (if (member? kind '("choice" "multi")) (< (count opts) 2) #f) (signal 'tool/arguments (say (list "\"" q "\": a " kind " needs at least two options")))
+        (if (if (member? kind '("choice" "multi")) (not (= (count (dedupe (map-list option-label opts))) (count opts))) #f) (signal 'tool/arguments (say (list "\"" q "\": option labels repeat")))
+        (if (if (member? kind '("choice" "multi")) (any? other-label? (map-list option-label opts)) #f) (signal 'tool/arguments (say (list "\"" q "\": the card adds \"Something else\" itself")))
+        (if (= kind "scale")
+            (let ((lo (car opts)) (hi (second opts)))
+              (if (if (= (type-of lo) 'int) (if (= (type-of hi) 'int) (if (< lo hi) (<= (- hi lo) 10) #f) #f) #f)
+                  (dict 'q q 'kind kind 'options (map-list int->text (range lo (+ hi 1))) 'details nil 'pick nil
+                        'low (if (third opts) (text-of (third opts)) nil) 'high (if (fourth opts) (text-of (fourth opts)) nil))
+                  (signal 'tool/arguments (say (list "\"" q "\": a scale needs min and max, ascending, at most 10 steps")))))
+            (let ((labels (if (= kind "confirm") (list "Yes" "No") (map-list option-label opts))))
+              (dict 'q q 'kind kind 'options (if (= kind "text") nil labels)
+                    'details (if (member? kind '("choice" "multi")) (map-list option-detail opts) nil)
+                    'previews (if (member? kind '("choice" "multi")) (map-list option-preview opts) nil)
+                    'placeholder (if (if (= kind "text") (fifth form) #f) (text-of (fifth form)) nil)
+                    'pick (if (= (type-of pick) 'int) pick nil))))))))))))))
 
+;; repeated question texts are refused, as the original's tool does
+(def distinct-questions (fn (qs)
+  (if (= (count (dedupe (map-list (fn (q) (get q 'q)) qs))) (count qs)) qs (signal 'tool/arguments "two questions have the same text"))))
 (def ask-questions (fn (args)
-  (if (= (type-of (car args)) 'list) (map-list question (car args)) (list (question args)))))
+  (if (= (type-of (car args)) 'list) (distinct-questions (map-list question (car args))) (list (question args)))))
 
-(deftool "ask" #t "- (ask question [options pick]) or (ask ((question options) ...)): ask the user on a card and wait for the answer, which comes back as this call's result. options is a list of short choices (the user can always write something else); pick is the index you recommend."
+(deftool "ask" #t "- (ask question [options pick kind]) or (ask ((question options pick kind) ...)): ask the user on a card and wait for the answer, which comes back as this call's result. options is a list of short choices, each a label or (label detail) (the user can always write something else); pick is the index you recommend. kind: choice (default with options), multi (any of them), confirm (Yes/No, no options), scale (options are min max [low-label high-label], at most 10 steps) or text (default without options; a fifth element is its placeholder). An option may be (label detail preview): preview is Markdown shown beside the options for the hovered or chosen one."
   (fn (ctx args)
     (ask-questions args)
     (let ((call (get ctx 'call)))
@@ -91,14 +120,27 @@
 
 (def waiting-on-user (fn (c) (any? (fn (q) (= (car q) c)) (open-questions))))
 
-; The user's answers as the tool result: one line per question, then the note.
+; The user's answers as the tool result, worded as the original's reply:
+; one paragraph per answered question, `1a. Topic: option` for an option,
+; `2a,c. Topic: a, c` for several, `3: text` for typed text or a rating,
+; then `Note: …`. Unanswered questions are left out.
+(def answer-letters (fn (q labels)
+  (let ((opts (or2 (get q 'options) nil)))
+    (if (any? (fn (l) (not (member? l opts))) labels) nil
+        (text/join (map-list (fn (l) (nth letters (index-of l opts))) labels) ",")))))
+(def answer-line (fn (n q a)
+  (let ((kind (get q 'kind)))
+    (if (member? kind '("text" "scale")) (say (list n ": " a))
+        (let ((labels (if (= kind "multi") (map-list text/trim (text/split a ",")) (list a))))
+          (let ((ls (answer-letters q labels)))
+            (if ls (say (list n ls ". " (get q 'q) ": " (text/join labels ", "))) (say (list n ". " (get q 'q) ": " a)))))))))
 (def answer! (fn (call questions answers note)
   (commit (list 'answer call
                 (str (list (let ((who (input-sender-line))) (if who (cat who "\n") ""))
-                           (text/join (map-list (fn (i) (say (list (+ i 1) ". " (get (nth questions i) 'q) " → " (or2 (nth answers i) "(no answer)"))))
-                                                (range 0 (count questions)))
-                                      "\n")
-                           (if (= (or2 note "") "") "" (cat "\nNote: " note))))))))
+                           (text/join (append (filter some? (map-list (fn (i) (let ((a (nth answers i))) (if (nil? a) nil (answer-line (+ i 1) (nth questions i) a))))
+                                                                     (range 0 (count questions))))
+                                              (if (= (or2 note "") "") nil (list (cat "Note: " note))))
+                                      "\n\n")))))))
 
 (def dismiss! (fn (call) (commit (list 'answer call (let ((who (input-sender-line))) (str (list (if who (cat who "\n") "") "The user dismissed the card without answering.")))))))
 

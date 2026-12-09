@@ -112,7 +112,12 @@ expect "$system" 'data-src="actions"' "system (UI actions)"
 printf 'def area(w, h):\n    return w * h\n' > "$work/project/shapes.py"
 (cd "$work/project" && git add shapes.py && git -c user.name=Agel -c user.email=agel@example.invalid commit -qm shapes)
 printf 'def area(w, h):\n    return w * h * 2\n' > "$work/project/shapes.py"
+printf 'an untracked note\n' > "$work/project/notes.txt"
+printf '\000\001\002binary' > "$work/project/blob.bin"
 review=$(get '/?surface=review')
+expect "$review" 'data-review-jump="notes.txt"' "review (untracked file)"
+expect "$review" 'Binary file' "review (binary placeholder)"
+expect "$review" 'content-visibility:auto' "review (off-screen files skipped)"
 expect "$review" 'class="review-bar ' "review (bar)"
 expect "$review" 'review-layout' "review (split or unified)"
 expect "$review" '<diffs-container' "review (diff component)"

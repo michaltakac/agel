@@ -17,7 +17,8 @@
                         (if (any? (fn (l) (starts-with? l "rename from ")) ls) "rename" "change"))))
           (prev (let ((r (find-first (fn (l) (starts-with? l "rename from ")) ls))) (if r (text-after r "rename from ") nil)))
           (hunks (parse-hunks (drop-while (fn (l) (not (starts-with? l "@@"))) ls) nil nil)))
-      (dict 'name name 'prev prev 'type (if (= type "rename") (if (empty? hunks) "rename-pure" "rename-changed") type) 'hunks hunks
+      (dict 'bytes (size chunk) 'binary (any? (fn (l) (if (starts-with? l "Binary files ") #t (= l "GIT binary patch"))) ls)
+            'name name 'prev prev 'type (if (= type "rename") (if (empty? hunks) "rename-pure" "rename-changed") type) 'hunks hunks
             'adds (sum (map-list (fn (h) (count (filter (fn (l) (= (car l) 'add)) (third h)))) hunks))
             'dels (sum (map-list (fn (h) (count (filter (fn (l) (= (car l) 'del)) (third h)))) hunks)))))))
 (def parse-hunks (fn (ls cur acc)
@@ -38,12 +39,14 @@
   "fn" (list "#80A665" "#59873A") "builtin" (list "#B8A965" "#998418") "type" (list "#5DA994" "#2E8F82")
   "str" (list "#C98A7D" "#B56959") "quote" (list "#C98A7D77" "#B5695977") "num" (list "#4C9A91" "#2F798A")
   "const" (list "#C99076" "#A65E2B") "punct" (list "#666666" "#999999") "com" (list "#758575DD" "#A0ADA0")
-  "plain" (list "#DBD7CAEE" "#393A34")))
+  "plain" (list "#DBD7CAEE" "#393A34") "var" (list "#BD976A" "#B07D48") "prop" (list "#B8A965" "#998418")
+  "propq" (list "#B8A96577" "#99841877")))
 
 (def lang-of (fn (name)
   (let ((ext (let ((b (basename name))) (let ((parts (text/split b "."))) (if (< 1 (count parts)) (last parts) "")))))
     (if (member? ext '("py" "pyi")) "py"
-    (if (member? ext '("js" "jsx" "mjs" "cjs" "ts" "tsx" "mts")) "js"
+    (if (member? ext '("js" "jsx" "mjs" "cjs")) "js"
+    (if (member? ext '("ts" "tsx" "mts" "cts")) "ts"
     (if (= ext "rs") "rs"
     (if (= ext "go") "go"
     (if (member? ext '("c" "h" "cc" "cpp" "hpp" "java" "cs" "swift" "kt" "zig" "nim" "scala" "dart")) "c"
@@ -52,32 +55,32 @@
     (if (member? ext '("agel" "lisp" "scm" "clj" "el" "rkt")) "lisp"
     (if (member? ext '("css" "scss")) "css"
     (if (member? ext '("json" "jsonc")) "json"
-    (if (member? ext '("toml" "yaml" "yml" "ini")) "conf" "text"))))))))))))))
+    (if (member? ext '("toml" "yaml" "yml" "ini")) "conf" "text")))))))))))))))
 
 (def *lang-words* (dict
-  "py" (dict "kw" '("def" "class" "lambda" "and" "or" "not" "in" "is") "ctl" '("return" "if" "elif" "else" "for" "while" "import" "from" "as" "with" "try" "except" "finally" "raise" "yield" "pass" "break" "continue" "global" "nonlocal" "assert" "del" "await" "async")
-              "const" '("True" "False" "None" "self" "cls") "builtin" '("print" "len" "range" "str" "int" "float" "list" "dict" "set" "tuple" "open" "super" "isinstance" "enumerate" "zip" "map" "filter" "sorted" "sum" "min" "max" "abs" "type" "bool" "repr" "any" "all"))
-  "js" (dict "kw" '("function" "const" "let" "var" "class" "interface" "type" "enum" "extends" "implements" "new" "typeof" "instanceof" "void" "async" "keyof" "readonly" "declare" "namespace" "static" "public" "private" "protected" "get" "set")
-              "ctl" '("return" "if" "else" "for" "while" "do" "switch" "case" "break" "continue" "try" "catch" "finally" "throw" "import" "export" "from" "default" "as" "of" "in" "yield" "await")
-              "const" '("true" "false" "null" "undefined" "this" "super" "NaN" "Infinity") "builtin" '("console" "Math" "JSON" "Object" "Array" "Promise" "String" "Number" "Boolean" "Date" "Map" "Set" "Error" "Symbol" "document" "window"))
-  "rs" (dict "kw" '("fn" "let" "mut" "struct" "enum" "impl" "trait" "pub" "use" "mod" "const" "static" "type" "where" "as" "ref" "move" "dyn" "unsafe" "crate" "extern")
-              "ctl" '("return" "if" "else" "match" "for" "while" "loop" "break" "continue" "in" "async" "await")
+  "py" (dict "kw" '("def" "class" "lambda") "ctl" '("return" "if" "elif" "else" "for" "while" "import" "from" "as" "with" "try" "except" "finally" "raise" "yield" "pass" "break" "continue" "global" "nonlocal" "assert" "del" "await" "async" "and" "or" "not" "in" "is" "True" "False" "None")
+              "const" '() "builtin" '("print" "len" "range" "str" "int" "float" "list" "dict" "set" "tuple" "open" "super" "isinstance" "enumerate" "zip" "map" "filter" "sorted" "sum" "min" "max" "abs" "type" "bool" "repr" "any" "all"))
+  "js" (dict "kw" '("function" "const" "let" "var" "class" "interface" "type" "enum" "extends" "implements" "new" "typeof" "instanceof" "void" "async" "keyof" "readonly" "declare" "namespace" "static" "public" "private" "protected" "get" "set" "null" "undefined")
+              "ctl" '("return" "if" "else" "for" "while" "do" "switch" "case" "break" "continue" "try" "catch" "finally" "throw" "import" "export" "from" "default" "as" "of" "in" "yield" "await" "true" "false")
+              "const" '("this" "super" "NaN" "Infinity") "builtin" '())
+  "rs" (dict "kw" '("let" "mut" "struct" "enum" "impl" "trait" "pub" "mod" "const" "static" "type" "where" "as" "ref" "move" "dyn" "unsafe" "crate" "extern")
+              "ctl" '("fn" "use" "return" "if" "else" "match" "for" "while" "loop" "break" "continue" "in" "async" "await")
               "const" '("true" "false" "self" "Self" "super" "None" "Some" "Ok" "Err") "builtin" '("println" "print" "format" "vec" "panic" "assert" "assert_eq" "write" "writeln" "eprintln"))
-  "go" (dict "kw" '("func" "var" "const" "type" "struct" "interface" "map" "chan" "package" "go" "defer")
-              "ctl" '("return" "if" "else" "for" "range" "switch" "case" "default" "break" "continue" "select" "goto" "fallthrough" "import")
+  "go" (dict "kw" '("var" "const" "type" "struct" "interface" "map" "chan" "go" "defer")
+              "ctl" '("func" "package" "return" "if" "else" "for" "range" "switch" "case" "default" "break" "continue" "select" "goto" "fallthrough" "import")
               "const" '("true" "false" "nil" "iota") "builtin" '("make" "len" "cap" "append" "new" "panic" "recover" "print" "println" "copy" "delete"))
   "c" (dict "kw" '("int" "char" "void" "struct" "class" "public" "private" "protected" "static" "final" "const" "unsigned" "signed" "long" "short" "double" "float" "bool" "auto" "enum" "union" "typedef" "virtual" "override" "func" "fun" "val" "var" "let" "proc" "template" "typename" "extends" "implements" "interface" "new" "delete")
               "ctl" '("return" "if" "else" "for" "while" "do" "switch" "case" "default" "break" "continue" "try" "catch" "throw" "throws" "import" "package" "using" "namespace" "goto" "when" "guard" "in")
               "const" '("true" "false" "null" "nullptr" "NULL" "this" "self" "nil" "super") "builtin" '("printf" "sizeof" "malloc" "free" "std" "System" "String"))
   "sh" (dict "kw" '("function" "local" "export" "readonly" "declare") "ctl" '("if" "then" "else" "elif" "fi" "for" "while" "until" "do" "done" "case" "esac" "in" "return" "exit" "break" "continue")
-              "const" '("true" "false") "builtin" '("echo" "cd" "set" "read" "printf" "test" "source" "eval" "exec" "shift" "trap" "grep" "sed" "cat" "mkdir" "rm" "cp" "mv" "ls"))
+              "const" '() "builtin" '("echo" "cd" "set" "read" "printf" "test" "source" "eval" "exec" "shift" "trap" "kill" "wait" "pwd" "true" "false" "exit" "unset" "alias" "type" "command" "getopts" "umask"))
   "rb" (dict "kw" '("def" "class" "module" "and" "or" "not" "lambda" "proc") "ctl" '("return" "if" "elsif" "else" "unless" "end" "do" "while" "until" "for" "in" "case" "when" "begin" "rescue" "ensure" "raise" "yield" "require" "then")
               "const" '("true" "false" "nil" "self") "builtin" '("puts" "print" "p" "attr_accessor" "attr_reader"))
   "lisp" (dict "kw" '("def" "defn" "define" "defun" "defmacro" "fn" "lambda" "let" "let*" "letrec" "set!" "defrecord" "defaction" "defextension" "deftool" "defstatus" "defdialog" "defrole" "defhold" "defcommand" "defkey" "on")
               "ctl" '("if" "begin" "cond" "when" "unless" "and" "or" "do" "loop" "with-handler" "signal" "quote")
               "const" '("#t" "#f" "nil" "t") "builtin" '("car" "cdr" "cons" "list" "map-list" "filter" "fold" "str" "say" "cat" "get" "assoc" "dict" "count" "empty?" "nth"))
   "css" (dict "kw" '() "ctl" '("@media" "@import" "@layer" "@keyframes" "@supports" "!important") "const" '() "builtin" '())
-  "json" (dict "kw" '() "ctl" '() "const" '("true" "false" "null") "builtin" '())
+  "json" (dict "kw" '() "ctl" '("true" "false" "null") "const" '() "builtin" '())
   "conf" (dict "kw" '() "ctl" '() "const" '("true" "false" "null" "yes" "no") "builtin" '())
   "text" (dict "kw" '() "ctl" '() "const" '() "builtin" '())))
 
@@ -100,7 +103,7 @@
 
 ;; tokens of one line: list of (text kind)
 (def tokenize (fn (s lang) (reverse (tok-loop s lang 0 nil (dict-of-lang lang)))))
-(def dict-of-lang (fn (lang) (get-or *lang-words* lang (get *lang-words* "text"))))
+(def dict-of-lang (fn (lang) (get-or *lang-words* (if (= lang "ts") "js" lang) (get *lang-words* "text"))))
 (def tok-loop (fn (s lang i acc words)
   (if (<= (size s) i) acc
       (let ((b (text-byte s i)) (lc (line-comment-start lang)))
@@ -112,31 +115,159 @@
             (let ((q (if (if (= lang "py") (if (at? s i "\"\"\"") #t (at? s i "'''")) #f) (text-slice s i (+ i 3)) (text-slice s i (+ i 1)))))
               (if (if (= lang "lisp") (= b 39) #f) (tok-loop s lang (+ i 1) (cons (list "'" "punct") acc) words)
                   (let ((j (string-end s (+ i (size q)) q)))
-                    (let ((closed (if (<= (+ i (size q) (size q)) j) (at? s (- j (size q)) q) #f)))
+                    (let ((closed (if (<= (+ i (size q) (size q)) j) (at? s (- j (size q)) q) #f))
+                          (kinds (string-kinds s i j lang)))
                       (tok-loop s lang j
-                                (append (if closed (list (list q "quote")) nil)
-                                        (cons (list (text-slice s (+ i (size q)) (if closed (- j (size q)) j)) "str") (cons (list q "quote") acc)))
+                                (append (if closed (list (list q (second kinds))) nil)
+                                        (cons (list (text-slice s (+ i (size q)) (if closed (- j (size q)) j)) (car kinds)) (cons (list q (second kinds)) acc)))
                                 words)))))
-        (if (digit? b) (let ((j (scan-while s i (fn (c) (if (word-byte? c) #t (= c 46)))))) (tok-loop s lang j (cons (list (text-slice s i j) "num") acc) words))
+        (if (if (= lang "sh") (if (digit? b) (at? s (+ i 1) ">") #f) #f)
+            (let ((j (scan-while s (+ i 1) (fn (c) (member? c '(62 38)))))) (tok-loop s lang j (cons (list (text-slice s i j) "op") acc) words))
+        (if (if (= lang "sh") (if (not (empty? acc)) (if (ends-with? (car (car acc)) ">") (not (member? b '(38 40 36))) #f) #f) #f)
+            (let ((j (scan-while s i (fn (c) (not (member? c '(32 9 59 41 124))))))) (tok-loop s lang j (cons (list (text-slice s i j) "str") acc) words))
+        (if (if (digit? b) #t (if (= b 46) (if (< (+ i 1) (size s)) (if (digit? (text-byte s (+ i 1))) (prev-allows-number? acc) #f) #f) #f))
+            (if (= lang "css")
+                (let ((j (scan-while s i (fn (c) (if (digit? c) #t (= c 46))))))
+                  (let ((k (scan-while s j (fn (c) (if (alnum-ish? c) #t (= c 37))))))
+                    (tok-loop s lang k (append (if (< j k) (list (list (text-slice s j k) "kw")) nil) (cons (list (text-slice s i j) "num") acc)) words)))
+                (let ((j (scan-while s i (fn (c) (if (word-byte? c) #t (= c 46)))))) (tok-loop s lang j (cons (list (text-slice s i j) "num") acc) words)))
+        (if (if (= lang "sh") (if (= b 36) (if (< (+ i 1) (size s)) (member? (text-byte s (+ i 1)) '(40 123)) #f) #f) #f)
+            (tok-loop s lang (+ i 2) (cons (list (text-slice s i (+ i 2)) "punct") acc) words)
+        (if (if (= lang "sh") (if (= b 45) (if (< (+ i 1) (size s)) (if (alnum-ish? (text-byte s (+ i 1))) (if (empty? acc) #t (= (second (car acc)) "ws")) #f) #f) #f) #f)
+            (let ((j (scan-while s (+ i 1) (fn (c) (if (word-byte? c) #t (= c 45)))))) (tok-loop s lang j (cons (list (text-slice s i j) "const") acc) words))
+        (if (if (= lang "css") (if (= b 45) (if (< (+ i 1) (size s)) (let ((c (text-byte s (+ i 1)))) (if (= c 45) #t (alpha-byte? c))) #f) #f) #f)
+            (let ((j (scan-while s i css-word-byte?))) (let ((w (text-slice s i j))) (tok-loop s lang j (cons (list w (word-kind w s j lang words acc)) acc) words)))
         (if (if (= lang "lisp") (lisp-word-byte? b) (word-byte? b))
-            (let ((j (scan-while s i (if (= lang "lisp") lisp-word-byte? word-byte?))))
+            (let ((j (scan-while s i (if (= lang "lisp") lisp-word-byte? (if (= lang "css") css-word-byte? word-byte?)))))
               (let ((w (text-slice s i j)))
                 (tok-loop s lang j (cons (list w (word-kind w s j lang words acc)) acc) words)))
         (if (if (= lang "css") (= b 64) #f)
-            (let ((j (scan-while s (+ i 1) word-byte?))) (tok-loop s lang j (cons (list (text-slice s i j) "ctl") acc) words))
-            (tok-loop s lang (+ i 1) (cons (list (text-slice s i (+ i 1)) (if (member? b '(40 41 91 93 123 125 44 46 59 58)) "punct" "op")) acc) words))))))))))))
+            (let ((j (scan-while s (+ i 1) word-byte?))) (tok-loop s lang j (append (list (list (text-slice s (+ i 1) j) "ctl") (list "@" "punct")) acc) words))
+        (if (op-byte? b)
+            (let ((j (scan-while s i op-byte?))) (let ((run (text-slice s i j))) (tok-loop s lang j (cons (list run (op-kind lang run)) acc) words)))
+            (tok-loop s lang (+ i 1) (cons (list (text-slice s i (+ i 1)) (if (if (= b 46) (= lang "rs") #f) "op" (if (member? b '(40 41 91 93 123 125 44 46 59)) "punct" "op"))) acc) words))))))))))))))))))
+(def alpha-byte? (fn (b) (let ((l (lower-byte b))) (if (< 96 l) (< l 123) #f))))
+(def css-word-byte? (fn (b) (if (word-byte? b) #t (= b 45))))
+(def op-byte? (fn (b) (member? b '(61 43 45 42 47 37 60 62 33 38 124 94 126 63 58))))
+;; a dot starts a number only where a value can stand (not after a name: a.5)
+(def prev-allows-number? (fn (acc) (if (empty? acc) #t (not (member? (second (car acc)) '("var" "plain" "fn" "prop" "type" "const"))))))
+;; operator runs, coloured as the original's grammars do: assignment and
+;; arrows read as punctuation in most languages.
+(def op-kind (fn (lang run)
+  (if (member? lang '("js" "ts")) (if (member? run '("=" "=>" ":")) "punct" "op")
+  (if (= lang "py") (if (member? run '("=" "->" ":")) "punct" "op")
+  (if (= lang "go") (if (member? run '(":=" "=" ":")) "punct" "op")
+  (if (= lang "rs") (if (member? run '("=" "<" ">" "=>")) "punct" "op")
+  (if (= lang "sh") (if (member? run '("=" "&&")) "punct" "op")
+  (if (member? lang '("css" "json")) "punct"
+      "op"))))))))
+;; (body quote) kinds of a string at i..j: JSON keys are properties, Go
+;; import paths read as names, the rest are strings.
+(def string-kinds (fn (s i j lang)
+  (if (if (= lang "json") (at? s (scan-while s j df-space-byte?) ":") #f) (list "prop" "propq")
+  (if (if (= lang "go") (if (= (text/trim (text-slice s 0 i)) "") (= (text/trim (text-slice s j (size s))) "") #f) #f) (list "fn" "quote")
+      (list "str" "quote")))))
 (def prev-word (fn (acc) (let ((t (find-first (fn (t) (not (= (second t) "ws"))) acc))) (if t (car t) nil))))
+(def next-at (fn (s j) (scan-while s j df-space-byte?)))
+(def capital? (fn (w) (let ((b (text-byte w 0))) (if (< 64 b) (< b 91) #f))))
 (def word-kind (fn (w s j lang words acc)
-  (if (member? w (get words "kw")) "kw"
+  (if (member? w (get words "kw")) (if (if (= w "type") (= (prev-word acc) "import") #f) "ctl" "kw")
   (if (member? w (get words "ctl")) "ctl"
   (if (member? w (get words "const")) "const"
-  (if (member? w (get words "builtin")) "builtin"
-  (if (member? (prev-word acc) '("def" "fn" "func" "function" "defn" "defun" "class" "struct")) (if (member? (prev-word acc) '("class" "struct")) "type" "fn")
-  (if (if (= lang "lisp") (= (prev-word acc) "(") #f) "fn"
-  (if (at? s (scan-while s j df-space-byte?) "(") (if (= lang "lisp") "plain" "fn")
-  (if (if (member? lang '("js" "rs" "go" "c")) (let ((b (text-byte w 0))) (if (< 64 b) (< b 91) #f)) #f) "type"
-  (if (= lang "json") (if (at? s (scan-while s j df-space-byte?) ":") "builtin" "plain")
-      "plain")))))))))))
+  (if (member? w (get words "builtin")) (if (if (= lang "sh") (not (command-position? acc)) #f) "plain" "builtin")
+  (if (member? (prev-word acc) '("def" "fn" "func" "function" "defn" "defun" "class" "struct")) (if (member? (prev-word acc) '("class" "struct")) "type" (if (if (= lang "py") (starts-with? w "__") #f) "prop" "fn"))
+      (lang-word-kind w s j lang acc))))))))
+(def lang-word-kind (fn (w s j lang acc)
+  (let ((n (next-at s j)) (prev (prev-word acc)))
+    (if (= lang "lisp") (if (= prev "(") "fn" "plain")
+    (if (member? lang '("js" "ts"))
+        (if (at? s n "(") "fn"
+        (if (if (member? prev '("const" "let" "var")) (if (at? s n "=") (if (not (at? s n "==")) (let ((v (next-at s (+ n 1)))) (if (at? s v "(") #t (if (at? s v "async") #t (at? s v "function")))) #f) #f) #f) "fn"
+        (if (if (at? s n ":") (if (not (at? s n "::")) (member? prev '(nil "{" "," "{,")) #f) #f) (if (= lang "js") "prop" "var")
+        (if (if (= lang "ts") (if (member? w '("string" "number" "boolean" "void" "any" "unknown" "never" "object" "bigint")) #t
+                                  (if (capital? w) (member? prev '(":" "|" "&" "<" "extends" "implements" "type" "interface" "as" "keyof")) #f)) #f) "type"
+            "var"))))
+    (if (= lang "go")
+        (if (at? s n "(") "fn"
+        (if (member? w '("string" "int" "int8" "int16" "int32" "int64" "uint" "uint8" "uint16" "uint32" "uint64" "float32" "float64" "bool" "byte" "rune" "error" "any" "uintptr")) "type"
+        (if (member? prev '("package" "type")) "type"
+            "var")))
+    (if (= lang "rs")
+        (if (at? s n "::") "fn"
+        (if (if (at? s n "(") #t (at? s n "!")) (if (capital? w) "type" "fn")
+        (if (capital? w) "type"
+        (if (= prev "mod") "fn"
+            "var"))))
+    (if (= lang "sh")
+        (if (at? s n "=") "var"
+        (if (starts-with? w "$") "var"
+        (if (command-position? acc) "fn" "plain")))
+    (if (= lang "css")
+        (if (starts-with? w "--") "var"
+        (if (at? s n "(") "prop"
+        (let ((ctx (css-context acc 0)))
+          (if (= ctx "(") "var"
+          (if (= ctx ":") (if (= prev "!") "ctl" "const")
+          (if (if (at? s n ":") (not (member? prev '(":" "." "#"))) #f) "prop"
+              "var"))))))
+    (if (= lang "py")
+        (if (if (capital? w) (if (ends-with? w "Error") #t (ends-with? w "Exception")) #f) "prop"
+        (if (if (= w "f") (member? (text-byte s j) '(34 39)) #f) "op"
+            "plain"))
+    (if (member? lang '("c")) (if (at? s n "(") "fn" (if (capital? w) "type" "plain"))
+    (if (= lang "json") "plain"
+        (if (at? s n "(") "fn" "plain")))))))))))))
+;; a shell word starts a command after nothing, a pipe or a list operator
+(def command-position? (fn (acc)
+  (let ((t (find-first (fn (t) (not (= (second t) "ws"))) acc)))
+    (if (nil? t) #t (member? (car t) '("|" "||" "&&" ";" "$(" "{" "(" "then" "do" "else" "!" "`" "=$(" "time" "exec"))))))
+;; where a CSS word stands: inside a function's parentheses "(", in a
+;; declaration's value ":", or nil (a selector or a property name)
+(def css-context (fn (acc depth)
+  (if (empty? acc) nil
+      (let ((t (car (car acc))))
+        (if (= t ")") (css-context (cdr acc) (+ depth 1))
+        (if (= t "(") (if (= depth 0) "(" (css-context (cdr acc) (- depth 1)))
+        (if (= depth 0)
+            (if (member? t '(";" "{" "}")) nil
+            (if (= t ":") (if (empty? (drop-while (fn (x) (= (second x) "ws")) (cdr acc))) nil ":")
+                (css-context (cdr acc) depth)))
+            (css-context (cdr acc) depth))))))))
+
+;; ---- what spans lines: a block comment or a triple-quoted string left
+;; open carries to the next line of the same side (from the hunk's start).
+(def tokenize-open (fn (s lang open)
+  (if (nil? open) (tokenize s lang)
+      (let ((at (text/find s open 0)) (kind (if (= open "*/") "com" "str")))
+        (if (nil? at) (list (list s kind))
+            (let ((j (+ at (size open))))
+              (filter (fn (t) (not (= (car t) "")))
+                      (cons (list (text-slice s 0 (if (= kind "com") j at)) kind)
+                            (append (if (= kind "str") (list (list open "quote")) nil) (tokenize (text-slice s j (size s)) lang))))))))))
+(def triple-quotes (list "\"\"\"" "'''"))
+(def tail-state (fn (toks open)
+  (if (empty? toks) open
+      (let ((l (last toks)) (p (if (< 1 (count toks)) (nth toks (- (count toks) 2)) nil)))
+        (if (if (= (count toks) 1) (if open (nil? (text/find (car l) open 0)) #f) #f) open
+        (if (if (= (second l) "com") (if (starts-with? (car l) "/*") (not (if (< 3 (size (car l))) (ends-with? (car l) "*/") #f)) #f) #f) "*/"
+        (if (if (= (second l) "str") (if p (if (= (second p) "quote") (member? (car p) triple-quotes) #f) #f) #f) (car p)
+            nil)))))))
+(def may-open? (fn (s) (if (text/find s "/*" 0) #t (if (text/find s (car triple-quotes) 0) #t (some? (text/find s (second triple-quotes) 0))))))
+(def line-state (fn (s lang open)
+  (if (if (nil? open) (not (may-open? s)) #f) nil
+      (if (member? lang '("text" "sh" "lisp" "conf" "json")) nil
+          (tail-state (tokenize-open s lang open) open)))))
+(def with-open-states (fn (rows lang)
+  (reverse (car (fold (fn (st r)
+                        (let ((acc (car st)) (same (= (get r 'hunk) (fourth st))))
+                          (let ((so (if same (second st) nil)) (sn (if same (third st) nil)))
+                            (if (nil? (get r 'text)) (list (cons r acc) so sn (get r 'hunk))
+                                (let ((kind (get r 'kind)))
+                                  (let ((open (if (= kind 'del) so sn)))
+                                    (let ((next (line-state (get r 'text) lang open)))
+                                      (list (cons (if open (assoc r 'open open) r) acc)
+                                            (if (= kind 'add) so next) (if (= kind 'del) sn next) (get r 'hunk)))))))))
+                      (list nil nil nil nil) rows)))))
 
 ;; ---- word-level changes (diffWordsWithSpace): words, runs of spaces and
 ;; single other characters; the changed runs of a paired line, as byte ranges.
@@ -197,18 +328,27 @@
   (let ((c (get *tok-colors* kind)))
     (str (list "<span style=\"--diffs-token-dark:" (car c) ";--diffs-token-light:" (second c) "\">" (e text) "</span>")))))
 ;; whitespace joins the token after it; neighbours of one colour merge
+;; Whitespace joins the token after it, unless that is an operator or
+;; punctuation (then the token before it), as the original's grammars
+;; scope it; then neighbours of one colour merge.
+(def attach-space (fn (toks acc)
+  (if (empty? toks) (reverse acc)
+      (let ((t (car toks)))
+        (if (not (= (second t) "ws")) (attach-space (cdr toks) (cons t acc))
+            (let ((next (car-or-nil (cdr toks))))
+              (if (if next (not (member? (second next) '("op" "punct" "ws"))) #f)
+                  (attach-space (cons (list (cat (car t) (car next)) (second next)) (cdr (cdr toks))) acc)
+                  (if (empty? acc) (attach-space (cdr toks) (cons (list (car t) "plain") acc))
+                      (attach-space (cdr toks) (cons (list (cat (car (car acc)) (car t)) (second (car acc))) (cdr acc)))))))))))
 (def merge-tokens (fn (toks)
   (reverse (fold (fn (acc t)
-                   (let ((kind (if (= (second t) "ws") nil (second t))))
-                     (if (empty? acc) (cons (list (car t) kind) acc)
-                         (let ((last-t (car acc)))
-                           (if (nil? (second last-t)) (cons (list (cat (car last-t) (car t)) kind) (cdr acc))
-                               (if (if (nil? kind) #f (= (get *tok-colors* kind) (get *tok-colors* (second last-t)))) (cons (list (cat (car last-t) (car t)) kind) (cdr acc))
-                                   (cons (list (car t) kind) acc)))))))
-                 nil toks))))
-(def line-html (fn (text lang ranges)
+                   (if (if (empty? acc) #f (= (get *tok-colors* (second t)) (get *tok-colors* (second (car acc)))))
+                       (cons (list (cat (car (car acc)) (car t)) (second t)) (cdr acc))
+                       (cons t acc)))
+                 nil (attach-space toks nil)))))
+(def line-html (fn (text lang ranges open)
   (if (= text "") "\n"
-      (let ((toks (map-list (fn (t) (list (car t) (or2 (second t) "plain"))) (merge-tokens (tokenize text lang)))))
+      (let ((toks (map-list (fn (t) (list (car t) (or2 (second t) "plain"))) (merge-tokens (tokenize-open text lang open)))))
         (if (empty? ranges) (str (map-list (fn (t) (token-html (car t) (second t))) toks))
             (spans-with-ranges toks ranges 0 nil))))))
 ;; walk tokens, cutting at range edges; runs inside a range wrap in data-diff-span
@@ -282,7 +422,7 @@
   (str (list "<div data-line-type=\"" (line-type (get r 'kind)) "\" data-column-number=\"" no "\" data-line-index=\"" (index-attr r) "\"" (if sel " data-selected-line=\"\"" "") "><span data-line-number-content=\"\">" no "</span></div>"))))
 (def content-row (fn (r no alt lang sel)
   (str (list "<div data-line=\"" no "\"" (if alt (say (list " data-alt-line=\"" alt "\"")) "") " data-line-type=\"" (line-type (get r 'kind)) "\" data-line-index=\"" (index-attr r) "\"" (if sel " data-selected-line=\"\"" "") ">"
-             (line-html (get r 'text) lang (or2 (get r 'ranges) nil)) "</div>"))))
+             (line-html (get r 'text) lang (or2 (get r 'ranges) nil) (get r 'open)) "</div>"))))
 (def buffer-html (fn (n gutter)
   (if gutter (str (list "<div data-gutter-buffer=\"buffer\" data-buffer-size=\"" n "\" style=\"grid-row: span " n ";min-height:calc(" n " * 1lh);\"></div>"))
       (str (list "<div data-content-buffer=\"\" data-buffer-size=\"" n "\" style=\"grid-row: span " n ";min-height:calc(" n " * 1lh)\"></div>")))))
@@ -348,11 +488,11 @@
 ;; header and the grid; comment rows are slots filled from the light DOM.
 ;; light: (slot-name html) pairs; sel: (file start end side) being selected.
 (def render-diffs-file (fn (f split light sel)
-  (let ((rows (diff-rows (get f 'hunks))) (lang (lang-of (get f 'name)))
+  (let ((rows (with-open-states (diff-rows (get f 'hunks)) (lang-of (get f 'name)))) (lang (lang-of (get f 'name)))
         (ann (fold (fn (m l) (assoc m (text-after (car l) "annotation-") (append (get-or m (text-after (car l) "annotation-") nil) (list (car l))))) (dict) light))
         (s (if sel (if (= (car sel) (get f 'name)) sel nil) nil))
         (width (size (int->text (max2 1 (fold (fn (m r) (max2 m (max2 (or2 (get r 'old) 0) (or2 (get r 'new) 0)))) 0 (diff-rows (get f 'hunks))))))))
-    (str (list "<section class=\"scroll-mt-3\" id=\"review-file-" (e (get f 'name)) "\" data-review-file=\"" (e (get f 'name)) "\"><diffs-container class=\"block overflow-hidden rounded-md border border-border/70\">"
+    (str (list "<section class=\"scroll-mt-3\" style=\"content-visibility:auto;contain-intrinsic-size:auto " (+ 60 (* 19 (count rows))) "px\" id=\"review-file-" (e (get f 'name)) "\" data-review-file=\"" (e (get f 'name)) "\"><diffs-container class=\"block overflow-hidden rounded-md border border-border/70\">"
                "<template shadowrootmode=\"open\"><link rel=\"stylesheet\" href=\"/diffs.css\">" (diffs-header f) (diffs-sprite)
                "<pre data-diff=\"\" data-indicators=\"bars\" data-background=\"\" data-diff-type=\"" (if split "split" "single") "\" data-overflow=\"scroll\" data-interactive-line-numbers=\"\" style=\"--diffs-min-number-column-width-default: " width "ch;\">"
                (if split
@@ -365,20 +505,46 @@
 
 ;; ---- the Review surface
 
-;; What the page reviews: (spec cwd files), files parsed.
+;; What the page reviews: (spec cwd files truncated?), files parsed.
 (def review-diff (fn (page)
   (let ((ws-conv (review-target page)))
     (let ((cwd (if ws-conv (conv-cwd ws-conv) *project*))
           (spec (if ws-conv (cat (get (conv-field ws-conv 'workspace) 'base) "...HEAD") "uncommitted")))
-      (let ((diff (git-text (append (list "diff" "--no-color" "-U3" "-M") (if ws-conv (list spec) (list "HEAD"))) cwd)))
-        (list spec cwd (if (= (text/trim diff) "") nil (map-list parse-diff-file (cdr (text/split (cat "\n" diff) "\ndiff --git "))))))))))
+      (let ((diff (cat (git-text (append (list "diff" "--no-color" "-U3" "-M") (if ws-conv (list spec) (list "HEAD"))) cwd)
+                       (if ws-conv "" (untracked-diff cwd)))))
+        (let ((files (if (= (text/trim diff) "") nil (map-list parse-diff-file (cdr (text/split (cat "\n" diff) "\ndiff --git "))))))
+          (let ((capped (cap-files files))) (list spec cwd (car capped) (second capped)))))))))
+;; Untracked files count as uncommitted changes, as in the original: each as
+;; a new file against /dev/null (git exits 1 when there is a difference).
+(def untracked-diff (fn (cwd)
+  (str (map-list (fn (f) (let ((run (proc/run (list "git" "diff" "--no-color" "--no-index" "--" "/dev/null" f) cwd nil 20000)))
+                           (if (member? (get run 'code) '(0 1)) (get run 'out) "")))
+                 (filter (fn (f) (not (= f ""))) (lines (git-text (list "ls-files" "--others" "--exclude-standard") cwd)))))))
+;; The original's caps: a file over 400 KB of patch, or past 8 MB in all,
+;; is listed without its changes. (files truncated?)
+(def diff-file-cap (* 400 1024))
+(def diff-total-cap (* 8 1024 1024))
+(def cap-files (fn (files)
+  (let ((out (fold (fn (acc f)
+                     (let ((kept (car acc)) (total (second acc)))
+                       (if (< diff-file-cap (get f 'bytes)) (list (cons (assoc f 'too-large #t) kept) total (third acc))
+                           (if (< diff-total-cap (+ total (get f 'bytes))) (list (cons (assoc f 'too-large #t) kept) total #t)
+                               (list (cons f kept) (+ total (get f 'bytes)) (third acc))))))
+                   (list nil 0 #f) files)))
+    (list (reverse (car out)) (third out)))))
+;; A file shown without its changes, as the original's Placeholder.
+(def diffs-placeholder (fn (f)
+  (str (list "<section class=\"scroll-mt-3\" id=\"review-file-" (e (get f 'name)) "\" data-review-file=\"" (e (get f 'name)) "\"><div class=\"rounded-md border border-border/70 bg-card/40\" data-review-placeholder>"
+             "<div class=\"flex items-center gap-2 border-b border-border/70 px-4 py-2 font-mono text-[12px]\"><span class=\"min-w-0 flex-1 truncate\">" (e (get f 'name)) "</span>"
+             (if (get f 'binary) "" (counts-html (get f 'adds) (get f 'dels))) "</div>"
+             "<p class=\"px-4 py-3 font-mono text-[11.5px] text-muted-foreground\">" (if (get f 'binary) "Binary file" "Too large to show here") "</p></div></section>"))))
 
 (def file-status (fn (f) (let ((t (get f 'type))) (if (= t "new") (list "A" "text-diff-add") (if (= t "deleted") (list "D" "text-diff-del") (if (starts-with? t "rename") (list "R" "text-brand") (list "M" "text-muted-foreground")))))))
 (def file-dir (fn (path) (let ((parts (text/split path "/"))) (if (< 1 (count parts)) (text/join (take parts (- (count parts) 1)) "/") ""))))
 (def counts-html (fn (adds dels)
   (str (list "<span class=\"shrink-0 font-mono text-[11px] tabular-nums\"><span class=\"text-diff-add\">+" adds "</span> <span class=\"text-diff-del\">−" dels "</span></span>"))))
 (def review-file-list (fn (files)
-  (let ((dirs (sort-texts (dedupe (map-list (fn (f) (file-dir (get f 'name))) files)))))
+  (let ((dirs (sort-names (dedupe (map-list (fn (f) (file-dir (get f 'name))) files)))))
     (str (list "<nav class=\"w-64 shrink-0 overflow-y-auto border-r border-border/70 bg-sidebar py-1.5\" data-review-files>"
                (str (map-list (fn (d)
                                 (str (list "<div>" (if (= d "") "" (str (list "<div class=\"truncate px-3 pt-1.5 pb-0.5 font-mono text-[10.5px] text-muted-foreground/80\"" (attr "title" d) ">" (e d) "/</div>")))
@@ -386,12 +552,11 @@
                                                                     (str (list "<button type=\"button\" data-review-jump=\"" (e (get f 'name)) "\" aria-label=\"Jump to review file " (e (get f 'name)) "\""
                                                                                (attr "title" (if (get f 'prev) (str (list (get f 'prev) " → " (get f 'name))) (get f 'name)))
                                                                                " class=\"flex w-full justify-start gap-2 px-3 py-0.5 text-left font-normal hover:bg-accent/60\"><span class=\"w-2.5 shrink-0 font-mono text-[10.5px] " (second st) "\">" (car st) "</span>"
-                                                                               "<span class=\"min-w-0 flex-1 truncate font-mono text-[12px] text-foreground/90\">" (e (basename (get f 'name))) "</span>" (counts-html (get f 'adds) (get f 'dels)) "</button>"))))
+                                                                               "<span class=\"min-w-0 flex-1 truncate font-mono text-[12px] text-foreground/90\">" (e (basename (get f 'name))) "</span>" (if (get f 'binary) "<span class=\"font-mono text-[10.5px] text-muted-foreground\">bin</span>" (counts-html (get f 'adds) (get f 'dels))) "</button>"))))
                                                           (filter (fn (f) (= (file-dir (get f 'name)) d)) files)))
                                            "</div>")))
                               dirs))
                "</nav>")))))
-(def sort-texts (fn (xs) (if (empty? xs) nil (let ((p (car xs))) (append (sort-texts (filter (fn (x) (text-before? x p)) (cdr xs))) (cons p (sort-texts (filter (fn (x) (not (text-before? x p))) (cdr xs)))))))))
 
 (def comment-where (fn (cm) (say (list (get cm 'start) (if (= (get cm 'start) (get cm 'end)) "" (say (list "-" (get cm 'end))))))))
 (def comment-lines-html (fn (start end side)
@@ -462,9 +627,11 @@
                  "</div></header>"
                  "<div class=\"review-layout flex min-h-0 flex-1\">"
                  (if (empty? files) "" (review-file-list files))
-                 "<div class=\"flex min-w-0 flex-1 flex-col\"><div id=\"review-scroll\" class=\"min-h-0 flex-1 overflow-y-auto\"><div class=\"review-diffs space-y-3 p-3 md:p-4\">"
+                 "<div class=\"flex min-w-0 flex-1 flex-col\">"
+                 (if (fourth rd) "<p class=\"shrink-0 border-b border-border/70 bg-warning/10 px-4 py-1.5 font-mono text-[11.5px] text-warning\" data-review-truncated>This diff is too large to show whole: later files are listed without their changes.</p>" "")
+                 "<div id=\"review-scroll\" class=\"min-h-0 flex-1 overflow-y-auto\"><div class=\"review-diffs space-y-3 p-3 md:p-4\">"
                  (if (empty? files) (str (list "<p class=\"py-10 text-center text-[13px] text-muted-foreground\">no changes · " (if ws-conv (e (conv-title ws-conv)) "Uncommitted changes") "</p>"))
-                     (str (map-list (fn (f) (render-diffs-file f split (review-light f comments writing) writing)) files)))
+                     (str (map-list (fn (f) (if (if (get f 'binary) #t (get f 'too-large)) (diffs-placeholder f) (render-diffs-file f split (review-light f comments writing) writing))) files)))
                  "</div></div>"
                  (if (empty? comments) (if (get page 'review-sent) (sent-html (get page 'review-sent)) "") (review-footer page))
                  "</div></div></main>"))))))
@@ -496,7 +663,7 @@
 ;; The original's review text: the spec, the note, then each comment with
 ;; its place, the lines it covers and what it says.
 (def code-span (fn (v) (let ((ticks (if (contains? v "`") "``" "`"))) (str (list ticks (if (if (starts-with? v "`") #t (ends-with? v "`")) " " "") v (if (if (starts-with? v "`") #t (ends-with? v "`")) " " "") ticks)))))
-(def review-language (fn (file) (let ((l (lang-of file))) (if (= l "py") "python" (if (= l "js") (if (ends-with? file ".ts") "ts" (if (ends-with? file ".tsx") "tsx" "js")) (if (= l "rs") "rust" (if (= l "lisp") "lisp" (if (= l "text") "" l))))))))
+(def review-language (fn (file) (let ((l (lang-of file))) (if (= l "py") "python" (if (= l "ts") (if (ends-with? file ".tsx") "tsx" "ts") (if (= l "rs") "rust" (if (= l "lisp") "lisp" (if (= l "text") "" l))))))))
 (def review-text (fn (spec comments note)
   (text/join (append (cons (say (list "Review of " (code-span spec) " (" (count comments) " comment" (if (= (count comments) 1) "" "s") ")")) (if (if note (not (= note "")) #f) (list note) nil))
                      (map-list (fn (cm) (text/join (append (list (say (list (code-span (str (list (get cm 'file) ":" (comment-where cm)))) " (" (get cm 'side) ")")))

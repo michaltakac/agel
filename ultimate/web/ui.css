@@ -212,11 +212,11 @@ details.internal[open] > summary { margin-bottom: 8px; }
 .question.undo .undo-hint, .question.undo .undo-btn { display: inline-flex; }
 .question.undo .qhint, .question.undo .send-btn { display: none; }
 /* the question card's chosen option, as the original's (border-brand/50 bg-brand/10, a filled check) */
-.q-opt:has(input[type=radio]:checked) { border-color: color-mix(in oklab, var(--brand) 50%, transparent); background: color-mix(in oklab, var(--brand) 10%, transparent); }
+.q-opt:has(input:is([type=radio],[type=checkbox]):checked) { border-color: color-mix(in oklab, var(--brand) 50%, transparent); background: color-mix(in oklab, var(--brand) 10%, transparent); }
 .q-opt .q-check { display: none; }
-.q-opt:has(input[type=radio]:checked) .q-key { border-color: var(--brand); background: var(--brand); color: var(--brand-foreground); }
-.q-opt:has(input[type=radio]:checked) .q-check { display: block; }
-.q-opt:has(input[type=radio]:checked) .q-letter { display: none; }
+.q-opt:has(input:is([type=radio],[type=checkbox]):checked) .q-key { border-color: var(--brand); background: var(--brand); color: var(--brand-foreground); }
+.q-opt:has(input:is([type=radio],[type=checkbox]):checked) .q-check { display: block; }
+.q-opt:has(input:is([type=radio],[type=checkbox]):checked) .q-letter { display: none; }
 .q-opt:hover .q-key { border-color: color-mix(in oklab, var(--foreground) 30%, transparent); color: var(--foreground); }
 #statusbar.offline .live-dot { background: var(--warning); animation: pulse-dot 1.2s infinite; }
 .shell:has(> #sidebar[hidden]) { grid-template-columns: 0 1fr 0; }
@@ -236,3 +236,4 @@ details[open] > summary > .lucide-chevron-right { rotate: 90deg; }
 .dialog.popover-card .close { top: 8px; right: 10px; }
 .dialog.popover-card select { max-width: 11rem; }
 .dialog.popover-card .steps-box { margin-top: 8px; }
+[data-scale] .q-opt:has(input:checked) { border-color: var(--brand); background: var(--brand); color: var(--brand-foreground); }
