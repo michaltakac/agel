@@ -579,13 +579,15 @@
 (def render-agent-bar (fn (c)
   (let ((agent (agent-def (conv-field c 'agent))) (u (usage-of c)) (name (or2 (conv-field c 'agent) "ultimate")))
     (let ((w (context-window (conv-model c))))
-      (str (list "<div data-ui=\"pinned-prompt\" class=\"agent-bar pointer-events-auto bg-background pt-2 pb-1 max-md:hidden\"><div data-ui=\"turn-header\" class=\"group/context @container rounded-md border border-border/70 font-mono text-[11.5px] max-md:hidden bg-card shadow-sm\">"
-                 "<div class=\"flex h-8 w-full items-center gap-2 px-2.5 text-left text-muted-foreground\">" (icon "chevron-right" "size-3 shrink-0 text-muted-foreground/70")
+      (str (list "<div data-ui=\"pinned-prompt\" class=\"agent-bar pointer-events-auto bg-background pt-2 pb-1 max-md:hidden\"><details data-ui=\"turn-header\" class=\"group/context @container rounded-md border border-border/70 font-mono text-[11.5px] max-md:hidden bg-card shadow-sm\">"
+                 "<summary class=\"flex h-8 w-full items-center gap-2 px-2.5 text-left text-muted-foreground\">" (icon "chevron-right" "ctx-chev size-3 shrink-0 text-muted-foreground/70 transition-transform")
                  (agent-mark name 'sm nil) "<span class=\"truncate text-foreground/90\">@" (e name) "</span>"
                  "<span class=\"min-w-0 flex-1 truncate\">· " (e (window-id (conv-model c))) (let ((eff (conv-effort c))) (if (= eff "") "" (cat " · " (e eff)))) "</span>"
                  "<span class=\"ml-auto flex min-w-0 items-center gap-2.5 pl-2\"><span class=\"shrink-0 max-sm:hidden @max-xl:hidden\">" (count (agent-tools agent)) " tools · " (count (map-keys *skills*)) " skills</span>"
                  "<span data-context-bar class=\"flex h-1 overflow-hidden rounded-full bg-muted w-20 min-w-6 shrink-[100] max-sm:w-12\"><span class=\"bg-brand/70\" style=\"width:" (percent (sixth u) w) "%\"></span></span>"
-                 "<span class=\"shrink-0 text-foreground/85 tabular-nums\">" (kilo (sixth u)) "</span></span></div></div></div>"))))))
+                 "<span class=\"shrink-0 text-foreground/85 tabular-nums\">" (kilo (sixth u)) "</span></span>"
+                 (with-handler (* p) "" (if (ext-on? "context") (ctx-pin-extra c) ""))
+                 "</summary>" (with-handler (* p) "" (if (ext-on? "context") (ctx-pin-body c) "")) "</details></div>"))))))
 
 (def render-empty (fn (c)
   (if (= c *standing*)

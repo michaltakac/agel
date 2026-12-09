@@ -1,0 +1,2 @@
+; Replies for tests/context.sh (the scripted provider).
+(ultimate "First answer." "Second answer." "Third answer.")
