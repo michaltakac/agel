@@ -39,7 +39,7 @@
   "fn" (list "#80A665" "#59873A") "builtin" (list "#B8A965" "#998418") "type" (list "#5DA994" "#2E8F82")
   "str" (list "#C98A7D" "#B56959") "quote" (list "#C98A7D77" "#B5695977") "num" (list "#4C9A91" "#2F798A")
   "const" (list "#C99076" "#A65E2B") "punct" (list "#666666" "#999999") "com" (list "#758575DD" "#A0ADA0")
-  "plain" (list "#DBD7CAEE" "#393A34") "var" (list "#BD976A" "#B07D48") "prop" (list "#B8A965" "#998418")
+  "plain" (list "#DBD7CAEE" "#393A34") "var" (list "#BD976A" "#B07D48") "re" (list "#C4704F" "#AB5E3F") "prop" (list "#B8A965" "#998418")
   "propq" (list "#B8A96577" "#99841877")))
 
 (def lang-of (fn (name)
@@ -174,16 +174,31 @@
             (tok-loop s lang (+ i 1) (cons (list "\\" "const") acc) words)
         (if (if (= lang "sh") (if (= b 38) (if (not (at? s i "&&")) (if (= (+ i 1) (size s)) #t (df-space-byte? (text-byte s (+ i 1)))) #f) #f) #f)
             (tok-loop s lang (+ i 1) (cons (list "&" "punct") acc) words)
+        (if (if (= lang "sh") (sh-case-pattern-at? s i acc) #f)
+            (let ((k (text/find s ")" i)))
+              (let ((pat (text-slice s i k)))
+                (tok-loop s lang (+ k 1)
+                          (if (= pat "*") (cons (list "*)" "op") acc)
+                              (cons (list ")" "op") (append (reverse (map-list (fn (c) (if (= c "*") (list c "punct") (list c "re"))) (text-chars pat))) acc)))
+                          words)))
         (if (if (= lang "sh") (sh-arg-at? s i acc words) #f)
             (let ((j (scan-while s i sh-arg-byte?))) (tok-loop s lang j (cons (list (text-slice s i j) "str") acc) words))
         (if (if (= lang "sh") (if (not (empty? acc)) (if (ends-with? (car (car acc)) ">") (not (member? b '(38 40 36))) #f) #f) #f)
             (let ((j (scan-while s i (fn (c) (not (member? c '(32 9 59 41 124))))))) (tok-loop s lang j (cons (list (text-slice s i j) "str") acc) words))
-        (if (if (digit? b) #t (if (= b 46) (if (< (+ i 1) (size s)) (if (digit? (text-byte s (+ i 1))) (prev-allows-number? acc) #f) #f) #f))
+        (if (if (= lang "css") (if (= b 45) (if (< (+ i 1) (size s)) (if (digit? (text-byte s (+ i 1))) (if (empty? acc) #f (member? (text/trim (car (car acc))) '(":" "" "(" ","))) #f) #f) #f) #f)
+            (let ((j (scan-while s (+ i 1) (fn (c) (if (digit? c) #t (= c 46))))))
+              (let ((k (scan-while s j (fn (c) (if (alnum-ish? c) #t (= c 37))))))
+                (tok-loop s lang k (append (if (< j k) (list (list (text-slice s j k) "kw")) nil) (cons (list (text-slice s i j) "num") acc)) words)))
+        (if (if (digit? b) #t (if (= b 46) (if (< (+ i 1) (size s)) (if (digit? (text-byte s (+ i 1))) (if (prev-allows-number? acc) #t (if (= lang "css") (if (empty? acc) #f (= (car (car acc)) "/")) #f)) #f) #f) #f))
             (if (= lang "css")
                 (let ((j (scan-while s i (fn (c) (if (digit? c) #t (= c 46))))))
                   (let ((k (scan-while s j (fn (c) (if (alnum-ish? c) #t (= c 37))))))
                     (tok-loop s lang k (append (if (< j k) (list (list (text-slice s j k) "kw")) nil) (cons (list (text-slice s i j) "num") acc)) words)))
                 (let ((j (scan-while s i (fn (c) (if (word-byte? c) #t (= c 46)))))) (tok-loop s lang j (cons (list (text-slice s i j) "num") acc) words)))
+        (if (if (= lang "sh") (at? s i "$((") #f)
+            (let ((k (or2 (text/find s "))" (+ i 3)) (size s))))
+              (let ((inner (text-slice s (+ i 3) k)))
+                (tok-loop s lang k (append (reverse (if (text/find (text/trim inner) " " 0) (tokenize inner "sh") (if (= inner "") nil (list (list inner "fn"))))) (cons (list "$((" "punct") acc)) words)))
         (if (if (= lang "sh") (if (= b 36) (if (< (+ i 1) (size s)) (member? (text-byte s (+ i 1)) '(40 123)) #f) #f) #f)
             (tok-loop s lang (+ i 2) (cons (list (text-slice s i (+ i 2)) "punct") acc) words)
         (if (if (= lang "sh") (if (= b 45) (if (< (+ i 1) (size s)) (if (if (alnum-ish? (text-byte s (+ i 1))) #t (if (= (text-byte s (+ i 1)) 45) (if (< (+ i 2) (size s)) (let ((c (text-byte s (+ i 2)))) (if (alnum-ish? c) #t (df-space-byte? c))) #t) #f)) (if (empty? acc) #t (= (second (car acc)) "ws")) #f) #f) #f) #f)
@@ -191,7 +206,7 @@
         (if (if (= lang "css") (if (= b 45) (if (< (+ i 1) (size s)) (let ((c (text-byte s (+ i 1)))) (if (= c 45) #t (alpha-byte? c))) #f) #f) #f)
             (let ((j (scan-while s i css-word-byte?))) (let ((w (text-slice s i j))) (tok-loop s lang j (cons (list w (word-kind w s j lang words acc)) acc) words)))
         (if (if (= lang "lisp") (lisp-word-byte? b) (word-byte? b))
-            (let ((j (scan-while s i (if (= lang "lisp") lisp-word-byte? (if (= lang "css") css-word-byte? word-byte?)))))
+            (let ((j (scan-while s i (if (= lang "lisp") lisp-word-byte? (if (if (= lang "css") #t (if (= lang "sh") (sh-in-brace? acc) #f)) css-word-byte? word-byte?)))))
               (let ((w (text-slice s i j)))
                 (if (if (= lang "rs") (if (at? s j "!") (not (at? s j "!=")) #f) #f)
                     (tok-loop s lang (+ j 1) (cons (list (cat w "!") "fn") acc) words)
@@ -200,10 +215,20 @@
             (let ((j (scan-while s (+ i 1) word-byte?))) (tok-loop s lang j (append (list (list (text-slice s (+ i 1) j) "ctl") (list "@" "punct")) acc) words))
         (if (op-byte? b)
             (let ((j (let ((j0 (scan-while s i op-byte?))) (if (if (= lang "css") (if (< (+ i 1) j0) (if (= (text-byte s (- j0 1)) 45) (if (< j0 (size s)) (alpha-byte? (text-byte s j0)) #f) #f) #f) #f) (- j0 1) j0)))) (let ((run (text-slice s i j)))
+              (if (if (= lang "rs") (= run "<&") #f)
+                  (tok-loop s lang (+ i 1) (cons (list "<" "punct") acc) words)
+              (if (if (= lang "sh") (if (sh-export-line? s) (if (starts-with? run "=") (< 1 (size run)) #f) #f) #f)
+                  (tok-loop s lang (+ i 1) (cons (list "=" "punct") acc) words)
+              (if (if (= lang "sh") (if (= run "/") (sh-export-line? s) #f) #f)
+                  (tok-loop s lang j (cons (list "/" "plain") acc) words)
+              (if (if (= run "?") (if (member? lang '("js" "ts")) (at? s j ".") #f) #f)
+                  (tok-loop s lang (+ j 1) (cons (list "?." "punct") acc) words)
+              (if (if (= run "*") (if (= lang "css") (starts-with? (text/trim s) "*") #f) #f)
+                  (tok-loop s lang j (cons (list "*" "ctl") acc) words)
               (if (if (= run "?:") (member? lang '("js" "ts")) #f)
                   (tok-loop s lang j (append (list (list ":" "punct") (list "?" "op")) acc) words)
-                  (tok-loop s lang j (cons (list run (if (if (= lang "css") (member? run '(">" "+" "~")) #f) "op" (if (if (= lang "css") (= run "/") #f) "plain" (if (if (= lang "sh") (if (= run "=") (in-test? acc) #f) #f) "op" (if (if (= lang "py") (if (= run "=") (if (starts-with? (text/trim s) "def ") (not (= (second (car acc)) "ws")) #f) #f) #f) "op" (if (if (member? lang '("js" "ts")) (= run "?.") #f) "punct" (if (if (member? lang '("js" "ts")) (if (= run ":") (any? (fn (t) (= (car t) "?")) acc) #f) #f) "op" (op-kind lang run)))))))) acc) words))))
-            (tok-loop s lang (+ i 1) (cons (list (text-slice s i (+ i 1)) (if (if (= b 46) (= lang "rs") #f) "op" (if (if (member? b '(40 41 91 93 123 125 44 46 59)) #t (if (= b 35) (= lang "css") #f)) "punct" "op"))) acc) words))))))))))))))))))))))))
+                  (tok-loop s lang j (cons (list run (if (if (= lang "css") (member? run '(">" "+" "~")) #f) "op" (if (if (= lang "css") (= run "/") #f) "plain" (if (if (= lang "sh") (if (= run "=") (in-test? acc) #f) #f) "op" (if (if (= lang "py") (if (= run "=") (if (starts-with? (text/trim s) "def ") (not (= (second (car acc)) "ws")) #f) #f) #f) "op" (if (if (member? lang '("js" "ts")) (= run "?.") #f) "punct" (if (if (member? lang '("js" "ts")) (if (= run ":") (any? (fn (t) (= (car t) "?")) acc) #f) #f) "op" (op-kind lang run)))))))) acc) words)))))))))
+            (tok-loop s lang (+ i 1) (cons (list (text-slice s i (+ i 1)) (if (if (= b 46) (= lang "rs") #f) "op" (if (if (member? b '(40 41 91 93 123 125 44 46 59)) #t (if (= b 35) (= lang "css") #f)) "punct" "op"))) acc) words)))))))))))))))))))))))))))
 (def alpha-byte? (fn (b) (let ((l (lower-byte b))) (if (< 96 l) (< l 123) #f))))
 (def css-word-byte? (fn (b) (if (word-byte? b) #t (= b 45))))
 (def op-byte? (fn (b) (member? b '(61 43 45 42 47 37 60 62 33 38 124 94 126 63 58))))
@@ -237,12 +262,34 @@
 ;; an unquoted argument: everything up to a space, quote, $ or operator
 (def sh-arg-byte? (fn (c) (not (member? c '(32 9 59 124 38 40 41 60 62 34 39 96 36 92 125 93)))))
 (def sh-numeric? (fn (w i) (if (<= (size w) i) #t (let ((c (text-byte w i))) (if (if (digit? c) #t (= c 46)) (sh-numeric? w (+ i 1)) #f)))))
+;; a case pattern: right after `in` or `;;` on a `case … in` line, up to its `)`
+(def sh-case-pattern-at? (fn (s i acc)
+  (if (if (text/find s "case " 0) (not (= (text-byte s i) 59)) #f)
+      (if (some? (text/find s ")" i))
+          (let ((t (find-first (fn (t) (not (= (text/trim (car t)) ""))) acc)))
+            (if t (member? (text/trim (car t)) '("in" ";;" ";")) #f))
+          #f)
+      #f)))
+(def text-chars (fn (t) (map-list (fn (i) (text-slice t i (+ i 1))) (range 0 (size t)))))
+(def sh-export-line? (fn (s) (let ((t (text/trim s))) (any? (fn (k) (starts-with? t k)) '("export " "local " "readonly " "declare ")))))
+;; a command name stands here: the line's start or a separator, past any
+;; NAME=value assignments and quoted words (the original's grammar does not
+;; take a quoted word for the command)
+(def sh-skip-words (fn (acc) (if (empty? acc) acc (if (member? (second (car acc)) '("ws" "str" "quote")) (sh-skip-words (cdr acc)) acc))))
+(def sh-cmd-pos? (fn (acc)
+  (let ((rest (sh-skip-words acc)))
+    (if (empty? rest) #t
+        (if (= (text/trim (car (car rest))) "=")
+            (let ((r2 (sh-skip-words (cdr rest))))
+              (if (if (not (empty? r2)) (= (second (car r2)) "var") #f) (sh-cmd-pos? (cdr r2)) (command-position? rest)))
+            (command-position? rest))))))
 (def sh-in-brace? (fn (acc) (let ((t (find-first (fn (t) (if (= (car t) "}") #t (ends-with? (car t) "${"))) acc))) (if t (ends-with? (car t) "${") #f))))
 (def sh-arg-at? (fn (s i acc words)
   (let ((b (text-byte s i)) (prev (prev-word acc)))
     (if (sh-in-brace? acc) #f
+    (if (sh-export-line? s) #f
     (if (not (if (word-byte? b) #t (member? b '(46 47 64 43 44 37 126 58 94)))) #f
-    (if (command-position? acc) #f
+    (if (if (= prev "=") (command-position? acc) (sh-cmd-pos? acc)) #f
     (if (member? prev '("export" "local" "readonly" "declare" "for" "case")) #f
     (if (if prev (ends-with? prev "${") #f) #f
     (if (if prev (ends-with? prev "$((") #f) #f
@@ -251,7 +298,7 @@
       (if (if (member? w (get words "ctl")) (= w a) #f) #f
       (if (if (sh-numeric? a 0) (if (= prev "=") (in-test? acc) #t) #f) #f
       (if (at? s (+ i (size w)) "=") (if (= prev "=") #t (not (= w a))) 
-          #t))))))))))))))
+          #t)))))))))))))))
 ;; the ) that closes a $( at depth 0, skipping quoted text
 (def sh-close (fn (s i depth)
   (if (<= (size s) i) (size s)
@@ -265,6 +312,13 @@
   (let ((t (find-first (fn (t) (member? (car t) '("[" "[[" "]" "]]"))) acc)))
     (if t (member? (car t) '("[" "[[")) #f))))
 ;; a dot starts a number only where a value can stand (not after a name: a.5)
+;; at n, `=` or `:` (sep) and then a function: `(…) =>`, function, async
+(def js-fn-value? (fn (s n sep)
+  (if (if (at? s n sep) (not (at? s n (cat sep (if (= sep ":") ":" "=")))) #f)
+      (let ((v (next-at s (+ n 1))))
+        (if (at? s v "function") #t (if (at? s v "async") #t
+            (if (at? s v "(") (let ((c (text/find s ")" v))) (if c (at? s (next-at s (+ c 1)) "=>") #f)) #f))))
+      #f)))
 (def prev-allows-number? (fn (acc) (if (empty? acc) #t (not (member? (second (car acc)) '("var" "plain" "fn" "prop" "type" "const"))))))
 ;; operator runs, coloured as the original's grammars do: assignment and
 ;; arrows read as punctuation in most languages.
@@ -284,11 +338,13 @@
       (list "str" "quote")))))
 (def prev-word (fn (acc) (let ((t (find-first (fn (t) (not (= (second t) "ws"))) acc))) (if t (car t) nil))))
 (def next-at (fn (s j) (scan-while s j df-space-byte?)))
+;; after `Type::`, a lowercase method that is called (`Vec::new()`)
+(def rs-method-after? (fn (s i) (if (< i (size s)) (if (not (capital? (text-slice s i (+ i 1)))) (let ((j (scan-while s i word-byte?))) (if (< i j) (at? s j "(") #f)) #f) #f)))
 (def all-caps? (fn (w) (if (< 1 (size w)) (if (capital? w) (all-caps-from? w 1) #f) #f)))
-(def all-caps-from? (fn (w i) (if (<= (size w) i) #t (let ((b (text-byte w i))) (if (if (< 64 b) (< b 91) (if (digit? b) #t (= b 95))) (all-caps-from? w (+ i 1)) #f)))))
+(def all-caps-from? (fn (w i) (if (<= (size w) i) #t (let ((b (text-byte w i))) (if (if (if (< 64 b) (< b 91) #f) #t (if (digit? b) #t (= b 95))) (all-caps-from? w (+ i 1)) #f)))))
 (def capital? (fn (w) (let ((b (text-byte w 0))) (if (< 64 b) (< b 91) #f))))
 (def word-kind (fn (w s j lang words acc)
-  (if (if (member? lang '("js" "ts")) (= (prev-word acc) ".") #f) (if (at? s (next-at s j) "(") "fn" "var")
+  (if (if (member? lang '("js" "ts")) (= (prev-word acc) ".") #f) (if (if (at? s (next-at s j) "(") #t (js-fn-value? s (next-at s j) "=")) "fn" "var")
   (if (member? w (get words "kw")) (if (if (= w "type") (= (prev-word acc) "import") #f) "ctl" "kw")
   (if (member? w (get words "ctl")) "ctl"
   (if (member? w (get words "const")) "const"
@@ -301,12 +357,12 @@
     (if (member? lang '("js" "ts"))
         (if (if (at? s n "(") #t (if (at? s n "<") (if (text/find s ">(" n) (not (capital? w)) #f) #f)) "fn"
         (if (if (member? prev '("const" "let" "var")) (if (at? s n "=") (if (not (at? s n "==")) (let ((v (next-at s (+ n 1)))) (if (if (at? s v "(") (not (at? s v "((")) #f) #t (if (at? s v "async") #t (at? s v "function")))) #f) #f) #f) "fn"
-        (if (if (at? s n ":") (if (not (at? s n "::")) (member? prev '(nil "{" "," "{,")) #f) #f) (if (= lang "js") "prop" "var")
+        (if (if (at? s n ":") (if (not (at? s n "::")) (member? prev '(nil "{" "," "{,")) #f) #f) (if (js-fn-value? s n ":") "fn" (if (= lang "js") "prop" "var"))
         (if (if (= lang "ts") (if (member? w '("string" "number" "boolean" "void" "any" "unknown" "never" "object" "bigint")) #t
                                   (if (capital? w) (member? prev '(":" "|" "&" "<" "extends" "implements" "type" "interface" "as" "keyof")) #f)) #f) "type"
             "var"))))
     (if (= lang "go")
-        (if (member? prev '("&" "*")) "type"
+        (if (member? prev '("&" "*" "chan")) "type"
         (if (if (= prev ".") (if (car (cdr acc)) (= (second (car (cdr acc))) "type") #f) #f) "type"
         (if (if (at? s n "(") (member? w '("string" "int" "int8" "int16" "int32" "int64" "uint" "uint8" "uint16" "uint32" "uint64" "float32" "float64" "bool" "byte" "rune")) #f) "kw"
         (if (at? s n "(") "fn"
@@ -314,10 +370,10 @@
         (if (member? prev '("package" "type")) "type"
             "var"))))))
     (if (= lang "rs")
-        (if (all-caps? w) "const"
+        (if (all-caps? w) (if (starts-with? (text/trim s) "use ") "type" "const")
         (if (if (= prev "::") (if (not (at? s n "::")) (if (not (capital? w)) (starts-with? (text/trim s) "use ") #f) #f) #f) "plain"
         (if (if (capital? w) (if (= prev "::") (at? s n "(") #f) #f) "fn"
-        (if (if (capital? w) (if (= prev "(") (at? s n "::") #f) #f) "fn"
+        (if (if (capital? w) (if (= prev "(") (if (at? s n "::") (not (rs-method-after? s (+ n 2))) #f) #f) #f) "fn"
         (if (member? w '("str" "bool" "char" "usize" "isize" "u8" "u16" "u32" "u64" "u128" "i8" "i16" "i32" "i64" "i128" "f32" "f64")) "type"
         (if (at? s n "::") (if (capital? w) "type" "fn")
         (if (if (at? s n "(") #t (at? s n "!")) (if (capital? w) "type" "fn")
@@ -328,9 +384,12 @@
         (if (sh-in-brace? acc) "var"
         (if (at? s n "=") "var"
         (if (starts-with? w "$") "var"
-        (if (command-position? acc) "fn" "plain"))))
+        (if (sh-export-line? s) "var"
+        (if (sh-cmd-pos? acc) "fn" "plain")))))
     (if (= lang "css")
         (if (starts-with? w "--") "var"
+        (if (if (= prev ":") (starts-with? (text/trim s) ":") #f) "var"
+        (if (= prev "[") "var"
         (if (at? s n "(") "prop"
         (let ((ctx (css-context acc 0)))
           (if (= ctx "(") (if (member? w '("transparent" "currentColor" "currentcolor" "inherit" "none")) "const" "var")
@@ -338,7 +397,7 @@
           (if (= prev "layer") "plain"
           (if (if (at? s n ":") (if (not (at? s n "::")) (not (member? prev '(":" "." "#"))) #f) #f) "prop"
           (if (member? prev '("." "#" "-" "--" "::")) "var"
-              "ctl"))))))))
+              "ctl"))))))))))
     (if (= lang "py")
         (if (member? w '("self" "cls")) (if (if (= prev "(") (starts-with? (text/trim s) "def ") #f) "plain" "const")
         (if (if (starts-with? w "__") (ends-with? w "__") #f) "prop"
@@ -352,14 +411,16 @@
 ;; a shell word starts a command after nothing, a pipe or a list operator
 (def command-position? (fn (acc)
   (let ((t (find-first (fn (t) (not (= (second t) "ws"))) acc)))
-    (if (nil? t) #t (member? (car t) '("|" "||" "&&" ";" "$(" "{" "(" "then" "do" "else" "!" "`" "=$(" "time" "exec" "until" "while" "if" "elif"))))))
+    (if (nil? t) #t (if (if (= (second t) "op") (ends-with? (car t) ")") #f) #t (member? (car t) '("|" "||" "&&" ";" "$(" "{" "(" "then" "do" "else" "!" "`" "=$(" "time" "exec" "until" "while" "if" "elif")))))))
 ;; a value the original's grammar does not know: a font family, a grid
 ;; area or an animation's own name, and keywords newer than the grammar
+(def css-known-keywords '("infinite" "linear" "ease" "ease-in" "ease-out" "ease-in-out" "alternate" "forwards" "backwards" "both" "none" "normal" "reverse" "running" "paused" "top" "bottom" "left" "right" "auto" "center" "span"))
 (def css-custom-value? (fn (w acc)
   (if (capital? w) #t
   (if (= w "anywhere") #t
+  (if (member? w css-known-keywords) #f
       (let ((p (find-first (fn (t) (= (second t) "prop")) acc)))
-        (if p (member? (text/trim (car p)) '("grid-area" "animation" "animation-name" "grid-template-areas")) #f))))))
+        (if p (member? (text/trim (car p)) '("grid-area" "animation" "animation-name" "grid-template-areas")) #f)))))))
 ;; where a CSS word stands: inside a function's parentheses "(", in a
 ;; declaration's value ":", or nil (a selector or a property name)
 (def css-context (fn (acc depth)
@@ -375,14 +436,30 @@
 
 ;; ---- what spans lines: a block comment or a triple-quoted string left
 ;; open carries to the next line of the same side (from the hunk's start).
+;; TypeScript: a type argument list opened at a line's end (`actionRef<`)
+;; loses the type scope in the original's grammar until a line starts with
+;; `>`; in between, keys before `:` read as functions and types as
+;; variables. "ts<" is that state, carried from line to line like an open
+;; comment, so the colours match the original's.
+(def ts-generic-lang? (fn (lang) (member? lang '("ts" "tsx"))))
+(def ts-generic-close? (fn (s) (starts-with? (text/trim s) ">")))
+(def ts-generic-opens? (fn (s) (let ((t (text/trim s))) (if (< 1 (size t)) (if (ends-with? t "<") (alnum-ish? (text-byte t (- (size t) 2))) #f) #f))))
+(def ts-loose (fn (toks)
+  (if (empty? toks) nil
+      (let ((t (car toks)) (rest (cdr toks)))
+        (let ((next (find-first (fn (x) (not (= (text/trim (car x)) ""))) rest)))
+          (cons (if (if (member? (second t) '("var" "type" "plain" "fn")) (if next (starts-with? (text/trim (car next)) ":") #f) #f) (list (car t) "fn")
+                    (if (= (second t) "type") (list (car t) "var") t))
+                (ts-loose rest)))))))
 (def tokenize-open (fn (s lang open)
+  (if (= open "ts<") (if (ts-generic-close? s) (tokenize s lang) (ts-loose (tokenize s lang)))
   (if (nil? open) (tokenize s lang)
       (let ((at (text/find s open 0)) (kind (if (= open "*/") "com" "str")))
         (if (nil? at) (list (list s kind))
             (let ((j (+ at (size open))))
               (filter (fn (t) (not (= (car t) "")))
                       (cons (list (text-slice s 0 (if (= kind "com") j at)) kind)
-                            (append (if (= kind "str") (list (list open "quote")) nil) (tokenize (text-slice s j (size s)) lang))))))))))
+                            (append (if (= kind "str") (list (list open "quote")) nil) (tokenize (text-slice s j (size s)) lang)))))))))))
 (def triple-quotes (list "\"\"\"" "'''"))
 (def tail-state (fn (toks open)
   (if (empty? toks) open
@@ -393,9 +470,11 @@
             nil)))))))
 (def may-open? (fn (s) (if (text/find s "/*" 0) #t (if (text/find s (car triple-quotes) 0) #t (some? (text/find s (second triple-quotes) 0))))))
 (def line-state (fn (s lang open)
-  (if (if (nil? open) (not (may-open? s)) #f) nil
-      (if (member? lang '("text" "sh" "lisp" "conf" "json")) nil
-          (tail-state (tokenize-open s lang open) open)))))
+  (if (if (ts-generic-lang? lang) (= open "ts<") #f) (if (ts-generic-close? s) nil "ts<")
+  (let ((st (if (if (nil? open) (not (may-open? s)) #f) nil
+                (if (member? lang '("text" "sh" "lisp" "conf" "json")) nil
+                    (tail-state (tokenize-open s lang open) open)))))
+    (if (if (nil? st) (ts-generic-lang? lang) #f) (if (ts-generic-opens? s) "ts<" nil) st)))))
 (def with-open-states (fn (rows lang)
   (reverse (car (fold (fn (st r)
                         (let ((acc (car st)) (same (= (get r 'hunk) (fourth st))))

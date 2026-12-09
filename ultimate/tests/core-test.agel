@@ -46,7 +46,8 @@
     (check "update missing" "no memory gone" (memory-problem memory '(update "gone" fact "l" "b")))
     (check "delete missing" "no memory gone" (memory-problem memory '(delete "gone")))
     (check "bad kind" "bad kind rumour" (memory-problem memory '(add "new" rumour "l" "b")))
-    (check "long line" "line is over 120 bytes" (memory-problem memory (list 'add "new" 'fact (text/join (map-list (fn (i) "x") (range 0 121)) "") "b")))
+    (check "long line" "line is 121 characters; it must be at most 120: shorten it and move detail into the body" (memory-problem memory (list 'add "new" 'fact (text/join (map-list (fn (i) "x") (range 0 121)) "") "b")))
+    (check "accented line counts characters" nil (memory-problem memory (list 'add "new" 'fact (text/join (map-list (fn (i) "é") (range 0 120)) "") "b")))
     (check "valid add" nil (memory-problem memory '(add "new-1" lesson "l" "b")))
     (check "valid delete" nil (memory-problem memory '(delete "shape"))))))
 

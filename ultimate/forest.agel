@@ -65,6 +65,13 @@
         (if (if (digit? b) #t (if (< 96 b) (< b 123) (if (< 0 i) (= b 45) #f)))
             (slug-bytes? s (+ i 1)) #f)))))
 
+;; a text's length as JavaScript counts it (UTF-16 units), so limits
+;; match the original's: continuation bytes add nothing, 4-byte leads add 2
+(def js-length (fn (t) (js-length-from t 0 0)))
+(def js-length-from (fn (t i n)
+  (if (<= (size t) i) n
+      (let ((b (text-byte t i)))
+        (js-length-from t (+ i 1) (if (if (< 127 b) (< b 192) #f) n (if (< 239 b) (+ n 2) (+ n 1))))))))
 (def memory-problem (fn (memory op)
   (let ((verb (car op)) (slug (second op)))
     (if (not (slug? slug)) (say (list "bad slug " (agel/print slug) "; use ^[a-z0-9][a-z0-9-]{0,47}$"))
@@ -74,8 +81,8 @@
     (if (if (= verb 'update) (not (has-key? memory slug)) #f) (cat "no memory " slug)
     (let ((kind (third op)) (line (text-of (fourth op))) (body (text-of (fifth op))))
       (if (not (member? kind '(decision fact lesson archive))) (say (list "bad kind " kind))
-      (if (< 120 (size line)) "line is over 120 bytes"
-      (if (< (if (= kind 'archive) 10000 2000) (size body)) "body is too long"
+      (if (< 120 (js-length (text/trim line))) (str (list "line is " (js-length (text/trim line)) " characters; it must be at most 120: shorten it and move detail into the body"))
+      (if (< (if (= kind 'archive) 10000 2000) (js-length (text/trim body))) "body is too long"
           nil))))))))))))
 
 (def remember (fn (caller ops)
