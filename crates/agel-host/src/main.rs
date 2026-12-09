@@ -696,6 +696,8 @@ pub const HOST: &[HostWord] = &[
     word("net/send", events::net_send),
     word("net/close", events::net_close),
     word("proc/spawn", events::proc_spawn),
+    word("proc/open", events::proc_open),
+    word("proc/write", events::proc_write),
     word("proc/read", events::proc_read),
     word("proc/status", events::proc_status),
     word("proc/kill", events::proc_kill),

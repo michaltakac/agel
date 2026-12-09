@@ -99,7 +99,7 @@
 
 (def finish-model (fn (c reply start)
   (let ((calls (parse-calls reply)) (first-entry (st 'next-entry)))
-    (let ((ids (map-list (fn (i) (say (list first-entry "." (+ i 1)))) (range 0 (count calls)))))
+    (let ((ids (or2 (take-native-ids! c (count calls)) (map-list (fn (i) (say (list first-entry "." (+ i 1)))) (range 0 (count calls))))))
       (add-entry c 'assistant (list reply (map-list (fn (i) (list (nth ids i) (nth calls i))) (range 0 (count calls)))))
       (record-usage c)
       (fire 'reply (list c first-entry))

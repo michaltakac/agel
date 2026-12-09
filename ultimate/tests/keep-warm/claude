@@ -1,20 +1,53 @@
 #!/bin/sh
 # A stand-in for Claude Code: logs its arguments, answers turns from a
 # counter (a slow shell call, then a check, then done) and pings with ok.
+# With --input-format stream-json it speaks Claude Code's native-tools
+# protocol: tool_use blocks, a refusal of each call written to the session
+# file (as Claude Code does in dontAsk mode), error_max_turns.
 log="$KEEP_WARM_LOG"
 printf '%s\n' "$*" >> "$log.args"
-cat > /dev/null
+case " $* " in *" --input-format stream-json "*)
+  here=$(cd "$(dirname "$0")" && pwd)
+  # shellcheck disable=SC2086
+  exec $AGEL_HOST "$here/../../prelude.agel" "$here/../../json.agel" "$here/fake-claude.agel" -- "$@" ;;
+esac
+native=no
+sid=$(printf '%s\n' "$*" | sed -n 's/.*--\(session-id\|resume\) \([0-9a-f-]*\).*/\2/p')
+[ -n "$sid" ] || sid=$(printf '%s\n' "$*" | sed -E -n 's/.*--(session-id|resume) ([0-9a-f-]+).*/\2/p')
+session="$HOME/.claude/projects/-project/$sid.jsonl"
 case " $* " in
   *" --no-session-persistence "*" --resume "*|*" --resume "*" --no-session-persistence "*)
+    cat > /dev/null
     echo ping >> "$log.calls"
     printf '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":3,"output_tokens":1,"cache_read_input_tokens":4200,"cache_creation_input_tokens":12},"total_cost_usd":0.001}\n'
     exit 0 ;;
 esac
 n=$(cat "$log.n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$log.n"
-case $n in
-  1) r='Waiting on a slow step.\n```call\n(bash \"sleep 7; echo slept\")\n```' ;;
-  2) r='```call\n(bash \"echo again\")\n```' ;;
-  *) r='Done.' ;;
-esac
+cat > "$log.stdin.$n"
 echo "turn $n" >> "$log.calls"
-printf '{"type":"result","is_error":false,"result":"%s","usage":{"input_tokens":5,"output_tokens":9,"cache_read_input_tokens":%d,"cache_creation_input_tokens":40},"total_cost_usd":0.002}\n' "$r" $((n * 1000))
+usage=$(printf '"usage":{"input_tokens":5,"output_tokens":9,"cache_read_input_tokens":%d,"cache_creation_input_tokens":40},"total_cost_usd":0.002' $((n * 1000)))
+if [ $native = no ]; then
+  case $n in
+    1) r='Waiting on a slow step.\n```call\n(bash \"sleep 7; echo slept\")\n```' ;;
+    2) r='```call\n(bash \"echo again\")\n```' ;;
+    *) r='Done.' ;;
+  esac
+  printf '{"type":"result","is_error":false,"result":"%s",%s}\n' "$r" "$usage"
+  exit 0
+fi
+mkdir -p "$(dirname "$session")"
+# what the resumed session holds of the earlier calls' results
+[ -f "$session" ] && grep -c '"tool_result"' "$session" > "$log.results.$n" && cp "$session" "$log.session.$n"
+printf '{"type":"system","subtype":"init","session_id":"%s","tools":["mcp__ultimate__bash"]}\n' "$sid"
+call() {
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"},{"type":"tool_use","id":"toolu_%s","name":"mcp__ultimate__bash","input":{"command":"%s"}}]}}\n' "$1" "$2" "$3"
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%s","content":"Permission to use mcp__ultimate__bash has been denied.","is_error":true}]},"toolUseResult":"Error: denied"}\n' "$2" >> "$session"
+  printf '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":2,%s}\n' "$usage"
+}
+case $n in
+  1) call 'Waiting on a slow step.' a1 'sleep 7; echo slept' ;;
+  2) call '' b2 'echo again' ;;
+  *) printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}\n'
+     printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":""}]}}\n'
+     printf '{"type":"result","subtype":"success","is_error":false,"result":"",%s}\n' "$usage" ;;
+esac

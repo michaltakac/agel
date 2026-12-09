@@ -18,6 +18,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -44,6 +45,8 @@ struct Proc {
     out_ended: bool,
     err_ended: bool,
     exit: Option<i64>,
+    /// For `proc/open`: the writer thread's queue; dropping it closes stdin.
+    input: Option<Sender<String>>,
 }
 
 impl Proc {
@@ -357,10 +360,50 @@ pub fn net_close(args: &[Value]) -> Result<Value, HostError> {
 /// `(proc/spawn argv cwd stdin)`: starts a process in its own group.
 pub fn proc_spawn(args: &[Value]) -> Result<Value, HostError> {
     arity("proc/spawn", args, 3)?;
-    let mut command = command_for("proc/spawn", &args[0], &args[1])?;
     let input = optional_text("proc/spawn", &args[2])?.map(str::to_owned);
+    start_proc("proc/spawn", &args[0], &args[1], input.map(Stdin::Once))
+}
+
+/// `(proc/open argv cwd)`: as `proc/spawn`, with stdin left open for
+/// `proc/write`.
+pub fn proc_open(args: &[Value]) -> Result<Value, HostError> {
+    arity("proc/open", args, 2)?;
+    start_proc("proc/open", &args[0], &args[1], Some(Stdin::Open))
+}
+
+/// `(proc/write proc text)`: queues text for an opened process's stdin, in
+/// order, without blocking; `#f` once stdin is closed or the process is gone.
+/// `(proc/write proc nil)` closes stdin.
+pub fn proc_write(args: &[Value]) -> Result<Value, HostError> {
+    arity("proc/write", args, 2)?;
+    let id = handle_id("proc/write", &args[0])?;
+    let payload = optional_text("proc/write", &args[1])?.map(str::to_owned);
+    match lock().handles.get_mut(&id) {
+        Some(Handle::Proc(proc)) => Ok(Value::Bool(match payload {
+            None => proc.input.take().is_some(),
+            Some(text) => proc
+                .input
+                .as_ref()
+                .is_some_and(|queue| queue.send(text).is_ok()),
+        })),
+        _ => Err(missing("proc/write", id)),
+    }
+}
+
+enum Stdin {
+    Once(String),
+    Open,
+}
+
+fn start_proc(
+    word: &str,
+    argv: &Value,
+    cwd: &Value,
+    stdin: Option<Stdin>,
+) -> Result<Value, HostError> {
+    let mut command = command_for(word, argv, cwd)?;
     command
-        .stdin(if input.is_some() {
+        .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -370,11 +413,30 @@ pub fn proc_spawn(args: &[Value]) -> Result<Value, HostError> {
     own_group(&mut command);
     let mut child = command
         .spawn()
-        .map_err(|problem| error("proc/spawn", format!("proc/spawn: {problem}")))?;
-    if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
-        thread::spawn(move || {
-            let _ = stdin.write_all(input.as_bytes());
-        });
+        .map_err(|problem| error(word, format!("{word}: {problem}")))?;
+    let mut queue = None;
+    match (child.stdin.take(), stdin) {
+        (Some(mut pipe), Some(Stdin::Once(input))) => {
+            thread::spawn(move || {
+                let _ = pipe.write_all(input.as_bytes());
+            });
+        }
+        (Some(mut pipe), Some(Stdin::Open)) => {
+            let (sender, receiver) = mpsc::channel::<String>();
+            queue = Some(sender);
+            thread::spawn(move || {
+                for text in receiver {
+                    if pipe
+                        .write_all(text.as_bytes())
+                        .and_then(|()| pipe.flush())
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+        _ => {}
     }
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
@@ -385,6 +447,7 @@ pub fn proc_spawn(args: &[Value]) -> Result<Value, HostError> {
         out_ended: false,
         err_ended: false,
         exit: None,
+        input: queue,
     }));
     thread::spawn(move || read_proc(id, stdout, false));
     thread::spawn(move || read_proc(id, stderr, true));

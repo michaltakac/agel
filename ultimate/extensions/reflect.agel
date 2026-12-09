@@ -39,6 +39,7 @@
   (let ((cargo (if (tool-on-path? "cargo") (fs/exists? (path-join src "Cargo.toml")) #f))
         (nim (if (tool-on-path? "nim") (fs/exists? (path-join src "seeds/nim/agel.nim")) #f))
         (sbcl (if (tool-on-path? "sbcl") (if (fs/exists? (path-join src "bootstrap/common-lisp/agel-reference.lisp")) (fs/exists? (path-join src "scripts/test-bootstrap.sh")) #f) #f))
+        (mc (if (fs/exists? (path-join src "bootstrap/metacircular-check.agel")) (fs/exists? (path-join src "crates/agel-stdlib/stdlib.agel")) #f))
         (target (path-join scratch "target")) (manifest (path-join src "Cargo.toml")))
     (list
       (if cargo (list "rust seed: conformance" (list "cargo" "test" "--release" "--quiet" "-p" "agel-core" "--test" "conformance" "--manifest-path" manifest "--target-dir" target) 1200000)
@@ -47,8 +48,12 @@
                     (list "sh" "-c" (str (list "mkdir -p '" scratch "' && nim c -d:release --hints:off --verbosity:0 --nimcache:'" scratch "/nimcache' -o:'" scratch "/agel' seeds/nim/agel.nim && '" scratch "/agel' conform conformance/core")))
                     900000)
           (list "nim seed: conformance" nil "nim or seeds/nim/agel.nim missing"))
-      (if cargo (list "agel in agel: metacircular corpus" (list "cargo" "test" "--release" "--quiet" "-p" "agel-stdlib" "--lib" "metacircular" "--manifest-path" manifest "--target-dir" target) 1200000)
-          (list "agel in agel: metacircular corpus" nil "cargo or Cargo.toml missing"))
+      ; Agel evaluating Agel on each seed: bootstrap/metacircular-check.agel
+      ; loads agel/meta from the standard library and compares it with the seed
+      (if (if cargo mc #f) (list "rust seed: agel in agel" (list "cargo" "run" "--release" "--quiet" "-p" "agel-host" "--manifest-path" manifest "--target-dir" target "--" "crates/agel-stdlib/stdlib.agel" "bootstrap/metacircular-check.agel" "--" "bootstrap") 1200000)
+          (list "rust seed: agel in agel" nil "cargo, Cargo.toml or the metacircular check missing"))
+      (if (if nim mc #f) (list "nim seed: agel in agel" (list "sh" "-c" (str (list "'" scratch "/agel' host crates/agel-stdlib/stdlib.agel bootstrap/metacircular-check.agel -- bootstrap"))) 300000)
+          (list "nim seed: agel in agel" nil "nim, seeds/nim/agel.nim or the metacircular check missing"))
       (if (if cargo sbcl #f) (list "bootstrap: Common Lisp reference = Rust seed" (list "sh" "-c" (str (list "CARGO_TARGET_DIR='" target "' sh scripts/test-bootstrap.sh"))) 1200000)
           (list "bootstrap: Common Lisp reference = Rust seed" nil "sbcl or cargo missing"))))))
 (def stage-skipped? (fn (stage) (nil? (second stage))))
@@ -92,7 +97,7 @@
       "- ultimate: " *clone-dir* "/*.agel — (restart): self-test, then swap or roll back\n"
       "- host (" kind "): " (if (= kind "nim") "seeds/nim/agel.nim" "crates/agel-core, crates/agel-host") " — (rebuild-host): build, the language gate, self-test, then swap or roll back\n"
       "- the other seed: " (if (= kind "nim") "crates/agel-core, crates/agel-host" "seeds/nim/agel.nim") " — the language gate\n"
-      "- agel in agel: crates/agel-stdlib/stdlib.agel (agel/meta) — the language gate's metacircular corpus\n"
+      "- agel in agel: crates/agel-stdlib/stdlib.agel (agel/meta) — the language gate runs its metacircular corpus on each seed (bootstrap/metacircular-check.agel)\n"
       "- bootstrap: bootstrap/common-lisp/agel-reference.lisp, bootstrap/*.forms, conformance/core — the language gate\n\n"
       "Language gate here:\n"
       (text/join (map-list (fn (s) (str (list (if (stage-skipped? s) "  skipped: " "  runs:    ") (car s) (if (stage-skipped? s) (str (list " (" (third s) ")")) ""))))

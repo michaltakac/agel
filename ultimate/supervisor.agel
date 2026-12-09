@@ -78,9 +78,10 @@
 ; when it passes, else (stage output).
 ; The language gate (extensions/reflect.agel) after the seed's own stages:
 ; the other seed, Agel in Agel and the bootstrap reference, each this
-; machine has the tools for (the seed's own conformance already ran).
+; machine has the tools for (the seed's own conformance already ran; its
+; Agel in Agel check runs here, on the candidate's source).
 (def gate-stages (fn ()
-  (filter (fn (st) (if (stage-skipped? st) #f (not (starts-with? (car st) (cat (host-kind) " seed")))))
+  (filter (fn (st) (if (stage-skipped? st) #f (not (= (car st) (cat (host-kind) " seed: conformance")))))
           (language-stages (host-source) (path-join *home* "hosts/language-check")))))
 (def try-host (fn (host stages)
   (if (empty? stages)

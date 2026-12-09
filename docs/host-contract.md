@@ -89,6 +89,8 @@ condition named after the word.
 | `net/send` | conn text | Writes all of it (waits up to 5 s); `#t`, or `#f` if the peer is gone |
 | `net/close` | handle | Closes a listener or a connection; nil (closing twice is harmless) |
 | `proc/spawn` | argv cwd stdin | Starts a process in its own process group; `stdin` (text or nil) is written, then closed; a handle |
+| `proc/open` | argv cwd | As `proc/spawn`, with stdin left open for `proc/write`; a handle |
+| `proc/write` | proc text | Writes text to an opened process's stdin, in order, while its output keeps being read (no deadlock on a full pipe); `#f` once stdin is closed or the process is gone. `(proc/write proc nil)` closes stdin |
 | `proc/read` | proc | `{out err}`: output since the last `proc/read`, `""` when none |
 | `proc/status` | proc | nil while running or while output is still arriving; then the exit code (-1 if a signal ended it) |
 | `proc/kill` | proc | Kills the process group; nil |

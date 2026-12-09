@@ -160,9 +160,19 @@
     (def *jobs* nil)
     (let ((kept (filter some? (map-list poll-job current))))
       (def *jobs* (append kept *jobs*))))))
+; (start-open-job argv cwd watch done): a job whose stdin stays open;
+; (watch h out) sees its whole output so far on each poll and may write to
+; it (a Claude Code process answering control requests).
+(def start-open-job (fn (argv cwd watch done)
+  (let ((h (proc/open argv cwd)))
+    (def *jobs* (cons (dict 'h h 'out "" 'err "" 'done done 'watch watch) *jobs*))
+    h)))
 (def poll-job (fn (j)
   (let ((chunk (proc/read (get j 'h))))
     (let ((j2 (fields j (list 'out (cat (get j 'out) (get chunk 'out)) 'err (cat (get j 'err) (get chunk 'err))))))
+      (if (if (get-or j 'watch nil) (not (= (get chunk 'out) "")) #f)
+          (with-handler (* problem) (io/eprint (say (list "job watch: " (get problem 'message) "\n"))) ((get j 'watch) (get j 'h) (get j2 'out)))
+          nil)
       (let ((code (proc/status (get j 'h))))
         (if (nil? code) j2
             (let ((rest (proc/read (get j 'h))))

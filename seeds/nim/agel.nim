@@ -889,7 +889,7 @@ proc posix_spawn_file_actions_addchdir_np(actions: var Tposix_spawn_file_actions
     path: cstring): cint {.importc, header: "<spawn.h>".}
 
 proc spawnProcess(word: string, argv: seq[Value], cwd: Value, stdinPath, outPath, errPath: string,
-                  ownGroup: bool, outFd: cint = -1, errFd: cint = -1): Pid =
+                  ownGroup: bool, outFd: cint = -1, errFd: cint = -1, inFd: cint = -1): Pid =
   if argv.len == 0: raise condition("proc/argv", word & " needs a program")
   var strings: seq[string]
   for argument in argv: strings.add hostText(word, argument)
@@ -910,13 +910,22 @@ proc spawnProcess(word: string, argv: seq[Value], cwd: Value, stdinPath, outPath
   if errPath.len > 0:
     discard posix_spawn_file_actions_addopen(actions, 2, errPath.cstring,
       O_WRONLY or O_CREAT or O_TRUNC, 0o600)
+  if inFd >= 0: discard posix_spawn_file_actions_adddup2(actions, inFd, 0)
   if outFd >= 0: discard posix_spawn_file_actions_adddup2(actions, outFd, 1)
   if errFd >= 0: discard posix_spawn_file_actions_adddup2(actions, errFd, 2)
   if cwd.kind != vkNil:
     discard posix_spawn_file_actions_addchdir_np(actions, hostText(word, cwd).cstring)
+  # The host ignores SIGPIPE (for proc/write); children get the default
+  # back, as Rust's Command gives it.
+  var defaults: Sigset
+  discard sigemptyset(defaults)
+  discard sigaddset(defaults, SIGPIPE)
+  discard posix_spawnattr_setsigdefault(attributes, defaults)
   if ownGroup:
-    discard posix_spawnattr_setflags(attributes, POSIX_SPAWN_SETPGROUP)
+    discard posix_spawnattr_setflags(attributes, POSIX_SPAWN_SETPGROUP or POSIX_SPAWN_SETSIGDEF)
     discard posix_spawnattr_setpgroup(attributes, 0)
+  else:
+    discard posix_spawnattr_setflags(attributes, POSIX_SPAWN_SETSIGDEF)
   var pid: Pid
   let status = posix_spawnp(pid, cargs[0], actions, attributes, cargs, environ)
   if status != 0:
@@ -990,6 +999,7 @@ type
     of hkConn: conn: Stream
     of hkProc:
       pid: Pid
+      input: cint    # proc/open's stdin, -1 when closed or never open
       output, errors: Stream
       reaped: bool
       status: cint
@@ -1290,7 +1300,63 @@ proc procSpawn(args: seq[Value]): Value =
     discard close(errors[1])
   prepareFd(output[0])
   prepareFd(errors[0])
-  register(Handle(kind: hkProc, pid: pid, output: Stream(fd: output[0]), errors: Stream(fd: errors[0])))
+  register(Handle(kind: hkProc, pid: pid, input: -1, output: Stream(fd: output[0]), errors: Stream(fd: errors[0])))
+
+proc procOpen(args: seq[Value]): Value =
+  hostArity("proc/open", args, 2)
+  let argv = hostList("proc/open", args[0])
+  let input = makePipe("proc/open")
+  let output = makePipe("proc/open")
+  let errors = makePipe("proc/open")
+  var pid: Pid
+  try:
+    pid = spawnProcess("proc/open", argv, args[1], "", "", "", true, output[1], errors[1], input[0])
+  except CatchableError:
+    discard close(input[1])
+    raise
+  finally:
+    discard close(input[0])
+    discard close(output[1])
+    discard close(errors[1])
+  prepareFd(input[1])
+  prepareFd(output[0])
+  prepareFd(errors[0])
+  discard signal(SIGPIPE, SIG_IGN)
+  register(Handle(kind: hkProc, pid: pid, input: input[1], output: Stream(fd: output[0]), errors: Stream(fd: errors[0])))
+
+proc closeInput(handle: Handle) =
+  if handle.input >= 0:
+    discard close(handle.input)
+    handle.input = -1
+
+# Writes it all, reading the process's output meanwhile, so a child that
+# writes before it reads cannot deadlock us.
+proc procWrite(args: seq[Value]): Value =
+  hostArity("proc/write", args, 2)
+  let handle = findHandle("proc/write", args[0], {hkProc})
+  if args[1].kind == vkNil:
+    let open = handle.input >= 0
+    closeInput(handle)
+    return boolValue(open)
+  let data = hostText("proc/write", args[1])
+  if handle.input < 0: return boolValue(false)
+  var sent = 0
+  while sent < data.len:
+    let n = write(handle.input, unsafeAddr data[sent], data.len - sent)
+    if n > 0:
+      sent += n
+    elif n < 0 and errno == EINTR: discard
+    elif n < 0 and (errno == EAGAIN or errno == EWOULDBLOCK):
+      pumpHandle(handle)
+      if handle.reaped:
+        closeInput(handle)
+        return boolValue(false)
+      var fds = TPollfd(fd: handle.input, events: POLLOUT)
+      discard poll(addr fds, 1, 20)
+    else:
+      closeInput(handle)
+      return boolValue(false)
+  boolValue(true)
 
 proc procRead(args: seq[Value]): Value =
   hostArity("proc/read", args, 1)
@@ -1314,6 +1380,7 @@ proc procClose(args: seq[Value]): Value =
   hostArity("proc/close", args, 1)
   if args[0].kind == vkInt and not handles.hasKey(args[0].i): return nilValue  # closing twice is harmless
   let handle = findHandle("proc/close", args[0], {hkProc})
+  closeInput(handle)
   killGroup(handle)
   if not handle.reaped:
     var status: cint
@@ -1486,6 +1553,8 @@ proc defineHost() =
   hostWord("net/send", netSend)
   hostWord("net/close", netClose)
   hostWord("proc/spawn", procSpawn)
+  hostWord("proc/open", procOpen)
+  hostWord("proc/write", procWrite)
   hostWord("proc/read", procRead)
   hostWord("proc/status", procStatus)
   hostWord("proc/kill", procKill)

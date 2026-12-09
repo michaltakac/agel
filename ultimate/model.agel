@@ -42,12 +42,20 @@
       "<identity>\nYou are " (get agent "name") ", an agent of Ultimate in Agel, a coding agent that runs on the Agel "
       "language. You are conversation #" c " (" (symbol->text (conv-field c 'kind)) ") in project "
       (basename *project*) ".\n</identity>\n\n"
-      "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
-      "When you are done, answer without a call block: that ends your turn.\n</principles>\n\n"
-      "<tools>\nThese are your only tools; any built-in tools you may know are turned off. Call them with Agel "
-      "forms in a fenced block whose info string is `call`, one form per call; strings use \\\" and \\n escapes. "
-      "For example, to run a command and read a file:\n```call\n(bash \"python3 main.py\")\n(read \"README.md\")\n```\n"
-      "Results come back in the next message, in order.\n" (tool-docs (agent-tools agent)) "\n</tools>\n\n"
+      (if (native-claude? c)
+          (str (list
+            "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
+            "When you are done, answer without calling a tool: that ends your turn.\n</principles>\n\n"
+            "<tools>\nYour tools are Ultimate's (named mcp__ultimate__<name>); any built-in tools you may know are turned off. "
+            "Call them as tools, several at once when they are independent; each one's description gives its Agel form, and its "
+            "parameters are those arguments by name. Results come back as tool results.\n</tools>\n\n"))
+          (str (list
+            "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
+            "When you are done, answer without a call block: that ends your turn.\n</principles>\n\n"
+            "<tools>\nThese are your only tools; any built-in tools you may know are turned off. Call them with Agel "
+            "forms in a fenced block whose info string is `call`, one form per call; strings use \\\" and \\n escapes. "
+            "For example, to run a command and read a file:\n```call\n(bash \"python3 main.py\")\n(read \"README.md\")\n```\n"
+            "Results come back in the next message, in order.\n" (tool-docs (agent-tools agent)) "\n</tools>\n\n")))
       (str (map-list (fn (p) (str (list "<project_instructions path=\"" (car p) "\">\n" (second p) "\n</project_instructions>\n\n")))
                      (project-instructions)))
       (if (empty? (map-keys *skills*)) ""
@@ -221,13 +229,13 @@
     (str (list (hex-of ms 8) "-" (hex-of (+ (* c 4099) *uuid-count*) 4) "-4" (hex-of us 3) "-8" (hex-of (/ us 4096) 3) "-" (hex-of (+ (* us 7919) (* c 104729) *uuid-count*) 12))))))
 
 (def session-key (fn (c system)
-  (dict "system" system "model" (conv-model c) "cwd" (conv-cwd c) "compacted" (agel/print (conv-field c 'compacted)))))
+  (dict "system" system "model" (conv-model c) "cwd" (conv-cwd c) "compacted" (agel/print (conv-field c 'compacted)) "native" (native-claude? c))))
 (def session-usable? (fn (sess key)
   (if (nil? sess) #f
       (if (= (get-or sess "system" "") (get key "system"))
           (if (= (get-or sess "model" "") (get key "model"))
               (if (= (get-or sess "cwd" "") (get key "cwd"))
-                  (if (= (get-or sess "compacted" "") (get key "compacted"))
+                  (if (if (= (get-or sess "compacted" "") (get key "compacted")) (= (get-or sess "native" #f) (get key "native")) #f)
                       (< (get-or sess "bytes" 0) (+ (get-or *settings* "transcriptBytes" 400000) 1)) #f) #f) #f) #f))))
 
 ; The entries a resumed session lacks: those after sent, but the model's replies.
@@ -271,8 +279,18 @@
                     (if (if delta (= (get delta "type") "text_delta") #f)
                         (def *live* (assoc *live* c (cat (get-or *live* c "") (get delta "text"))))
                         nil))
+                  (if (= kind "assistant") (stream-set c 'texts (cons (assistant-text event) (get-or (get *stream* c) 'texts nil)))
                   (if (= kind "result") (stream-set c 'result event)
-                      (if (= kind "rate_limit_event") (fire 'rate-limit (get-or event "rate_limit_info" nil)) nil)))))))))
+                      (if (= kind "rate_limit_event") (fire 'rate-limit (get-or event "rate_limit_info" nil)) nil))))))))))
+; The text blocks of one assistant message in the stream. Claude Code can
+; split a reply into several messages (text, then one with only thinking),
+; and its result carries the last one's text alone.
+(def assistant-text (fn (event)
+  (let ((content (get-or (get-or event "message" (dict)) "content" nil)))
+    (if (= (type-of content) 'list)
+        (text/join (map-list (fn (b) (if (= (get-or b "type" "") "text") (text-of (get-or b "text" "")) ""))
+                             (filter (fn (b) (= (type-of b) 'map)) content)) "")
+        ""))))
 
 (def claude-lines (fn (c text)
   (let ((parts (text/split (cat (get (get *stream* c) 'line) text) "\n")))
@@ -287,7 +305,7 @@
         (let ((s (get *stream* c)))
           (proc/close h)
           (claude-line c (get s 'line))
-          (let ((answer (get (get *stream* c) 'result)))
+          (let ((answer (get (get *stream* c) 'result)) (texts (get-or (get *stream* c) 'texts nil)))
             (def *live* (dissoc *live* c))
             (def *stream* (dissoc *stream* c))
             (def *model-us* (+ *model-us* (- (clock/us) start)))
@@ -303,7 +321,8 @@
                   (def *usage* (cons (list (get answer "usage") (get answer "total_cost_usd") (get answer "duration_api_ms")) *usage*))
                   (def *last-usage* answer)
                   (if (get answer "is_error") (signal 'model/failed (text-of (get answer "result")))
-                      (let ((reply (text-of (get answer "result"))))
+                      (let ((reply (let ((r (text-of (get-or answer "result" ""))))
+                                     (if (= (text/trim r) "") (text/join (filter (fn (t) (not (= (text/trim t) ""))) (reverse texts)) "\n") r))))
                         (def *reply-bytes* (+ *reply-bytes* (size reply)))
                         (if (get s 'session) (session-answered! c answer) nil)
                         reply)))))))))))
@@ -334,7 +353,7 @@
         (def *prompt-bytes* (+ *prompt-bytes* (size system)))
         (let ((start (clock/us)))
           (def *prompt-us* (+ *prompt-us* (- start built)))
-          (claude-turn-start c system start)))
+          (if (native-claude? c) (native-turn-start c system start) (claude-turn-start c system start))))
       (let ((built (clock/us)) (system (system-prompt c)) (prompt (build-prompt c)))
         (let ((start (clock/us)))
           (def *prompt-us* (+ *prompt-us* (- start built)))

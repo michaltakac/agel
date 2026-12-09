@@ -6,6 +6,7 @@ chapters.agel
 layers.agel
 tools.agel
 model.agel
+claude-native.agel
 openai.agel
 forest.agel
 lander.agel

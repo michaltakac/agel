@@ -75,7 +75,12 @@
     (if (not (session-usable? sess (session-key c (system-prompt c)))) "the system prompt or model changed (a new session)"
         nil)))))))))))))
 
-(def warm-argv (fn (c sess)
+(def warm-native? (fn (sess) (get-or sess "native" #f)))
+(def warm-text "[system]\nThis is a cache warm-up, not a turn: reply with ok and nothing else.\n")
+(def warm-result (fn (out)
+  (let ((line (find-first (fn (l) (contains? l "\"type\":\"result\"")) (reverse (lines out)))))
+    (with-handler (* p) nil (json-parse (text/trim (or2 line out)))))))
+(def warm-argv-text (fn (c sess)
   (let ((model (conv-model c)))
     (append (list "claude" "-p" "--output-format" "json" "--resume" (get sess "sid") "--no-session-persistence"
                   "--tools" "" "--strict-mcp-config" "--system-prompt" (get sess "system"))
@@ -83,10 +88,12 @@
 
 (def warm-ping! (fn (c sess)
   (def *warm-pinging* (assoc *warm-pinging* c #t))
-  (start-job (warm-argv c sess) (conv-cwd c) "[system]\nThis is a cache warm-up, not a turn: reply with ok and nothing else.\n"
+  ((if (warm-native? sess)
+       (fn (done) (native-oneshot c (get sess "system") (get sess "sid") warm-text done))
+       (fn (done) (start-job (warm-argv-text c sess) (conv-cwd c) warm-text done)))
     (fn (out err code)
       (def *warm-pinging* (dissoc *warm-pinging* c))
-      (let ((r (with-handler (* p) nil (json-parse (text/trim out)))) (now (clock/epoch-ms)))
+      (let ((r (warm-result out)) (now (clock/epoch-ms)))
         (if (if (= (type-of r) 'map) (not (get-or r "is_error" #f)) #f)
             (let ((u (or2 (get-or r "usage" nil) (dict))))
               (session-field! c "at" now)
