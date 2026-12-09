@@ -65,9 +65,9 @@ interpreter running it, and the one running that.
 | Two versions, supervised upgrade | **Has.** `(restart)` swaps the core after its self-test and keeps the known-good copy; `(rebuild-host)` builds the seed, gates it and swaps, and goes back to the previous host if the new one keeps crashing (`supervisor.agel`) |
 | Implementors and senders, every source a query away | **Added.** `(reflect "name")`: its definition in the running core with the source, where each seed's host table and evaluator define it (Rust and Nim), its definition in the standard library, and the core lines that use it. `(reflect)` names the layers and what checks each |
 | An independent second builder | **Has, as a gate.** Two seeds (Rust, Nim) must agree on `conformance/core`, the Common Lisp reference must agree with the Rust seed, and Agel evaluating Agel must pass its corpus: `(check-language)`, and the same gate before every host swap |
-| The VM in the language | **Partly.** `agel/meta` (Agel evaluating Agel, in `stdlib.agel`) runs the metacircular corpus in the gate; it is not yet the source either seed is built from |
+| The VM in the language | **Partly.** `agel/meta` (Agel evaluating Agel, in `stdlib.agel`) runs on both seeds: the gate compares each seed's `agel/eval` with `meta-eval` and `meta-analyze` on the metacircular corpus (`bootstrap/metacircular-check.agel`; 44 forms equal, 32 refused, on both). It is not yet the source either seed is built from |
 | Conditions and restarts | **Has in the language** (`with-handler`, `with-restart`, `invoke-restart`, both seeds); a failing tool comes back to the agent as its result, so the agent repairs and retries. No debugger that keeps a failed turn suspended |
-| `eval` in the running world; redefinition without restart | **Missing.** `agel/eval` evaluates in a fresh world, and neither seed has an `eval` special form, so every change to the core goes through `(restart)` (a self-test, a new process and a replay, a few seconds). This is the first language change for the Ultimates to make in their own seeds, below |
+| `eval` in the running world; redefinition without restart | **Added to both seeds and the reference.** `(eval expr)` evaluates `expr`, reads its value as code and evaluates that in the world's global environment (no caller locals), on the caller's fuel and call depth; a `def` inside it defines or replaces a global of the running world, and a value that is not code signals `type`. `conformance/core/11-eval` holds the semantics, `agel/meta` and the Common Lisp reference have it too. The Rust Ultimate wrote it in its seed; the Nim Ultimate then matched it from the corpus. Ultimate does not use it for live redefinition yet: core changes still go through `(restart)` |
 | Macros | **Rust seed only** (`defmacro`); the Nim seed refuses it as unsupported |
 | The reflective tower | **No**, by choice: capabilities, not reflection, decide what code may touch |
 
@@ -105,6 +105,18 @@ turn wrote the whole transcript to the cache again: in the Nim run 406k
 tokens written against 50k read), and keep-warm pings any waiting
 conversation 55 minutes after its last cache request while you are around
 or any agent is working ([ultimate-in-agel.md](ultimate-in-agel.md)).
+
+A second round ran on the native Claude Code transport (Ultimate's tools as
+Claude's own tools, one warm process per conversation). The Nim Ultimate
+implemented `module`, `export`, `import` and `defprotocol` in its seed (about
+a hundred lines of `agel.nim`), so the standard library and `agel/meta` load
+on it, and rebuilt its host through the whole gate; on the way it found that
+the supervisor skipped the stage that builds the Nim binary and fixed the
+filter. The Rust Ultimate added reflective `eval` to its seed with a
+conformance file, `agel/meta` support and metacircular forms; the Common
+Lisp reference lacked `eval`, which its gate stage caught (added by hand).
+Then the Nim Ultimate implemented `eval` from that corpus. All of it is in
+this repository, checked again outside the runs.
 
 ## Sources
 
