@@ -50,7 +50,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$lport" "$work/pushes" &
 lpid=$!
-trap 'kill $lpid 2>/dev/null; wait $lpid 2>/dev/null; cleanup' EXIT
+trap 'kill $lpid 2>/dev/null; wait $lpid 2>/dev/null || true; cleanup' EXIT
 sleep 0.5
 curl -s -o /dev/null -H 'Content-Type: application/json' -d "{\"subscription\": {\"endpoint\": \"http://127.0.0.1:$lport/sub\"}, \"origin\": \"$url\"}" "$url/api/push-subscribe"
 wait_for '^test$' "$work/pushes"
