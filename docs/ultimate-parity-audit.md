@@ -313,7 +313,7 @@ Large gaps first:
 
 ## push
 
-- **medium**: Notifications have no inline Reply/Approve actions, are not closed on other devices when a question is answered (close(tag)), and tapping does not open the question or Inbox item.
+- **closed** (medium): Notifications have no inline Reply/Approve actions, are not closed on other devices when a question is answered (close(tag)), and tapping does not open the question or Inbox item. Now a question's push carries its conversation and call; the service worker shows **Reply** (a text action) and, when every question has a recommended option, **Approve**, both answering through `POST /api/push-answer` while the question is still open (409 otherwise; Reply's text answers a single question or is the note to several). Tapping opens the question's Inbox item. Answered questions' tags are listed in `/api/push-latest`'s `closed`; the service worker closes them on its next push and any open page closes them when it loads or becomes visible. `tests/push-actions.sh` on both seeds (the browser side is not driven by a test). Not done: a dedicated close push, so a phone with no other push and no open page keeps the answered notification until then.
   - README: "It has an inline **Reply** (Chrome's text action) and, when every question has a recommended answer ..., **Approve**"
   - Port: extensions/push.agel sw.js handles only push and notificationclick (navigates to path=/?conversation=c). There are no actions, no closed-tags document and no close. docs/ultimate-in-agel.md:268 says 'No inline Reply/Approve buttons.'
 - **small**: Landings do not push.

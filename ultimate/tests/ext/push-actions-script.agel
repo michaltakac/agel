@@ -1,0 +1,7 @@
+; Scripted replies for push-actions.sh: @ultimate asks with a recommended
+; option, then asks a free-text question.
+(ultimate
+  "```call\n(ask \"Ship it?\" (\"Yes\" \"No\") 0)\n```"
+  "Shipped."
+  "```call\n(ask \"What should we call it?\")\n```"
+  "Named it.")
