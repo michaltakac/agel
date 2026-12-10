@@ -1,0 +1,125 @@
+; rewind: "Go back to here" (the original's lineage rewind).
+;
+; The message action on an agent message of a non-root conversation opens a
+; confirm dialog: the steps set aside, the files that path touched with
+; their line counts, the commits since, and the conversations that built on
+; it. Going back sets everything after the message aside from the model's
+; context (the journal keeps it all) with one rewound note; "summarize" has
+; the model summarize the set-aside path into that note. The conversation
+; keeps its id, worktree, files and commits, and nothing runs until the next
+; input. Roots, busy conversations and points before the newest compaction
+; are refused. The transcript folds what was set aside into "N steps set
+; aside · show"; each conversation that built on the path is marked.
+(defextension "rewind" "Go back to here: set the steps after a message aside from the model's context." #t)
+
+;; 'rewound on a conversation: ((at upto) ...): entries in (at, upto] are set aside.
+(defrecord 'rewind (fn (args) (set-conv (car args) 'rewound (append (or2 (conv-field (car args) 'rewound) nil) (list (list (second args) (third args)))))))
+(defrecord 'rewind-mark (fn (args) (put-in 'rewind-marks (car args) (second args))))
+
+(def rewind-steps (fn (c at) (filter (fn (en) (< at (entry-id en))) (reverse (conv-field c 'entries)))))
+
+;; Paths the set-aside path wrote, with the lines each call wrote.
+(def rewind-files (fn (steps)
+  (let ((calls (fold (fn (acc en) (if (= (entry-role en) 'assistant) (append acc (second (entry-payload en))) acc)) nil steps)))
+    (fold (fn (acc call)
+            (let ((form (second call)))
+              (let ((name (text-of (car form))) (args (cdr form)))
+                (if (member? name '("write" "edit"))
+                    (let ((path (text-of (car args)))
+                          (n (if (= name "write") (count (lines (text-of (or2 (second args) "")))) (sum (map-list (fn (a) (if (= (type-of a) 'string) (count (lines a)) 0)) (cdr args))))))
+                      (let ((was (find-first (fn (x) (= (car x) path)) acc)))
+                        (if was (map-list (fn (x) (if (= (car x) path) (list path (+ (second x) n)) x)) acc) (append acc (list (list path n))))))
+                    acc))))
+          nil calls))))
+
+(def rewind-commits (fn (c at)
+  (let ((t (entry-time at)))
+    (if (nil? t) nil
+        (with-handler (* p) nil
+          (filter (fn (l) (not (= l ""))) (lines (git-out (conv-cwd c) (list "log" "--oneline" (say (list "--since=@" (/ t 1000))))))))))))
+
+;; Conversations that built on the path: started by it or messaged by it after the point.
+(def rewind-dependents (fn (c at)
+  (let ((t (or2 (entry-time at) 0)))
+    (filter (fn (d) (if (= d c) #f
+                        (if (if (= (conv-field d 'owner) c) #t (= (conv-field d 'starter) c))
+                            (let ((first (last (conv-field d 'entries)))) (if first (< t (or2 (entry-time (entry-id first)) 0)) #f))
+                            #f)))
+            (conv-ids)))))
+
+(def rewind-problem (fn (c at)
+  (if (not (conv-exists? c)) "no such conversation"
+  (if (member? (conv-field c 'kind) '(root)) "a root cannot go back"
+  (if (busy? c) "it is working; stop it first"
+  (let ((comp (conv-field c 'compacted)))
+    (if (if (= (type-of comp) 'list) (< at (+ (car comp) 1)) #f) "that point is before the newest compaction"
+        (if (empty? (rewind-steps c at)) "nothing comes after that message" nil))))))))
+
+(def rewind-note (fn (c at steps files commits summary)
+  (str (list "[lineage.rewound] The user went back to entry " at ". The " (count steps) " step" (if (= (count steps) 1) "" "s") " after it are set aside: they are not in your context, but their effects stay."
+             (if (empty? files) "" (cat "\nFiles that path touched (still as it left them): " (text/join (map-list (fn (f) (say (list (car f) " (" (second f) " lines)"))) files) ", ")))
+             (if (empty? commits) "" (cat "\nCommits since: " (text/join (take commits 10) "; ")))
+             (if (= (or2 summary "") "") "" (cat "\nWhat that path did:\n" summary))))))
+
+(def do-rewind! (fn (c at summary)
+  (let ((steps (rewind-steps c at)) (upto (entry-id (car (conv-field c 'entries)))))
+    (let ((files (rewind-files steps)) (commits (rewind-commits c at)) (deps (rewind-dependents c at)))
+      (commit (list 'rewind c at upto))
+      (each (fn (d) (commit (list 'rewind-mark d c))) deps)
+      (add-entry c 'system (list (rewind-note c at steps files commits summary)))
+      (fire 'rewound c)))))
+
+(def rewind-summary-system "You summarize a path a coding agent took that the user has set aside. In at most 200 words: decisions, results and open threads worth keeping. Plain text. Do not call tools.")
+(def start-rewind-summary (fn (c at)
+  (let ((steps (rewind-steps c at)) (start (clock/us)))
+    (let ((started (provider-start c rewind-summary-system (cat (unlines (map-list render-entry steps)) "\n\n[task]\nSummarize the path above.") start)))
+      (let ((finish (fn (result) (do-rewind! c at (if (= (car result) 'failed) "" (strip-calls (text-of (second result))))))))
+        (if (pending? started) (assoc (second started) 'done finish) (dict 'handle nil 'poll (fn () (second started)) 'done finish)))))))
+
+; ---- UI
+
+(defentry (fn (c entry)
+  (if (member? (conv-field c 'kind) '(root)) ""
+      (str (list "<button type=\"button\" class=\"" action-button-class "\" title=\"Go back to here\" aria-label=\"Go back to message #" (entry-id entry) "\""
+                 " data-post=\"/api/rewind-preview\" data-arg-conversation=\"" c "\" data-arg-at=\"" (entry-id entry) "\">↶</button>")))))
+
+(defaction "rewind-preview" (fn (body page)
+  (begin (set-page page 'rewind (list (text->int (text-of (arg body "conversation"))) (text->int (text-of (arg body "at")))))
+         (set-page page 'dialog "rewind"))))
+
+(defdialog "rewind" (fn (page)
+  (let ((r (get page 'rewind)))
+    (let ((c (car r)) (at (second r)))
+      (let ((problem (rewind-problem c at)))
+        (if problem (dialog-frame "dialog?name=" "Go back to here" "" (str (list "<p>" (e problem) "</p>")) "")
+            (let ((steps (rewind-steps c at)) (files (rewind-files (rewind-steps c at))) (commits (rewind-commits c at)) (deps (rewind-dependents c at)))
+              (dialog-frame "rewind" (say (list "Go back to message #" at)) (say (list (count steps) " step" (if (= (count steps) 1) "" "s") " after it are set aside from #" c "'s context; files and commits stay."))
+                            (str (list "<input type=\"hidden\" name=\"conversation\" value=\"" c "\"><input type=\"hidden\" name=\"at\" value=\"" at "\">"
+                                       "<div class=\"rewind-list\"><div class=\"section-label\">Files that path touched</div>"
+                                       (if (empty? files) "<div class=\"muted\">No changes.</div>"
+                                           (str (map-list (fn (f) (str (list "<div class=\"mono\">" (e (car f)) " <span class=\"muted\">" (second f) " lines</span></div>"))) files)))
+                                       (if (empty? commits) "" (str (list "<div class=\"section-label\">Commits since</div>" (str (map-list (fn (l) (str (list "<div class=\"mono\">" (e l) "</div>"))) (take commits 10))))))
+                                       (if (empty? deps) "" (str (list "<div class=\"section-label\">Built on this path</div>" (str (map-list (fn (d) (str (list "<div><a class=\"mention\"" (nav-attrs d) ">#" d "</a> " (e (conv-title d)) " <span class=\"muted\">keeps running</span></div>"))) deps)))))
+                                       "</div><label class=\"rewind-sum\"><input type=\"checkbox\" name=\"summarize\" value=\"yes\"> Summarize the path into the note <span class=\"muted\">The summary model adds decisions, results and open threads to the note.</span></label>"))
+                            "Go back"))))))))
+
+(defaction "rewind" (fn (body page)
+  (let ((c (text->int (text-of (arg body "conversation")))) (at (text->int (text-of (arg body "at")))))
+    (let ((problem (if (if c at #f) (rewind-problem c at) "missing conversation or point")))
+      (if problem (toast! problem)
+          (begin
+            (set-page page 'dialog "")
+            (if (= (arg body "summarize") "yes")
+                (def *inflight* (assoc *inflight* c (fields (start-rewind-summary c at) (list 'kind 'ext 'started (clock/ms) 'us (clock/us)))))
+                (do-rewind! c at ""))))))))
+
+(defheader (fn (c)
+  (let ((src (get (map-of 'rewind-marks) c)))
+    (if (nil? src) "" (str (list "<div class=\"built-on\">Built on a rewound path · <a class=\"mention\"" (nav-attrs src) ">#" src "</a></div>"))))))
+
+(defcss ".rewind-list{margin:10px 0;display:flex;flex-direction:column;gap:3px;font-size:12px}.rewind-list .section-label{margin-top:8px}
+.rewind-sum{display:flex;gap:6px;align-items:baseline;font-size:12px;margin-top:8px}
+details.set-aside>summary{font-family:var(--font-mono);font-size:11px;color:var(--muted-foreground);cursor:pointer;list-style:none;text-align:center;margin:6px 0}
+details.set-aside[open]>summary{margin-bottom:10px}details.set-aside>.entries{opacity:.6}
+details.rewound-note>summary{cursor:pointer;list-style:none}
+.built-on{font-family:var(--font-mono);font-size:11px;color:var(--warning,#c79a3a);text-align:center}")

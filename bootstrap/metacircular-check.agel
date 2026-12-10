@@ -1,0 +1,60 @@
+; The metacircular corpus on whichever seed runs this: each form in
+; bootstrap/metacircular.forms is evaluated by the seed itself (agel/eval,
+; a fresh world) and by Agel evaluating Agel (agel/meta's meta-eval and
+; meta-analyze, loaded from crates/agel-stdlib/stdlib.agel), and the values
+; must be equal; each form in bootstrap/metacircular-errors.forms must fail
+; in all three. The same check as agel-stdlib's Rust test, in Agel, so it
+; runs on every seed:
+;
+;   target/release/agel-host crates/agel-stdlib/stdlib.agel bootstrap/metacircular-check.agel -- bootstrap
+;   seeds/nim/agel host crates/agel-stdlib/stdlib.agel bootstrap/metacircular-check.agel -- bootstrap
+(import agel/meta)
+
+(def mc-dir "bootstrap")
+(def mc-each (fn (f xs) (if (= xs nil) nil (begin (f (car xs)) (mc-each f (cdr xs))))))
+(def mc-forms (fn (file)
+  (mc-keep (mc-lines (fs/read (text-concat mc-dir (text-concat "/" file)))))))
+(def mc-lines (fn (text) (text/split text "\n")))
+(def mc-keep (fn (ls)
+  (if (= ls nil) nil
+      (if (if (< 0 (text-bytes (car ls))) (= (text-byte (car ls) 0) 40) #f)
+          (cons (car ls) (mc-keep (cdr ls)))
+          (mc-keep (cdr ls))))))
+(def mc-fuel 50000000)
+
+; (ok? value) of evaluating source on this seed
+(def mc-seed (fn (source)
+  (let ((r (agel/eval source mc-fuel)))
+    (if (get r 'ok) (list #t (mc-last (get r 'values))) (list #f (get r 'kind))))))
+(def mc-last (fn (xs) (if (= (cdr xs) nil) (car xs) (mc-last (cdr xs)))))
+(def mc-meta (fn (source)
+  (with-handler (* problem) (list #f (get problem 'kind))
+    (list #t (meta-eval (car (agel/read source)) (meta-base-env))))))
+(def mc-analyzed (fn (source)
+  (with-handler (* problem) (list #f (get problem 'kind))
+    (list #t ((meta-analyze (car (agel/read source))) (meta-base-env))))))
+
+(def mc-failures nil)
+(def mc-reverse (fn (xs acc) (if (= xs nil) acc (mc-reverse (cdr xs) (cons (car xs) acc)))))
+(def mc-fail (fn (text) (def mc-failures (cons text mc-failures))))
+
+(def mc-check-value (fn (source)
+  (let ((seed (mc-seed source)) (meta (mc-meta source)) (analyzed (mc-analyzed source)))
+    (if (if (car seed) #f #t) (mc-fail (text-concat "the seed failed: " (text-concat source (text-concat " (" (text-concat (agel/print (car (cdr seed))) ")")))))
+        (begin
+          (if (= meta seed) nil (mc-fail (text-concat "meta-eval " (text-concat source (text-concat " = " (text-concat (agel/print meta) (text-concat ", seed " (agel/print seed))))))))
+          (if (= analyzed seed) nil (mc-fail (text-concat "meta-analyze " (text-concat source (text-concat " = " (text-concat (agel/print analyzed) (text-concat ", seed " (agel/print seed)))))))))))))
+(def mc-check-error (fn (source)
+  (begin
+    (if (car (mc-seed source)) (mc-fail (text-concat "the seed accepted " source)) nil)
+    (if (car (mc-meta source)) (mc-fail (text-concat "meta-eval accepted " source)) nil)
+    (if (car (mc-analyzed source)) (mc-fail (text-concat "meta-analyze accepted " source)) nil))))
+
+(def main (fn (args)
+  (def mc-dir (if (= args nil) "bootstrap" (car args)))
+  (let ((values (mc-forms "metacircular.forms")) (errors (mc-forms "metacircular-errors.forms")))
+    (mc-each mc-check-value values)
+    (mc-each mc-check-error errors)
+    (if (= mc-failures nil)
+        (begin (io/print (text-concat "metacircular: " (text-concat (agel/print (count values)) (text-concat " forms equal, " (text-concat (agel/print (count errors)) " refused\n"))))) 0)
+        (begin (mc-each (fn (f) (io/eprint (text-concat f "\n"))) (mc-reverse mc-failures nil)) 1)))))

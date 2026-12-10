@@ -1,0 +1,3 @@
+; Replies for tests/read-aloud.sh (the scripted provider).
+(ultimate
+  "Read **this** answer aloud.\n\n- First point.\n- Second point, see `src/a.ts`.\n\nDone reading.")

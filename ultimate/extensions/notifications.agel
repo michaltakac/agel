@@ -1,15 +1,23 @@
 ; notifications: tells you when @ultimate needs you or answers while the
 ; page is in the background (the browser's Notification API), and with
-; the system's notifier when no page is open (osascript on macOS,
-; notify-send elsewhere). The original's Web Push to a phone needs VAPID
+; the system's notifier when no page is open (terminal-notifier or
+; osascript on macOS, notify-send elsewhere). The original's Web Push to a phone needs VAPID
 ; signing and TLS, which this port does not have.
 (defextension "notifications" "Desktop notifications when @ultimate needs you or answers." #t)
 
+; With no page open the system notifier speaks. On macOS, terminal-notifier
+; (when installed) posts one whose click opens the app; osascript's
+; notifications belong to Script Editor, so a click on one opens Script
+; Editor, never the app. A scripted provider (tests, demos) posts none.
+(def system-notify-command (fn (title text)
+  (str (list "if command -v terminal-notifier >/dev/null; then terminal-notifier -title " (sh-quote title) " -message " (sh-quote text)
+             " -group ultimate -open " (sh-quote (or2 *url* "http://127.0.0.1"))
+             "; elif command -v osascript >/dev/null; then osascript -e " (sh-quote (str (list "display notification " (json-quote text) " with title " (json-quote title))))
+             "; else notify-send " (sh-quote title) " " (sh-quote text) " 2>/dev/null; fi"))))
 (def notify-user! (fn (title text)
   (if (empty? (map-keys *pages*))
-      (start-job (list "sh" "-c" (str (list "command -v osascript >/dev/null && osascript -e " (sh-quote (str (list "display notification " (json-quote text) " with title " (json-quote title))))
-                                            " || notify-send " (sh-quote title) " " (sh-quote text) " 2>/dev/null")))
-                 nil nil (fn (o e c) nil))
+      (if (= *provider* "scripted") nil
+          (start-job (list "sh" "-c" (system-notify-command title text)) nil nil (fn (o e c) nil)))
       (broadcast "notify" (json-emit (dict "title" title "body" text))))))
 (on 'turn-end (fn (c) (if (= c *standing*) (notify-user! "Ultimate answered" (clip (strip-calls (text-of (car (entry-payload (car (conv-field c 'entries)))))) 180)) nil)))
 (on 'commit (fn (record)
@@ -19,6 +27,6 @@
         nil))))
 (defclient "Ultimate.on('notify', (raw) => {
   const m = JSON.parse(raw); if (!document.hidden || !('Notification' in window)) return;
-  const show = () => new Notification(m.title, { body: m.body, icon: '/favicon.svg' });
+  const show = () => { const n = new Notification(m.title, { body: m.body, icon: '/favicon.svg', tag: 'ultimate' }); n.onclick = () => { window.focus(); n.close(); }; };
   if (Notification.permission === 'granted') show(); else if (Notification.permission !== 'denied') Notification.requestPermission().then((p) => p === 'granted' && show());
 });")

@@ -18,12 +18,20 @@
 (def pi-dir (fn () (or2 (env/get "PI_CODING_AGENT_DIR") (path-join (home-dir) ".pi/agent"))))
 (def pi-auth-file (fn () (path-join (pi-dir) "auth.json")))
 (def read-json-file (fn (f) (if (fs/exists? f) (or2 (json-or-nil (with-handler (* p) "" (fs/read f))) (dict)) (dict))))
-(def pi-auth (fn () (read-json-file (pi-auth-file))))
+; Pi's auth.json, read at most once a second (every key provider's status
+; asks); save-pi-cred drops the copy.
+(def *pi-auth-cache* nil)
+(def pi-auth (fn ()
+  (if (if *pi-auth-cache* (< (- (clock/ms) (car *pi-auth-cache*)) 1000) #f) (second *pi-auth-cache*)
+      (let ((m (read-json-file (pi-auth-file)))) (def *pi-auth-cache* (list (clock/ms) m)) m))))
 (def pi-cred (fn (provider) (let ((c (get-or (pi-auth) provider nil))) (if (if c (= (get-or c "type" "") "oauth") #f) c nil))))
 (def save-pi-cred (fn (provider cred)
   (fs/mkdir (pi-dir))
-  (fs/write (pi-auth-file) (json-emit (if (nil? cred) (dissoc (pi-auth) provider) (assoc (pi-auth) provider cred))))
-  (proc/run (list "chmod" "600" (pi-auth-file)) nil nil 3000)
+  (def *pi-auth-cache* nil)
+  (let ((m (if (nil? cred) (dissoc (pi-auth) provider) (assoc (pi-auth) provider cred))))
+    (fs/write (pi-auth-file) (json-emit m))
+    (proc/run (list "chmod" "600" (pi-auth-file)) nil nil 3000))
+  (def *pi-auth-cache* nil)
   (def *claude-auth* 'unknown)))
 (def now-ms (fn () (clock/epoch-ms)))
 
@@ -177,7 +185,7 @@
 
 (def *logins* (dict))  ; provider -> {state code url message next interval ...}
 (def login-set (fn (p kvs) (def *logins* (assoc *logins* p (fields (get-or *logins* p (dict)) kvs)))))
-(def login-done (fn (p message) (login-set p (list 'state 'done 'message message)) (def *claude-auth* 'unknown) (toast! message)))
+(def login-done (fn (p message) (login-set p (list 'state 'done 'message message)) (def *claude-auth* 'unknown) (fire 'login p) (toast! message)))
 (def login-failed (fn (p message) (login-set p (list 'state 'failed 'message message))))
 
 (def start-login (fn (p)
@@ -263,13 +271,13 @@
                        (str (list "<button type=\"button\" class=\"btn\" data-post=\"/api/logout\"" (attr "data-arg-provider" p) ">Log out</button>"))
                        "")
                        (str (list "<button type=\"button\" class=\"btn primary\" data-post=\"/api/login\"" (attr "data-arg-provider" p) ">Log in</button>")))
-                   "")
+                   (if (prov-catalog? p) (key-login-html p (car st)) ""))
                "</div>")))))
 (defdialog "logins" (fn (page)
   (dialog-frame "dialog" "Logins" "Your subscriptions and keys. Logins are shared with Pi (~/.pi/agent/auth.json)."
                 (str (list "<input type=\"hidden\" name=\"name\" value=\"\"><div class=\"steps-box\">" (str (map-list login-row *model-groups*)) "</div>"))
                 "Done")))
 (defaction "login" (fn (body page) (start-login (arg body "provider")) (set-page page 'dialog "logins")))
-(defaction "logout" (fn (body page) (logout! (arg body "provider")) (set-page page 'dialog "logins")))
+(defaction "logout" (fn (body page) (logout! (arg body "provider")) (fire 'login (arg body "provider")) (set-page page 'dialog "logins")))
 (defcommand "Models" "Log in…" "post:/api/dialog?name=logins" "")
 (defcss ".login-row .t small{display:block} .login-code{font-family:var(--font-mono);letter-spacing:.1em;color:var(--foreground)} .login-flow a{color:var(--brand)}")

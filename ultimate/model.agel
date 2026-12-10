@@ -30,7 +30,18 @@
 (def tool-docs (fn (names)
   (unlines (filter some? (map-list (fn (name) (let ((tool (get *tools* name))) (if tool (get tool 'doc) nil))) names)))))
 
+;; Kept per agent until the journal moves or settings reload: the grants
+;; behind it ask every extension whether it is on.
+(def *agent-tools-cache* (list nil (dict)))
 (def agent-tools (fn (agent)
+  (let ((key (list *seq* *settings-gen* (count *tool-order*))) (name (get-or agent "name" "")))
+    (let ((cache (if (= (car *agent-tools-cache*) key) (second *agent-tools-cache*) (dict))))
+      (let ((hit (get-or cache agent nil)))
+        (if hit hit
+            (let ((v (agent-tools-now agent)))
+              (def *agent-tools-cache* (list key (assoc cache agent v)))
+              v)))))))
+(def agent-tools-now (fn (agent)
   (let ((allowed (get-or agent "tools" nil)) (denied (get-or agent "denyTools" nil)))
     (filter (fn (name) (not (member? name denied)))
             (if (empty? allowed) *tool-order*
@@ -42,12 +53,20 @@
       "<identity>\nYou are " (get agent "name") ", an agent of Ultimate in Agel, a coding agent that runs on the Agel "
       "language. You are conversation #" c " (" (symbol->text (conv-field c 'kind)) ") in project "
       (basename *project*) ".\n</identity>\n\n"
-      "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
-      "When you are done, answer without a call block: that ends your turn.\n</principles>\n\n"
-      "<tools>\nThese are your only tools; any built-in tools you may know are turned off. Call them with Agel "
-      "forms in a fenced block whose info string is `call`, one form per call; strings use \\\" and \\n escapes. "
-      "For example, to run a command and read a file:\n```call\n(bash \"python3 main.py\")\n(read \"README.md\")\n```\n"
-      "Results come back in the next message, in order.\n" (tool-docs (agent-tools agent)) "\n</tools>\n\n"
+      (if (native-claude? c)
+          (str (list
+            "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
+            "When you are done, answer without calling a tool: that ends your turn.\n</principles>\n\n"
+            "<tools>\nYour tools are Ultimate's (named mcp__ultimate__<name>); any built-in tools you may know are turned off. "
+            "Call them as tools, several at once when they are independent; each one's description gives its Agel form, and its "
+            "parameters are those arguments by name. Results come back as tool results.\n</tools>\n\n"))
+          (str (list
+            "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
+            "When you are done, answer without a call block: that ends your turn.\n</principles>\n\n"
+            "<tools>\nThese are your only tools; any built-in tools you may know are turned off. Call them with Agel "
+            "forms in a fenced block whose info string is `call`, one form per call; strings use \\\" and \\n escapes. "
+            "For example, to run a command and read a file:\n```call\n(bash \"python3 main.py\")\n(read \"README.md\")\n```\n"
+            "Results come back in the next message, in order.\n" (tool-docs (agent-tools agent)) "\n</tools>\n\n")))
       (str (map-list (fn (p) (str (list "<project_instructions path=\"" (car p) "\">\n" (second p) "\n</project_instructions>\n\n")))
                      (project-instructions)))
       (if (empty? (map-keys *skills*)) ""
@@ -73,11 +92,26 @@
 ; Older entries are left out once the transcript passes the budget; the
 ; model is told how to read them (codemode `(entries id)`). Nothing is lost:
 ; the journal keeps every entry.
+;; Entries a rewind set aside ("Go back to here"): (at upto) ranges.
+(def rewound? (fn (c id) (any? (fn (r) (if (< (car r) id) (< id (+ (second r) 1)) #f)) (or2 (conv-field c 'rewound) nil))))
+(def rewound-texts (fn (es texts c acc)
+  (if (if (empty? es) #t (empty? texts)) acc
+      (rewound-texts (cdr es) (cdr texts) c (if (rewound? c (entry-id (car es))) acc (cons (car texts) acc))))))
 (def transcript (fn (c)
   (let ((budget (get-or *settings* "transcriptBytes" 400000)) (cache (rendered c)) (comp (conv-field c 'compacted)))
+    (if (some? (conv-field c 'rewound)) (rewound-transcript c comp budget cache)
     (if (= (type-of comp) 'list) (compacted-transcript c comp budget cache)
         (if (< (third cache) (+ budget 1)) (fourth cache)
-            (transcript-loop (second cache) budget nil 0 c))))))
+            (transcript-loop (second cache) budget nil 0 c)))))))
+;; The transcript without the set-aside entries (and, after a compaction,
+;; its summary for what came before it).
+(def rewound-transcript (fn (c comp budget cache)
+  (let ((kept (rewound-texts (if (= (type-of comp) 'list) (filter (fn (en) (< (car comp) (entry-id en))) (conv-field c 'entries)) (conv-field c 'entries))
+                             (second cache) c nil)))
+    (let ((summary (if (= (type-of comp) 'list) (cat "[summary]\nEarlier entries, summarized when the transcript was compacted:\n" (second comp)) nil)))
+      (let ((texts (if summary (cons summary kept) kept)))
+        (if (< (sum (map-list size texts)) (+ budget 1)) (unlines texts)
+            (transcript-loop (reverse texts) budget nil 0 c)))))))
 
 ; After a compaction (upto summary), the prompt is the summary and the
 ; entries after upto. The texts in the cache are newest first, as entries are.
@@ -134,7 +168,43 @@
                                   (conv-ids)))))
         (let ((reply (nth (get *script* key) given)))
           (if (nil? reply) "(the script has no more replies)"
-              (if (= reply "@follow") (follow-last-call c) reply))))))))
+              (if (= reply "@follow") (follow-last-call c)
+                  (if (starts-with? reply "@rate-limit-then:") (rate-limit-once c given (text-after reply "@rate-limit-then:"))
+                      (if (starts-with? reply "@error-then:") (error-once c given (text-after reply "@error-then:"))
+                      (if (starts-with? reply "@fail:") (fail-n-times c given (text-after reply "@fail:"))
+                          (if (= reply "@error-always") (signal 'model/http "503 Service Unavailable: overloaded_error: Overloaded")
+                              (if (= reply "@login-error") (signal 'model/http "Not logged in: run the provider's login, then retry.")
+                                  (if (starts-with? reply "@saw:") (let ((t (text-after reply "@saw:"))) (say (list "saw " t ": " (if (contains? (transcript c) t) "yes" "no"))))
+                                      reply))))))))))))))
+; "@saw:TEXT" in a script: the reply says whether the transcript the model
+; reads contains TEXT ("saw TEXT: yes" or "saw TEXT: no").
+; "@rate-limit-then:REPLY" in a script: the first try answers as a provider
+; at its rate limit does (429), the next gives REPLY, so tests can drive the
+; pause's hold, Play and auto-play.
+(def *script-limited* (dict))
+(def rate-limit-once (fn (c given reply)
+  (let ((key (say (list c ":" given))))
+    (if (has-key? *script-limited* key) reply
+        (begin (def *script-limited* (assoc *script-limited* key #t))
+               (signal 'model/http "429 Too Many Requests: rate_limit_error: This request would exceed your rate limit."))))))
+; "@error-then:REPLY": the first try fails as a provider outage does (503),
+; the next gives REPLY, so tests can drive the watchdog's continuations.
+(def *script-errored* (dict))
+(def error-once (fn (c given reply)
+  (let ((key (say (list c ":" given))))
+    (if (has-key? *script-errored* key) reply
+        (begin (def *script-errored* (assoc *script-errored* key #t))
+               (signal 'model/http "503 Service Unavailable: overloaded_error: Overloaded"))))))
+;; "@fail:N:TEXT|REPLY" in a script: the first N tries fail with TEXT (a
+;; provider's error), then REPLY answers.
+(def fail-n-times (fn (c given spec)
+  (let ((colon (text/find spec ":" 0)) (bar (text/find spec "|" 0)))
+    (let ((n (text->int (text-slice spec 0 colon))) (text (text-slice spec (+ colon 1) bar)) (reply (text-slice spec (+ bar 1) (size spec)))
+          (key (say (list c ":" given))))
+      (let ((done (get-or *script-errored* key 0)))
+        (if (= done #t) reply
+            (if (<= n done) reply
+                (begin (def *script-errored* (assoc *script-errored* key (+ done 1))) (signal 'model/http text)))))))))
 ; "@follow" in a script: the reply makes the call block the last tool result
 ; names (as a model following showme_save's answer to verify does).
 (def follow-last-call (fn (c)
@@ -177,11 +247,87 @@
 (def conv-model (fn (c) (model-id (conv-model-full c))))
 (def conv-effort (fn (c) (let ((v (if (nil? c) nil (choice (cat "effort:" (int->text c)) nil)))) (if (nil? v) (or2 (choice "effort" nil) "") v))))
 
-(def claude-start (fn (c system prompt start)
-  (let ((h (proc/spawn (claude-argv c system) (conv-cwd c) prompt)))
+(def claude-start (fn (c system prompt start) (claude-start-argv c (claude-argv c system) prompt start nil #f)))
+; retry: nil, or (fn () new-handle) to try once more when the process
+; gives no result (a session Claude Code no longer has).
+(def claude-start-argv (fn (c argv prompt start retry session)
+  (let ((h (proc/spawn argv (conv-cwd c) prompt)))
     (def *live* (assoc *live* c ""))
-    (def *stream* (assoc *stream* c (dict 'line "" 'err "" 'result nil)))
-    (pending (dict 'handle h 'poll (fn () (claude-poll c h start)))))))
+    (def *stream* (assoc *stream* c (dict 'line "" 'err "" 'result nil 'h h 'retry retry 'session session)))
+    (pending (dict 'handle h 'poll (fn () (claude-poll c (get (get *stream* c) 'h) start)))))))
+
+; ---- Claude Code sessions
+; A conversation's turns on claude-code run in one Claude Code session, so
+; each request sends only the entries since the last one and Claude reads
+; the rest from its prompt cache (an hour's TTL) instead of writing the
+; whole transcript again: the first turn is --session-id with the
+; transcript, later ones --resume with the new entries (the model's own
+; replies are already in the session). A new session starts when the
+; system prompt, the model, the working folder or a compaction changed, or
+; the session has carried more than the transcript budget. Kept in
+; <home>/claude-sessions.json, so a core or host swap resumes the same
+; session. keep-warm reads it too.
+(def *claude-sessions* nil)
+(def sessions-file (fn () (path-join *home* "claude-sessions.json")))
+(def claude-sessions (fn ()
+  (if (nil? *claude-sessions*)
+      (def *claude-sessions* (let ((t (fs/read (sessions-file)))) (if (nil? t) (dict) (with-handler (* p) (dict) (json-parse t)))))
+      nil)
+  *claude-sessions*))
+(def claude-session (fn (c) (get-or (claude-sessions) (int->text c) nil)))
+(def save-session! (fn (c sess)
+  (def *claude-sessions* (if (nil? sess) (dissoc (claude-sessions) (int->text c)) (assoc (claude-sessions) (int->text c) sess)))
+  (fs/write (sessions-file) (json-emit *claude-sessions*))))
+(def session-field! (fn (c key value)
+  (let ((sess (claude-session c))) (if sess (save-session! c (assoc sess key value)) nil))))
+
+(def hex-of (fn (n width)
+  (if (= width 0) ""
+      (cat (hex-of (/ n 16) (- width 1)) (text-slice "0123456789abcdef" (- n (* (/ n 16) 16)) (+ 1 (- n (* (/ n 16) 16))))))))
+(def *uuid-count* 0)
+(def new-uuid (fn (c)
+  (def *uuid-count* (+ *uuid-count* 1))
+  (let ((ms (clock/epoch-ms)) (us (clock/us)))
+    (str (list (hex-of ms 8) "-" (hex-of (+ (* c 4099) *uuid-count*) 4) "-4" (hex-of us 3) "-8" (hex-of (/ us 4096) 3) "-" (hex-of (+ (* us 7919) (* c 104729) *uuid-count*) 12))))))
+
+(def session-key (fn (c system)
+  (dict "system" system "model" (conv-model c) "cwd" (conv-cwd c) "compacted" (agel/print (let ((rw (conv-field c 'rewound))) (if (some? rw) (list (conv-field c 'compacted) rw) (conv-field c 'compacted)))) "native" (native-claude? c))))
+(def session-usable? (fn (sess key)
+  (if (nil? sess) #f
+      (if (= (get-or sess "system" "") (get key "system"))
+          (if (= (get-or sess "model" "") (get key "model"))
+              (if (= (get-or sess "cwd" "") (get key "cwd"))
+                  (if (if (= (get-or sess "compacted" "") (get key "compacted")) (= (get-or sess "native" #f) (get key "native")) #f)
+                      (< (get-or sess "bytes" 0) (+ (get-or *settings* "transcriptBytes" 400000) 1)) #f) #f) #f) #f))))
+
+; The entries a resumed session lacks: those after sent, but the model's replies.
+(def session-delta (fn (c sent)
+  (let ((es (conv-field c 'entries)))
+    (unlines (reverse (map-list render-entry (filter (fn (e) (not (= (entry-role e) 'assistant))) (take es (max2 0 (- (count es) sent))))))))))
+
+(def session-argv (fn (c system flag sid)
+  (let ((model (conv-model c)) (effort (conv-effort c)))
+    (append (list "claude" "-p" "--output-format" "stream-json" "--verbose" "--include-partial-messages"
+                  flag sid "--tools" "" "--strict-mcp-config" "--system-prompt" system)
+            (append (if (= model "") nil (list "--model" model))
+                    (if (= effort "") nil (list "--effort" effort)))))))
+
+; A model turn on claude-code.
+(def claude-turn-start (fn (c system start)
+  (let ((key (session-key c system)) (sess (claude-session c)) (sent (count (conv-field c 'entries))))
+    (let ((fresh (fn ()
+                   (let ((sid (new-uuid c)) (prompt (build-prompt c)))
+                     (save-session! c (assoc (assoc (assoc key "sid" sid) "sent" sent) "bytes" (size prompt)))
+                     (def *prompt-bytes* (+ *prompt-bytes* (size prompt)))
+                     (list (session-argv c system "--session-id" sid) prompt)))))
+      (if (session-usable? sess key)
+          (let ((delta (cat (session-delta c (get sess "sent")) "\n[assistant]\n")))
+            (save-session! c (assoc (assoc sess "sent" sent) "bytes" (+ (get-or sess "bytes" 0) (size delta))))
+            (def *prompt-bytes* (+ *prompt-bytes* (size delta)))
+            (claude-start-argv c (session-argv c system "--resume" (get sess "sid")) delta start
+              (fn () (let ((f (fresh))) (proc/spawn (car f) (conv-cwd c) (second f)))) #t))
+          (let ((f (fresh)))
+            (claude-start-argv c (car f) (second f) start nil #t)))))))
 
 (def stream-set (fn (c key value) (def *stream* (assoc *stream* c (assoc (get *stream* c) key value)))))
 
@@ -195,8 +341,18 @@
                     (if (if delta (= (get delta "type") "text_delta") #f)
                         (def *live* (assoc *live* c (cat (get-or *live* c "") (get delta "text"))))
                         nil))
+                  (if (= kind "assistant") (stream-set c 'texts (cons (assistant-text event) (get-or (get *stream* c) 'texts nil)))
                   (if (= kind "result") (stream-set c 'result event)
-                      (if (= kind "rate_limit_event") (fire 'rate-limit (get-or event "rate_limit_info" nil)) nil)))))))))
+                      (if (= kind "rate_limit_event") (fire 'rate-limit (get-or event "rate_limit_info" nil)) nil))))))))))
+; The text blocks of one assistant message in the stream. Claude Code can
+; split a reply into several messages (text, then one with only thinking),
+; and its result carries the last one's text alone.
+(def assistant-text (fn (event)
+  (let ((content (get-or (get-or event "message" (dict)) "content" nil)))
+    (if (= (type-of content) 'list)
+        (text/join (map-list (fn (b) (if (= (get-or b "type" "") "text") (text-of (get-or b "text" "")) ""))
+                             (filter (fn (b) (= (type-of b) 'map)) content)) "")
+        ""))))
 
 (def claude-lines (fn (c text)
   (let ((parts (text/split (cat (get (get *stream* c) 'line) text) "\n")))
@@ -211,19 +367,34 @@
         (let ((s (get *stream* c)))
           (proc/close h)
           (claude-line c (get s 'line))
-          (let ((answer (get (get *stream* c) 'result)))
+          (let ((answer (get (get *stream* c) 'result)) (texts (get-or (get *stream* c) 'texts nil)))
             (def *live* (dissoc *live* c))
             (def *stream* (dissoc *stream* c))
             (def *model-us* (+ *model-us* (- (clock/us) start)))
+            (if (if (get s 'retry) (if (nil? answer) #t (if (get answer "is_error") (contains? (text-of (get answer "result")) "No conversation found") #f)) #f)
+                (let ((h2 ((get s 'retry))))
+                  (def *live* (assoc *live* c ""))
+                  (def *stream* (assoc *stream* c (dict 'line "" 'err "" 'result nil 'h h2 'retry nil 'session #t)))
+                  (if (in-flight? c) (def *inflight* (assoc *inflight* c (assoc (get *inflight* c) 'handle h2))) nil)
+                  nil)
             (if (nil? answer)
                 (signal 'model/failed (say (list "claude exited " code ": " (get s 'err))))
                 (begin
                   (def *usage* (cons (list (get answer "usage") (get answer "total_cost_usd") (get answer "duration_api_ms")) *usage*))
                   (def *last-usage* answer)
                   (if (get answer "is_error") (signal 'model/failed (text-of (get answer "result")))
-                      (let ((reply (text-of (get answer "result"))))
+                      (let ((reply (let ((r (text-of (get-or answer "result" ""))))
+                                     (if (= (text/trim r) "") (text/join (filter (fn (t) (not (= (text/trim t) ""))) (reverse texts)) "\n") r))))
                         (def *reply-bytes* (+ *reply-bytes* (size reply)))
-                        reply))))))))))
+                        (if (get s 'session) (session-answered! c answer) nil)
+                        reply)))))))))))
+; A session's last cache request: when, and its read and write (keep-warm).
+(def session-answered! (fn (c answer)
+  (let ((u (or2 (get-or answer "usage" nil) (dict))))
+    (if (claude-session c)
+        (save-session! c (assoc (assoc (assoc (dissoc (claude-session c) "warmError") "at" (clock/epoch-ms))
+                                       "read" (get-or u "cache_read_input_tokens" 0)) "write" (get-or u "cache_creation_input_tokens" 0)))
+        nil))))
 
 ; A blocking reply, for callers outside the scheduler.
 (def claude-reply (fn (c system prompt)
@@ -238,10 +409,17 @@
 ; Starts the next reply: (ready text) at once for the scripted provider, or
 ; an operation for claude-code.
 (def model-start (fn (c)
-  (let ((built (clock/us)) (system (system-prompt c)) (prompt (build-prompt c)))
-    (let ((start (clock/us)))
-      (def *prompt-us* (+ *prompt-us* (- start built)))
-      (provider-start c system prompt start)))))
+  (if (if (= (conv-provider c) "claude-code") (not (= (get-or *settings* "claudeSessions" #t) #f)) #f)
+      (let ((built (clock/us)) (system (system-prompt c)))
+        (def *model-calls* (+ *model-calls* 1))
+        (def *prompt-bytes* (+ *prompt-bytes* (size system)))
+        (let ((start (clock/us)))
+          (def *prompt-us* (+ *prompt-us* (- start built)))
+          (if (native-claude? c) (native-turn-start c system start) (claude-turn-start c system start))))
+      (let ((built (clock/us)) (system (system-prompt c)) (prompt (build-prompt c)))
+        (let ((start (clock/us)))
+          (def *prompt-us* (+ *prompt-us* (- start built)))
+          (provider-start c system prompt start))))))
 
 ; One call to the instance's provider: (ready text) or a pending operation
 ; whose poll answers the reply text. Extensions use it for side calls
@@ -285,9 +463,13 @@
                           (get-or u "cache_read_input_tokens" 0) (get-or u "cache_creation_input_tokens" 0) cost)))))))
 
 ; A conversation's usage: (input output cache-read cache-write micro-dollars context)
-; where context is the last call's prompt size in tokens.
+; where context is the last call's prompt size in tokens. Each call is also
+; kept as a step (entry time model input cache-read cache-write prompt-versions)
+; for the cache-rebuilt line (extensions/context.agel).
 (defrecord 'usage (fn (args)
   (let ((c (car args)) (n (cdr args)))
+    (let ((e (- (st 'next-entry) 1)))
+      (update-conv c 'usage-steps (fn (s) (append s (list (list e (entry-time e) (choice (cat "model:" (int->text c)) nil) (car n) (third n) (fourth n) (count (ctx-versions c))))))))
     (update-conv c 'usage
                  (fn (u) (let ((u (or2 u (list 0 0 0 0 0 0))))
                            (list (+ (car u) (car n)) (+ (second u) (second n)) (+ (third u) (third n))
@@ -296,7 +478,41 @@
 
 ; ---- tool calls in a reply
 
-(def parse-calls (fn (text) (calls-loop text 0 nil)))
+; Calls are fenced ```call blocks. A reply with none whose model wrote
+; Claude's native tool markup instead (<invoke name="bash"><parameter
+; name="command">...</parameter></invoke>, as Claude Code models sometimes
+; do with their own tools off) has those read as the same calls.
+(def parse-calls (fn (text)
+  (let ((fenced (calls-loop text 0 nil)))
+    (if (empty? fenced) (invoke-calls text 0 nil) fenced))))
+(def invoke-calls (fn (text from acc)
+  (let ((start (text/find text "<invoke name=\"" from)))
+    (if (nil? start) (reverse acc)
+        (let ((q (text/find text "\"" (+ start 14))) (end (text/find text "</invoke>" start)))
+          (if (if (nil? q) #t (nil? end)) (reverse acc)
+              (let ((name (text-slice text (+ start 14) q)))
+                (invoke-calls text (+ end 9)
+                  (cons (cons (text-symbol name) (named-args name (invoke-params text q end nil))) acc)))))))))
+; (name value) pairs, in order
+(def invoke-params (fn (text from end acc)
+  (let ((start (text/find text "<parameter name=\"" from)))
+    (if (if (nil? start) #t (< end start)) (reverse acc)
+        (let ((q (text/find text "\"" (+ start 17))))
+          (let ((open-end (text/find text ">" q)) (close (text/find text "</parameter>" q)))
+            (if (if (nil? open-end) #t (nil? close)) (reverse acc)
+                (invoke-params text (+ close 12) end
+                  (cons (list (text-slice text (+ start 17) q) (text-slice text (+ open-end 1) close)) acc)))))))))
+(def param-of (fn (params names)
+  (let ((hit (find-first (fn (p) (member? (car p) names)) params))) (if hit (second hit) nil))))
+; Ultimate's tools take positional arguments: the usual names map onto them,
+; any other tool gets its values in order.
+(def named-args (fn (name params)
+  (let ((path (param-of params (list "path" "file_path"))))
+    (if (if (= name "bash") (param-of params (list "command")) #f) (list (param-of params (list "command")))
+    (if (if (= name "read") path #f) (list path)
+    (if (if (= name "write") path #f) (list path (or2 (param-of params (list "content")) ""))
+    (if (if (= name "edit") path #f) (list path (or2 (param-of params (list "old_string" "oldText")) "") (or2 (param-of params (list "new_string" "newText")) ""))
+        (map-list second params))))))))
 (def calls-loop (fn (text from acc)
   (let ((start (text/find text "```call" from)))
     (if (nil? start) (reverse acc)
@@ -308,9 +524,15 @@
                             (rev-onto (map-list (fn (f) (if (= (type-of f) 'list) f (list f))) forms) acc)))))))))
 
 ; The answer a reply gives once its call blocks are taken out.
+(def strip-invokes (fn (text)
+  (let ((start (text/find text "<invoke name=" 0)))
+    (if (nil? start) text
+        (let ((end (text/find text "</invoke>" start)))
+          (if (nil? end) (text/trim (text-slice text 0 start))
+              (strip-invokes (text/trim (cat (text-slice text 0 start) (text-slice text (+ end 9) (size text)))))))))))
 (def strip-calls (fn (text)
   (let ((start (text/find text "```call" 0)))
-    (if (nil? start) (text/trim text)
+    (if (nil? start) (strip-invokes (text/trim text))
         (let ((end (text/find text "```" (+ start 7))))
           (if (nil? end) (text/trim (text-slice text 0 start))
               (strip-calls (cat (text-slice text 0 start) (text-slice text (+ end 3) (size text))))))))))

@@ -1,0 +1,95 @@
+; row-menu: each sidebar row's … menu, as the original's: Workspace details
+; (the Info panel), Review changes, Rename (inline, also on double-click;
+; Enter or blur saves, Escape cancels), Compact context (disabled while it
+; works) and Conclude or Resume. Before concluding it checks the subtree's
+; checkouts: uncommitted files or unlanded commits open a dialog that names
+; them and says the checkout is kept; otherwise it concludes at once and
+; removes the clean, landed checkouts. Concluding the shown branch goes back
+; to @ultimate.
+(defextension "row-menu" "The … menu on each sidebar row: rename, conclude, resume, compact, review." #t)
+
+(def *row-pending* nil) ; (conversation checkouts) the open dialog names
+(def row-pending (fn (c) (filter (fn (w) (if (< 0 (nth w 3)) #t (< 0 (nth w 4)))) (tree-checkouts c))))
+(def row-conclude-now! (fn (c page)
+  (let ((r (conclude *standing* (list c))))
+    (if (not (second r))
+        (begin (if (member? (get page 'view) (conv-tree c)) (set-page page 'view *standing*) nil)
+               (toast! (car r)))
+        (toast! (car r))))))
+
+(defaction "row-conclude" (fn (body page)
+  (let ((c (arg-int body "conversation")))
+    (if (nil? c) (toast! "No conversation to conclude.")
+        (let ((pending (if (arg body "confirm") nil (row-pending c))))
+          (if (empty? pending) (begin (def *row-pending* nil) (set-page page 'dialog "") (row-conclude-now! c page))
+              (begin (def *row-pending* (list c pending)) (set-page page 'dialog "row-conclude"))))))))
+(defdialog "row-conclude" (fn (page)
+  (if (nil? *row-pending*) ""
+      (let ((c (car *row-pending*)))
+        (dialog-frame "row-conclude" (str (list "Conclude #" c "?")) "Its work has not landed. Each checkout below is kept until it lands or is discarded."
+                      (str (list "<input type=\"hidden\" name=\"conversation\" value=\"" c "\"><input type=\"hidden\" name=\"confirm\" value=\"1\">"
+                                 "<ul data-row-pending class=\"muted\" style=\"margin:10px 0;padding-left:18px\">"
+                                 (str (map-list (fn (w) (str (list "<li>#" (car w) " · " (e (third w)) ": "
+                                                                   (if (< 0 (nth w 3)) (str (list (nth w 3) " uncommitted file(s)")) "")
+                                                                   (if (if (< 0 (nth w 3)) (< 0 (nth w 4)) #f) ", " "")
+                                                                   (if (< 0 (nth w 4)) (str (list (nth w 4) " unlanded commit(s)")) "") "</li>")))
+                                                (second *row-pending*)))
+                                 "</ul>"))
+                      "Conclude anyway")))))
+(defaction "row-resume" (fn (body page)
+  (let ((c (arg-int body "conversation")))
+    (if (nil? c) nil (toast! (car (resume *standing* (list c))))))))
+(defaction "row-rename" (fn (body page)
+  (let ((c (arg-int body "conversation")) (t (text/trim (or2 (arg body "title") ""))))
+    (if (if (nil? c) #t (= t "")) nil (commit (list 'summary c "title" t))))))
+
+(def row-menu-item (fn (attrs label disabled)
+  (str (list "<" (if (starts-with? attrs " href") "a" "button type=\"button\"") attrs (if disabled " disabled" "")
+             " class=\"flex w-full items-center rounded-sm px-2 py-1.5 text-left text-[13px] hover:bg-accent disabled:opacity-50\">" (e label)
+             "</" (if (starts-with? attrs " href") "a" "button") ">"))))
+(def row-menu-html (fn (c)
+  (if (not (ext-on? "row-menu")) ""
+      (str (list "<details class=\"row-menu\" data-row-menu=\"" c "\"><summary title=\"More\" aria-label=\"Row menu\" class=\"text-muted-foreground hover:bg-accent\">…</summary>"
+                 "<div class=\"row-menu-items rounded-md border border-border bg-popover p-1 shadow-md\">"
+                 (row-menu-item (str (list " href=\"?conversation=" c "&panel=info\" data-nav")) "Workspace details" #f)
+                 (row-menu-item (str (list " href=\"?surface=review&conversation=" c "\" data-nav")) "Review changes" #f)
+                 (row-menu-item (str (list " data-action=\"row-rename\" data-conversation=\"" c "\"")) "Rename" #f)
+                 (row-menu-item (str (list " data-post=\"/api/compact\" data-arg-conversation=\"" c "\"")) "Compact context" (busy? c))
+                 (if (= (conv-field c 'status) 'concluded)
+                     (row-menu-item (str (list " data-post=\"/api/row-resume\" data-arg-conversation=\"" c "\"")) "Resume" #f)
+                     (row-menu-item (str (list " data-post=\"/api/row-conclude\" data-arg-conversation=\"" c "\"")) "Conclude" #f))
+                 "</div></details>")))))
+(defcss ".row-menu{position:absolute;right:4px;top:4px;z-index:20}
+.row-menu>summary{list-style:none;display:flex;width:22px;height:22px;align-items:center;justify-content:center;border-radius:6px;cursor:pointer;opacity:0}
+.row-menu>summary::-webkit-details-marker{display:none}
+[data-ui=sidebar-row]:hover .row-menu>summary,.row-menu[open]>summary,.row-menu>summary:focus-visible{opacity:1}
+.row-menu-items{position:absolute;right:0;top:26px;width:190px;display:flex;flex-direction:column}
+.row-menu-items>button:disabled{opacity:.5;pointer-events:none}")
+(defclient "(() => {
+  const rowOf = (c) => document.querySelector('[data-ui=sidebar-row][data-conversation=\"' + c + '\"]');
+  const rename = (row, st) => {
+    const span = row?.querySelector('[data-row-title]'); if (!span || row.querySelector('input[data-row-rename]')) return;
+    const c = row.dataset.conversation, old = st ? st.old : span.textContent, input = document.createElement('input');
+    input.value = st ? st.v : old; input.dataset.rowRename = c; input.dataset.old = old;
+    input.className = 'min-w-0 flex-1 rounded-sm border border-border bg-background px-1 text-[13px]';
+    span.replaceWith(input); input.focus(); if (st) input.setSelectionRange(st.s, st.e); else input.select();
+    const finish = (save) => { if (input.dataset.done) return; input.dataset.done = '1'; const v = input.value.trim(); input.replaceWith(span);
+      if (save && v && v !== old) { span.textContent = v; Ultimate.post('/api/row-rename', { conversation: c, title: v }); } };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); finish(false); } e.stopPropagation(); });
+    input.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+    input.addEventListener('blur', () => finish(true));
+  };
+  // a sidebar patch keeps an open menu open and a rename being typed
+  Ultimate.beforePatch((el) => {
+    const open = [...el.querySelectorAll('details.row-menu[open]')].map((d) => d.dataset.rowMenu);
+    const i = el.querySelector('input[data-row-rename]');
+    const st = i ? { c: i.dataset.rowRename, v: i.value, s: i.selectionStart, e: i.selectionEnd, old: i.dataset.old } : null;
+    if (i) i.dataset.done = '1';
+    if (!open.length && !st) return null;
+    return () => { open.forEach((c) => { const d = document.querySelector('details.row-menu[data-row-menu=\"' + c + '\"]'); if (d) d.open = true; });
+                   if (st) rename(rowOf(st.c), st); };
+  });
+  Ultimate.actions['row-rename'] = (el) => { const d = el?.closest('details'); if (d) d.open = false; rename(rowOf(el.dataset.conversation)); };
+  document.addEventListener('dblclick', (e) => { const s = e.target.closest('[data-row-title]'); if (s) { e.preventDefault(); rename(s.closest('[data-ui=sidebar-row]')); } });
+  document.addEventListener('click', (e) => { document.querySelectorAll('details.row-menu[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; }); });
+})();")

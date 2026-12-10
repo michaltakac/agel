@@ -11,6 +11,9 @@ root=$(cd "$here/../.." && pwd)
 host=${AGEL_HOST:-$root/target/release/agel-host}
 case "$host" in /*) ;; *) host="$root/$host" ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-web-swap.XXXXXX")
+# Never the real logins: Claude Code's, the Codex CLI's and Pi's stay out.
+export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi"
+mkdir -p "$HOME"
 sup=""
 cleanup() { [ -n "$sup" ] && { pkill -P "$sup" 2>/dev/null; kill "$sup" 2>/dev/null; wait "$sup" 2>/dev/null; } || true; [ -n "${KEEP:-}" ] || rm -rf "$work"; }
 trap cleanup EXIT
@@ -31,4 +34,5 @@ n=0; until grep -q 'Back after the swap' "$work/home/journal.agel" 2>/dev/null; 
 [ "$(grep -c '^Ultimate: http' "$work/out")" = 2 ] || fail "the server did not restart"
 grep -q 'swapped to core generation 2' "$work/out" || fail "no swap"
 curl -s "http://127.0.0.1:$port/api/status" | grep -q '"provider":"scripted"' || fail "not serving after the swap"
+n=0; until curl -s "http://127.0.0.1:$port/api/status" | grep -q '"generation":2'; do n=$((n+1)); [ $n -lt 100 ] || fail "status did not report generation 2 after the swap"; sleep 0.1; done
 echo "web-swap: ok"

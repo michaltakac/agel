@@ -4,6 +4,7 @@
 
 (defpanel "extensions" "Extensions" (fn (page)
   (str (list "<div class=\"muted\" style=\"margin-bottom:8px\">" (count *extensions*) " extensions. Off ones keep their records; their UI, prompt text and hooks stop.</div>"
+             (str (map-list (fn (er) (str (list "<div class=\"ext-row\" data-ext-load-error><div><b class=\"text-red-600\">Load error</b><div class=\"muted\">" (e (car er)) ": " (e (second er)) "</div></div></div>"))) *ext-load-errors*))
              (str (map-list (fn (x)
                               (let ((on (ext-on? (car x))))
                                 (str (list "<div class=\"ext-row\"><div><b>" (e (car x)) "</b><div class=\"muted\">" (e (second x)) "</div></div>"

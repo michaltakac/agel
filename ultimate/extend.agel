@@ -23,13 +23,26 @@
 ; process with proc/spawn and poll it from 'tick instead).
 
 (def *extensions* nil)
+(def *settings-gen* 0)
 ; What the registrations after it belong to, until the next defextension.
 (def *current-ext* nil)
 (def defextension (fn (name description on)
   (def *current-ext* name)
-  (def *extensions* (append (filter (fn (x) (not (= (car x) name))) *extensions*) (list (list name description on))))))
+  (def *extensions* (append (filter (fn (x) (not (= (car x) name))) *extensions*) (list (list name description on))))
+  (def *settings-gen* (+ *settings-gen* 1))))
 ; Turned on or off from the Extensions panel (a choice), else its default.
+;; Asked hundreds of times a page (every registration, every grant), so
+;; answers are kept until the journal moves, settings reload or an
+;; extension registers.
+(def *ext-on-cache* (list -1 -1 -1 (dict)))
 (def ext-on? (fn (name)
+  (if (nil? name) #t
+      (let ((k *ext-on-cache*))
+        (if (if (= (car k) *seq*) (if (= (second k) *settings-gen*) (= (third k) (count *extensions*)) #f) #f)
+            (let ((hit (get-or (fourth k) name 'none)))
+              (if (= hit 'none) (let ((v (ext-on-now? name))) (def *ext-on-cache* (list *seq* *settings-gen* (count *extensions*) (assoc (fourth k) name v))) v) hit))
+            (let ((v (ext-on-now? name))) (def *ext-on-cache* (list *seq* *settings-gen* (count *extensions*) (dict name v))) v))))))
+(def ext-on-now? (fn (name)
   (if (nil? name) #t
   (let ((x (find-first (fn (x) (= (car x) name)) *extensions*)))
     (let ((chosen (choice (cat "ext:" name) nil)))
@@ -37,6 +50,29 @@
           (let ((listed (fn (k) (let ((ex (get-or (if (= (type-of *settings*) 'map) *settings* (dict)) "extensions" nil)))
                                   (if (= (type-of ex) 'map) (member? name (or2 (get-or ex k nil) nil)) #f)))))
             (if (listed "enable") #t (if (listed "disable") #f (if x (third x) #t))))))))))
+;; Extensions beside the built-in ones: every `*.agel` in the user
+;; directory's `extensions/`, then the trusted project's
+;; `.ultimate/extensions/`, each form evaluated into the running world after
+;; the built-ins, so a later one wins. A file that does not read or a form
+;; that fails is recorded with its message and the rest still load.
+(def *ext-load-errors* nil)
+(def layer-extension-files (fn ()
+  (fold (fn (acc layer)
+          (if (= (car layer) 'builtin) acc
+              (let ((dir (path-join (second layer) "extensions")))
+                (if (fs/dir? dir)
+                    (append acc (map-list (fn (f) (path-join dir f)) (sort-names (filter (fn (f) (ends-with? f ".agel")) (fs/list dir)))))
+                    acc))))
+        nil (layers))))
+(def load-layer-extensions (fn ()
+  (def *ext-load-errors* nil)
+  (each (fn (path)
+          (let ((forms (with-handler (* p) (begin (def *ext-load-errors* (append *ext-load-errors* (list (list path (cat "does not read: " (get p 'message)))))) nil)
+                         (agel/read (or2 (fs/read path) "")))))
+            (def *current-ext* nil)
+            (each (fn (form) (with-handler (* p) (def *ext-load-errors* (append *ext-load-errors* (list (list path (get p 'message))))) (eval form))) forms)))
+        (layer-extension-files))))
+
 ; Registrations carry their extension; one turned off drops out.
 (def owned (fn (f) (list *current-ext* f)))
 (def live-fns (fn (entries) (map-list second (filter (fn (x) (ext-on? (car x))) entries))))
@@ -61,12 +97,31 @@
 
 (def *status-items* nil)
 (def defstatus (fn (render) (def *status-items* (append *status-items* (list (owned render))))))
+; A status item shown even while its extension is off (its control turns it back on).
+(def defstatus-always (fn (render) (def *status-items* (append *status-items* (list (list nil render *current-ext*))))))
+;; The status line's order, as the original's slot orders: lower first,
+;; then by extension name; extensions not listed sit at 0.
+(def *status-ranks* (dict "dream" -100 "pause" -30 "automations" -20 "mcp" -20 "update" -20
+                          "keep-warm" -10 "limits" -10 "push" -10 "sounds" -10 "tailscale" -5 "self" 10))   ; tenths
+(def status-rank (fn (name) (get-or *status-ranks* name 0)))
+;; (rank name render) for every status item that shows now
+(def status-entries (fn ()
+  (map-list (fn (x) (let ((name (if (car x) (car x) (third x)))) (list (status-rank name) (or2 name "") (second x))))
+            (filter (fn (x) (ext-on? (car x))) *status-items*))))
 
 (def *composer-buttons* nil)
 (def defcomposer (fn (render) (def *composer-buttons* (append *composer-buttons* (list (owned render))))))
 
 (def *entry-buttons* nil)
 (def defentry (fn (render) (def *entry-buttons* (append *entry-buttons* (list (owned render))))))
+;; above an assistant entry, inside it: (fn (c entry) html)
+(def *titlebar-items* nil)   ; (fn (page) html) at the title bar's right
+(def deftitlebar (fn (render) (def *titlebar-items* (append *titlebar-items* (list (owned render))))))
+(def *row-ends* nil)         ; (fn (c) html) at the end of a sidebar row's title line
+(def defrowend (fn (render) (def *row-ends* (append *row-ends* (list (owned render))))))
+(def *render-page* nil)      ; the page whose sidebar is being drawn
+(def *entry-above* nil)
+(def defabove (fn (render) (def *entry-above* (append *entry-above* (list (owned render))))))
 
 (def *ext-actions* (dict))
 (def defaction (fn (name f) (def *ext-actions* (assoc *ext-actions* name f))))
@@ -84,9 +139,20 @@
 
 (def *hooks* (dict))
 (def on (fn (event f) (def *hooks* (assoc *hooks* event (append (get-or *hooks* event nil) (list (owned f)))))))
-; A failing handler is reported on standard error and does not stop the others.
+; A notice for the Activity feed: a (feed ...) record, the same text at most
+; once in ten minutes.
+(def *notice-seen* (dict))
+(def notice! (fn (level text)
+  (with-handler (* p) nil
+    (if (if (has-key? *notice-seen* text) (< (- (clock/ms) (get *notice-seen* text)) 600000) #f) nil
+        (begin (def *notice-seen* (assoc *notice-seen* text (clock/ms)))
+               (commit (list 'feed (clock/epoch-ms) 'notice nil level text nil)))))))
+; A failing handler is reported on standard error and as a notice, and does
+; not stop the others.
 (def fire (fn (event arg)
-  (each (fn (f) (with-handler (* problem) (io/eprint (say (list "extension hook " event ": " (get problem 'message) "\n"))) (f arg)))
+  (each (fn (f) (with-handler (* problem) (begin (io/eprint (say (list "extension hook " event ": " (get problem 'message) "\n")))
+                                                  (notice! 'error (say (list "hook " event ": " (get problem 'message)))))
+                  (f arg)))
         (live-fns (get-or *hooks* event nil)))))
 
 ; Joined pieces, each rendered safely: one broken extension renders as nothing.
@@ -119,6 +185,38 @@
              body
              (if (= button "") "" (str (list "<div style=\"display:flex;justify-content:flex-end;margin-top:14px\"><button class=\"btn primary\">" (e button) "</button></div>")))
              "</form></div>"))))
+;; A popover anchored to the control that opened it ([data-popover-trigger=name]),
+;; as the original's status-line and model popovers; outside clicks and Esc close it.
+(def popover-frame (fn (name body)
+  (str (list "<div class=\"overlay popover-layer\" data-popover=\"" name "\"><div class=\"popover-card w-80 rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg\">" body "</div></div>"))))
+;; The original's popover content box (PopoverContent), with extra classes.
+(def popover-content-class "popover-card z-50 rounded-md border bg-popover text-left text-[14px] font-normal tracking-normal whitespace-normal text-popover-foreground normal-case shadow-md outline-hidden")
+(def popover-box (fn (name cls body)
+  (str (list "<div class=\"overlay popover-layer\" data-popover=\"" name "\"><div class=\"" popover-content-class " " cls "\">" body "</div></div>"))))
+;; The original's formatDuration: "850ms", "4.2s", "3h 20m", "2d 5h".
+(def fmt-duration (fn (ms)
+  (if (< ms 1000) (str (list (max2 0 ms) "ms"))
+  (if (< ms 10000) (str (list (/ ms 1000) "." (/ (- ms (* 1000 (/ ms 1000))) 100) "s"))
+      (let ((s (/ ms 1000)))
+        (let ((units (list (list 86400 "d") (list 3600 "h") (list 60 "m") (list 1 "s"))))
+          (let ((i (index-of-unit units s 0)))
+            (let ((u (nth units i)) (next (if (< i 3) (nth units (+ i 1)) nil)))
+              (let ((major (str (list (/ s (car u)) (second u))))
+                    (minor (if next (/ (- s (* (car u) (/ s (car u)))) (car next)) 0)))
+                (if (< 0 minor) (str (list major " " minor (second next))) major))))))))))
+(def index-of-unit (fn (units s i) (if (< s (car (nth units i))) (index-of-unit units s (+ i 1)) i)))
+;; The original's formatAgo: "just now", "5m ago", "3h ago", "2d ago".
+(def fmt-ago (fn (at now ago)
+  (let ((m (/ (max2 0 (- now at)) 60000)) (suffix (if ago " ago" "")))
+    (if (< m 1) (if ago "just now" "now")
+    (if (< m 60) (str (list m "m" suffix))
+    (if (< m 1440) (str (list (/ m 60) "h" suffix))
+        (str (list (/ m 1440) "d" suffix))))))))
+;; Local time of an epoch-ms instant, in a date(1) format such as "+%H:%M".
+(def local-time (fn (ms fmt)
+  (let ((t (run-cli (list "date" "-r" (int->text (/ ms 1000)) fmt) nil nil 2000)))
+    (if (= (get t 'code) 0) (text/trim (get t 'out))
+        (text/trim (get (run-cli (list "date" "-d" (cat "@" (int->text (/ ms 1000))) fmt) nil nil 2000) 'out))))))
 (def select-html (fn (name options current)
   (str (list "<select" (attr "name" name) ">"
              (str (map-list (fn (o) (str (list "<option" (attr "value" (car o)) (if (= current (car o)) " selected" "") ">" (e (second o)) "</option>"))) options))
@@ -160,9 +258,19 @@
     (def *jobs* nil)
     (let ((kept (filter some? (map-list poll-job current))))
       (def *jobs* (append kept *jobs*))))))
+; (start-open-job argv cwd watch done): a job whose stdin stays open;
+; (watch h out) sees its whole output so far on each poll and may write to
+; it (a Claude Code process answering control requests).
+(def start-open-job (fn (argv cwd watch done)
+  (let ((h (proc/open argv cwd)))
+    (def *jobs* (cons (dict 'h h 'out "" 'err "" 'done done 'watch watch) *jobs*))
+    h)))
 (def poll-job (fn (j)
   (let ((chunk (proc/read (get j 'h))))
     (let ((j2 (fields j (list 'out (cat (get j 'out) (get chunk 'out)) 'err (cat (get j 'err) (get chunk 'err))))))
+      (if (if (get-or j 'watch nil) (not (= (get chunk 'out) "")) #f)
+          (with-handler (* problem) (io/eprint (say (list "job watch: " (get problem 'message) "\n"))) ((get j 'watch) (get j 'h) (get j2 'out)))
+          nil)
       (let ((code (proc/status (get j 'h))))
         (if (nil? code) j2
             (let ((rest (proc/read (get j 'h))))
@@ -191,12 +299,32 @@
 (def secret (fn (name)
   (let ((v (get-or (read-secrets) name nil)))
     (if (some? v) v (let ((x (env/get name))) (if (= x "") nil x))))))
+; Read at most once a second: every provider's status in a picker or the
+; Logins dialog looks secrets up. Writes drop the copy (secrets-changed!).
+(def *secrets-cache* nil)  ; (at-ms map)
 (def read-secrets (fn ()
+  (if (if *secrets-cache* (< (- (clock/ms) (car *secrets-cache*)) 1000) #f) (second *secrets-cache*)
+      (let ((m (read-secrets-now))) (def *secrets-cache* (list (clock/ms) m)) m))))
+(def secrets-changed! (fn () (def *secrets-cache* nil)))
+;; secrets an extension declares: (name description url ext); the Secrets
+;; panel lists them and the status line warns while one is missing
+(def *declared-secrets* nil)
+(def defsecret (fn (name description url) (def *declared-secrets* (append *declared-secrets* (list (list name description url *current-ext*))))))
+(def read-secrets-now (fn ()
   (let ((p (path-join *user-dir* "secrets.json")))
     (with-handler (* problem) (dict) (let ((m (json-parse (fs/read p)))) (if (= (type-of m) 'map) m (dict)))))))
 
 (def *holds* nil)
 (def defhold (fn (f) (def *holds* (append *holds* (list (owned f))))))
+;; (defmodelfailure (fn (c problem) took-over?)): an extension takes a failed
+;; model call over (the pause holds a rate-limited run to retry on Play);
+;; when none does, the run ends with the error as before.
+(def *failure-takers* nil)
+(def defmodelfailure (fn (f) (def *failure-takers* (append *failure-takers* (list (owned f))))))
+;; (defrole 'role (fn (c entry) html)): how an extension's own entry kind
+;; shows in the transcript; the model never sees such entries.
+(def *role-renderers* (dict))
+(def defrole (fn (role render) (def *role-renderers* (assoc *role-renderers* role render))))
 
 ; (grant "tool" '("ultimate" "coordinator")) or (grant "tool" 'all): an
 ; extension's tool joins those agents' lists while the extension is on.
@@ -204,6 +332,12 @@
 (def grant (fn (tool agents) (def *grants* (append *grants* (list (list tool agents *current-ext*))))))
 (def granted? (fn (tool agent)
   (any? (fn (g) (if (= (car g) tool) (if (ext-on? (third g)) (if (= (second g) 'all) #t (member? agent (second g))) #f) #f)) *grants*)))
+
+;; Inbox items other extensions provide, as the original's InboxItems point:
+;; each render returns a list of dicts with 'key 'at 'conv 'tag 'title 'gist 'pane.
+(def *inbox-providers* nil)
+(def definbox (fn (items) (def *inbox-providers* (append *inbox-providers* (list (owned items))))))
+(def provided-inbox-items (fn () (fold (fn (acc f) (append acc (or2 (with-handler (* p) nil (f)) nil))) nil (live-fns *inbox-providers*))))
 
 (def *conv-headers* nil)
 (def defheader (fn (render) (def *conv-headers* (append *conv-headers* (list (owned render))))))
@@ -312,10 +446,18 @@
 
 ; The model catalogue (see model-options in ext.agel).
 (def *model-groups* nil)
+; Groups stay in *model-order*, the rest in registration order: a new group
+; goes after the last one that sorts at or before it (a full sort on every
+; registration cost 5 ms each with Pi's 36 providers).
 (def defmodels (fn (provider label models status)
-  (def *model-groups* (sort-by (fn (g) (or2 (index-of (car g) *model-order*) 99))
-                               (append (filter (fn (g) (not (= (car g) provider))) *model-groups*) (list (list provider label models status)))))))
-(def *model-order* (list "claude-code" "codex" "copilot" "acp" "anthropic" "openai"))
+  (def *model-groups* (group-insert (list provider label models status) (group-rank provider)
+                                    (filter (fn (g) (not (= (car g) provider))) *model-groups*)))))
+(def group-rank (fn (p) (or2 (index-of p *model-order*) 99)))
+(def group-insert (fn (g rank gs)
+  (let ((before (take-while-rank rank gs)))
+    (append before (cons g (drop gs (count before)))))))
+(def take-while-rank (fn (rank gs) (if (empty? gs) nil (if (<= (group-rank (car (car gs))) rank) (cons (car gs) (take-while-rank rank (cdr gs))) nil))))
+(def *model-order* (list "claude-code" "codex" "copilot" "acp" "anthropic" "bedrock" "vertex" "openai"))
 
 ; State an extension keeps in memory (not in the journal) reaches open pages
 ; when it calls (repaint!).

@@ -153,12 +153,14 @@
 (def add-entry (fn (c role payload)
   (if *stamp* (commit (cons 'entry-at (cons (clock/epoch-ms) (cons c (cons role payload)))))
       (commit (cons 'entry (cons c (cons role payload)))))))
-(def entry-time (fn (id) (get (st 'times) id)))
+; nil for an entry without a time (journals written in run mode have none)
+(def entry-time (fn (id) (get-or (or2 (st 'times) (dict)) id nil)))
 
 (def journal-open (fn (path)
   (def *journal* path)
   (def *state* (empty-state))
   (def *seq* 0)
+  (def *settings-gen* (+ *settings-gen* 1))
   (let ((text (fs/read path)))
     (if (nil? text) 0
         (let ((whole (if (ends-with? text "\n") text (journal-cut-torn path text))))

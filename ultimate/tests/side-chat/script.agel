@@ -1,0 +1,10 @@
+; Replies for tests/side-chat.sh (the scripted provider).
+(ultimate "Source answer: the cache is per process." "Working on the follow-up." "Built the thing." "Noted.")
+(side-chat
+  "```call\n(write \"x.txt\" \"no\")\n(side_chat_handoff \"x\" \"@nobody\")\n```"
+  "The cache could move to the journal."
+  "```call\n(side_chat_handoff \"Build the thing: move the cache to the journal.\")\n```"
+  "Sent the brief to the source."
+  "We also decided to keep the old cache for a week."
+  "Fresh fork, I remember the summary."
+  "Yes, spoken turn heard.")

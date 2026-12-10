@@ -52,6 +52,19 @@
   (let ((p (proc/spawn (list "printf" "héllo → wörld") nil nil)))
     (finished p (+ (clock/ms) 5000))
     (check "utf-8 output" "héllo → wörld" (get (proc/read p) 'out))
+    (proc/close p))
+  ; An open stdin: writes arrive in order while the process runs; a write
+  ; larger than a pipe's buffer does not deadlock; nil closes stdin.
+  (let ((p (proc/open (list "sh" "-c" "read a; echo got:$a; read b; echo got:$b; wc -c") nil)))
+    (check "open write" #t (proc/write p "one\n"))
+    (check "open answers while running" "got:one\n"
+           (drain p (fn () (get (proc/read p) 'out)) (fn (acc) (= acc "got:one\n")) "" (+ (clock/ms) 3000)))
+    (proc/write p "two\n")
+    (proc/write p (text/join (map-list (fn (i) "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") (range 0 2048)) ""))
+    (check "close stdin" #t (proc/write p nil))
+    (check "open exit" 0 (finished p (+ (clock/ms) 5000)))
+    (check "open output" "got:two\n  131072\n" (get (proc/read p) 'out))
+    (check "write after close" #f (proc/write p "late"))
     (proc/close p))))
 
 (def check-net (fn ()

@@ -1,0 +1,375 @@
+; Claude Code with native tools and one warm process per conversation, as
+; the TypeScript Ultimate's claude-code provider (Pi's pi-claude-code)
+; drives it.
+;
+; Ultimate's tools are given to Claude Code as real tools through an "sdk"
+; MCP server, the Agent SDK's in-process kind: Claude Code sends each MCP
+; message (initialize, tools/list, tools/call) to Ultimate as a control
+; request on its own stdout, and Ultimate answers on Claude Code's stdin. So
+; the conversation's whole agent loop runs in one claude process that
+; stays: Claude answers with native tool_use blocks; the step ends when the
+; message stops for tool use and the first tools/call has come in; Ultimate
+; runs the calls as usual; the next step answers those tools/calls with the
+; results (by Claude's own tool-use id, which the call carries), and later
+; calls of the same message are answered from the journal as they come. A
+; finished turn leaves the process waiting for the next user message. The
+; process keeps a Claude Code session (--session-id, or --resume after a
+; restart), so a swap or a crash continues it from the prompt cache.
+;
+; A tool's parameters are its Agel arguments by name (the specs below);
+; a tool without a spec takes them in order as "args". Replies keep a
+; ```call block of the same calls in their text, so a fresh session's
+; transcript, the journal and every other provider read them as before.
+; "claudeNativeTools": false in settings goes back to call blocks.
+
+(def native-claude? (fn (c)
+  (if (= (conv-provider c) "claude-code")
+      (if (= (get-or *settings* "claudeSessions" #t) #f) #f (not (= (get-or *settings* "claudeNativeTools" #t) #f)))
+      #f)))
+
+(def native-prefix "mcp__ultimate__")
+
+; name -> ((param type required description) ...), in argument order
+(def native-specs (dict
+  "bash" '(("command" "string" #t "the shell command") ("timeout_seconds" "integer" #f "seconds before it is stopped"))
+  "read" '(("path" "string" #t "the file") ("offset" "integer" #f "first line, 1-based") ("limit" "integer" #f "lines to read"))
+  "write" '(("path" "string" #t "the file") ("content" "string" #t "the whole new text"))
+  "codemode" '(("source" "string" #t "Agel source; the last value comes back"))
+  "subagent" '(("agent" "string" #t "scout, worker, reviewer, ...") ("task" "string" #t "the bounded task"))
+  "branch" '(("prompt" "string" #t "the coordinator's task") ("title" "string" #f "a short title") ("isolated" "boolean" #f "true for its own git worktree"))
+  "note" '(("to" "string" #t "a conversation id, or root") ("text" "string" #t "the note"))
+  "notify" '(("id" "integer" #t "the conversation") ("wake" "boolean" #f "false makes it a note"))
+  "memory" '(("query" "string" #f "a slug or text"))
+  "fetch" '(("url" "string" #t "the page"))
+  "search" '(("query" "string" #t "the search"))
+  "test" '(("command" "string" #t "the test command"))
+  "reflect" '(("name" "string" #f "a name, or changes"))
+  "decide" '(("text" "string" #t "the decision and its reason"))
+  "goal-done" '(("summary" "string" #t "what was done, decided and left"))
+  "debug" '(("what" "string" #t "inflight, records, choices, automations, extensions or conv") ("arg" "string" #f "n for records, the id for conv"))
+  "screenshot" '(("url" "string" #t "the page") ("width" "integer" #f "pixels") ("height" "integer" #f "pixels"))
+  "video" '(("source" "string" #t "a URL or a path") ("question" "string" #t "what to answer"))
+  "antigravity" '(("task" "string" #t "the task"))
+  "todo" '(("verb" "string" #t "add, done or list") ("text_or_id" "string" #f "the text for add, the id for done"))
+  "plan" '(("title" "string" #t "the plan's title") ("tasks" "array" #t "[[key, task, status], ...], status todo, doing or done"))
+  "ask" '(("question" "string" #t "the question") ("options" "array" #f "short choices") ("pick" "integer" #f "the index you recommend"))
+  "remember" '(("ops" "array" #t "[[\"add\"|\"update\", slug, kind, line, body] | [\"delete\", slug], ...]; kind decision, fact, lesson or archive"))
+  "conclude" '(("ids" "array" #t "conversation ids"))
+  "resume" '(("ids" "array" #t "conversation ids"))
+  "edit" '(("path" "string" #t "the file") ("old" "string" #f "exact text that occurs once") ("new" "string" #f "its replacement") ("edits" "array" #f "[[old, new], ...] instead of old and new"))))
+
+(def native-schema (fn (name)
+  (let ((spec (get-or native-specs name nil)))
+    (if (nil? spec)
+        (dict "type" "object"
+              "properties" (dict "args" (dict "type" "array" "description" "the arguments of the Agel form, in order (text, numbers, true/false, nested arrays for lists)")))
+        (let ((props (fold (fn (m p) (assoc m (car p) (dict "type" (second p) "description" (fourth p)))) (dict) spec))
+              (required (map-list car (filter third spec))))
+          (if (empty? required) (dict "type" "object" "properties" props)
+              (dict "type" "object" "properties" props "required" required)))))))
+
+(def native-manifest (fn (c)
+  (map-list (fn (name) (dict "name" name "description" (text/trim (or2 (get-or (get *tools* name) 'doc nil) name)) "inputSchema" (native-schema name)))
+            (filter (fn (n) (has-key? *tools* n)) (agent-tools (agent-def (conv-field c 'agent)))))))
+
+; ---- JSON arguments -> Agel arguments
+(def json->agel (fn (v)
+  (if (= (type-of v) 'list) (map-list json->agel v) v)))
+(def native-args (fn (name input)
+  (let ((spec (get-or native-specs name nil)) (input (if (= (type-of input) 'map) input (dict))))
+    (if (nil? spec) (map-list json->agel (or2 (get-or input "args" nil) nil))
+        (if (if (= name "edit") (has-key? input "edits") #f)
+            (list (get input "path") (map-list json->agel (get input "edits")))
+            (let ((given (native-positional spec input)))
+              (if (= name "remember") (list (map-list native-memory-op (or2 (car given) nil)))
+              (if (member? name (list "conclude" "resume")) (map-list json->agel (or2 (car given) nil))
+                  (map-list json->agel given)))))))))
+; the arguments up to the last one given (a later one present makes the earlier ones nil)
+(def native-positional (fn (spec input)
+  (let ((vals (map-list (fn (p) (get-or input (car p) nil)) spec)))
+    (take vals (native-last-given vals 0 0)))))
+(def native-last-given (fn (vals i last)
+  (if (empty? vals) last (native-last-given (cdr vals) (+ i 1) (if (nil? (car vals)) last (+ i 1))))))
+(def native-memory-op (fn (op)
+  (let ((op (json->agel op)))
+    (if (= (type-of op) 'list)
+        (cons (text-symbol (text-of (car op)))
+              (if (< (count op) 3) (cdr op) (cons (second op) (cons (text-symbol (text-of (third op))) (cdr (cdr (cdr op)))))))
+        op))))
+
+; ---- the process
+(def native-argv (fn (c system flag sid) (native-argv-with c system flag sid nil)))
+; No auto-memory (Ultimate keeps its own) and no nonessential traffic: the
+; post-turn summary call otherwise holds each result back by a second or two.
+(def native-argv-with (fn (c system flag sid extra)
+  (let ((model (conv-model c)) (effort (conv-effort c)))
+    (append (list "env" "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1" "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1" "claude" "-p" "--input-format" "stream-json" "--output-format" "stream-json"
+                  "--verbose" "--include-partial-messages" flag sid)
+            (append (append extra (list "--tools" "" "--strict-mcp-config"
+                                        "--mcp-config" (json-emit (dict "mcpServers" (dict "ultimate" (dict "type" "sdk" "name" "ultimate"))))
+                                        "--allowedTools" (text/join (map-list (fn (t) (cat native-prefix (get t "name"))) (native-manifest c)) ",")
+                                        "--permission-mode" "dontAsk" "--disable-slash-commands" "--setting-sources" "" "--system-prompt" system))
+                    (append (if (= model "") nil (list "--model" model))
+                            (native-thinking model effort)))))))
+; Thinking as the original sets it: a chosen effort goes through; with none,
+; thinking is off where the API allows it (Haiku), else adaptive at low effort
+; (Sonnet and Opus 5.5 refuse "disabled"). The body is literal text because
+; json-emit writes an empty list as null, and the edits must be [] (Claude
+; Code's own thinking-clearing edit is refused with thinking off).
+(def native-thinking (fn (model effort)
+  (if (not (= effort "")) (list "--effort" effort)
+      (if (text/find model "haiku" 0)
+          (list "--settings" (json-emit (dict "env" (dict "CLAUDE_CODE_EXTRA_BODY" "{\"thinking\":{\"type\":\"disabled\"},\"context_management\":{\"edits\":[]}}"))))
+          (list "--effort" "low")))))
+
+(def native-send! (fn (h obj) (proc/write h (cat (json-emit obj) "\n"))))
+(def native-message (fn (text)
+  (cat (json-emit (dict "type" "user" "message" (dict "role" "user" "content" (list (dict "type" "text" "text" text))))) "\n")))
+(def native-initialize! (fn (h)
+  (native-send! h (dict "type" "control_request" "request_id" "ultimate-init" "request" (dict "subtype" "initialize")))))
+(def control-answer! (fn (h rid response)
+  (native-send! h (dict "type" "control_response" "response" (dict "subtype" "success" "request_id" rid "response" response)))))
+(def mcp-answer! (fn (h rid mid result)
+  (control-answer! h rid (dict "mcp_response" (if (nil? mid) (dict "jsonrpc" "2.0" "result" result) (dict "jsonrpc" "2.0" "id" mid "result" result))))))
+
+; One control request from Claude Code. MCP messages Ultimate can answer at
+; once are answered; a tools/call comes back as (request-id mcp-id
+; tool-use-id) for the caller to answer when the result is there.
+(def control-event (fn (h manifest event)
+  (let ((req (or2 (get-or event "request" nil) (dict))) (rid (get-or event "request_id" "")))
+    (if (= (get-or req "subtype" "") "mcp_message")
+        (let ((msg (or2 (get-or req "message" nil) (dict))))
+          (let ((method (get-or msg "method" "")) (mid (get-or msg "id" nil)) (params (or2 (get-or msg "params" nil) (dict))))
+            (if (= method "tools/call")
+                (list rid mid (text-of (get-or (or2 (get-or params "_meta" nil) (dict)) "claudecode/toolUseId" "")))
+                (begin
+                  (mcp-answer! h rid mid
+                    (if (= method "initialize")
+                        (dict "protocolVersion" (get-or params "protocolVersion" "2024-11-05") "capabilities" (dict "tools" (dict))
+                              "serverInfo" (dict "name" "ultimate" "version" "1"))
+                    (if (= method "tools/list") (dict "tools" manifest) (dict))))
+                  nil))))
+        (begin
+          (native-send! h (dict "type" "control_response" "response" (dict "subtype" "error" "request_id" rid "error" "Ultimate does not handle this request")))
+          nil)))))
+
+; ---- warm processes: conversation -> state
+;   h key sid line err state ('turn 'tools 'idle) calls ((rid mid tuid) ...)
+;   texts uses usage stopped result idle-at resumed
+(def *warm* (dict))
+(def warm (fn (c) (get-or *warm* c nil)))
+(def warm-set! (fn (c key value) (def *warm* (assoc *warm* c (assoc (warm c) key value)))))
+(def warm-alive? (fn (w) (if (nil? w) #f (with-handler (* p) #f (nil? (proc/status (get w 'h)))))))
+(def warm-close! (fn (c)
+  (let ((w (warm c)))
+    (if w (with-handler (* p) nil (proc/close (get w 'h))) nil)
+    (def *warm* (dissoc *warm* c)))))
+(def warm-step! (fn (c)
+  (each (fn (k) (warm-set! c k nil)) '(texts uses usage stopped result))
+  (warm-set! c 'state 'turn)))
+
+; A tool entry's result for Claude: (output error?), nil if not run yet.
+(def native-result (fn (c tuid)
+  (let ((e (find-first (fn (e) (if (= (entry-role e) 'tool) (= (text-of (car (entry-payload e))) tuid) #f)) (conv-field c 'entries))))
+    (if (nil? e) nil (list (text-of (third (entry-payload e))) (if (fourth (entry-payload e)) #t #f))))))
+(def answer-call! (fn (c h call extra)
+  (let ((r (or2 (native-result c (third call)) (list "This call was not run." #t))))
+    (mcp-answer! h (car call) (second call)
+      (dict "content" (append (list (dict "type" "text" "text" (car r))) (if (= extra "") nil (list (dict "type" "text" "text" extra))))
+            "isError" (second r))))))
+
+; what the process lacks: entries after sent but the model's replies and
+; the tool results (which go back as tool results)
+(def native-delta (fn (c sent)
+  (let ((es (conv-field c 'entries)))
+    (unlines (reverse (map-list render-entry
+                                (filter (fn (e) (not (member? (entry-role e) '(assistant tool))))
+                                        (take es (max2 0 (- (count es) sent))))))))))
+
+(def native-turn-start (fn (c system start)
+  (let ((key (session-key c system)) (sess (claude-session c)) (sent (count (conv-field c 'entries))) (w (warm c)))
+    (if (if (warm-alive? w) (if (= (get w 'key) key) (if (session-usable? sess key) (not (= (get w 'state) 'turn)) #f) #f) #f)
+        (let ((h (get w 'h)) (delta (native-delta c (get sess "sent"))))
+          (if (= (get w 'state) 'tools)
+              (let ((calls (get w 'calls)))
+                (warm-set! c 'calls nil)
+                (each (fn (i) (answer-call! c h (nth calls i) (if (= i (- (count calls) 1)) delta ""))) (range 0 (count calls))))
+              (proc/write h (native-message (if (= (text/trim delta) "") "(continue)" delta))))
+          (save-session! c (assoc (assoc sess "sent" sent) "bytes" (+ (get-or sess "bytes" 0) (size delta))))
+          (def *prompt-bytes* (+ *prompt-bytes* (size delta)))
+          (warm-step! c)
+          (native-op c start))
+        (native-spawn c system key sess sent start (session-usable? sess key))))))
+
+(def native-spawn (fn (c system key sess sent start resume)
+  (warm-close! c)
+  (let ((sid (if resume (get sess "sid") (new-uuid c)))
+        (prompt (if resume (let ((d (native-delta c (get sess "sent")))) (if (= (text/trim d) "") "(continue)" d)) (transcript c))))
+    (let ((h (proc/open (native-argv c system (if resume "--resume" "--session-id") sid) (conv-cwd c))))
+      (native-initialize! h)
+      (proc/write h (native-message prompt))
+      (save-session! c (if resume (assoc (assoc sess "sent" sent) "bytes" (+ (get-or sess "bytes" 0) (size prompt)))
+                           (assoc (assoc (assoc key "sid" sid) "sent" sent) "bytes" (size prompt))))
+      (def *prompt-bytes* (+ *prompt-bytes* (size prompt)))
+      (def *warm* (assoc *warm* c (dict 'h h 'key key 'sid sid 'line "" 'err "" 'calls nil 'resumed resume 'system system 'sent sent)))
+      (warm-step! c)
+      (native-op c start)))))
+
+(def native-op (fn (c start)
+  (def *live* (assoc *live* c ""))
+  (pending (dict 'handle (get (warm c) 'h) 'poll (fn () (native-poll c start))))))
+
+(def native-line (fn (c line)
+  (let ((event (if (= (text/trim line) "") nil (with-handler (* p) nil (json-parse line)))) (w (warm c)))
+    (if (if (nil? event) #t (nil? w)) nil
+        (let ((kind (get-or event "type" "")))
+          (if (= kind "control_request")
+              (let ((call (control-event (get w 'h) (native-manifest c) event)))
+                (if (nil? call) nil
+                    ; a later call of a message whose results are in: answer it now
+                    (if (if (= (get w 'state) 'turn) (some? (native-result c (third call))) #f)
+                        (answer-call! c (get w 'h) call "")
+                        (warm-set! c 'calls (append (get w 'calls) (list call))))))
+          (if (= kind "stream_event")
+              (let ((ev (or2 (get-or event "event" nil) (dict))))
+                (let ((delta (or2 (get-or ev "delta" nil) (dict))))
+                  (if (= (get-or delta "type" "") "text_delta")
+                      (def *live* (assoc *live* c (cat (get-or *live* c "") (get delta "text"))))
+                  (if (= (get-or delta "stop_reason" "") "tool_use") (warm-set! c 'stopped #t) nil))))
+          (if (= kind "assistant")
+              (begin
+                (warm-set! c 'texts (cons (assistant-text event) (get w 'texts)))
+                (warm-set! c 'uses (append (get w 'uses) (assistant-tool-uses event)))
+                (let ((u (get-or (or2 (get-or event "message" nil) (dict)) "usage" nil))) (if u (warm-set! c 'usage u) nil)))
+          (if (= kind "result") (warm-set! c 'result event)
+          (if (= kind "rate_limit_event") (fire 'rate-limit (get-or event "rate_limit_info" nil)) nil))))))))))
+
+(def native-poll (fn (c start)
+  (let ((w (warm c)))
+    (if (nil? w) (signal 'model/failed "the Claude Code process was stopped")
+        (let ((chunk (with-handler (* p) nil (proc/read (get w 'h)))))
+          (if (nil? chunk) (begin (def *warm* (dissoc *warm* c)) (signal 'model/failed "the Claude Code process was stopped"))
+              (begin
+                (let ((parts (text/split (cat (get w 'line) (get chunk 'out)) "\n")))
+                  (warm-set! c 'line (last parts))
+                  (warm-set! c 'err (clip (cat (get w 'err) (get chunk 'err)) 4000))
+                  (each (fn (line) (native-line c line)) (take parts (- (count parts) 1))))
+                (let ((w (warm c)))
+                  (if (if (get w 'stopped) (not (empty? (get w 'calls))) #f) (native-finish c start 'tools)
+                  (if (some? (get w 'result)) (native-finish c start 'idle)
+                  (if (some? (with-handler (* p) 0 (proc/status (get w 'h))))
+                      (let ((rest (with-handler (* p) (dict 'out "" 'err "") (proc/read (get w 'h)))))
+                        (warm-set! c 'err (clip (cat (get (warm c) 'err) (get rest 'err)) 4000))
+                        (each (fn (line) (native-line c line)) (text/split (cat (get (warm c) 'line) (get rest 'out)) "\n"))
+                        (let ((w (warm c)))
+                          (warm-close! c)
+                          (if (some? (get w 'result)) (begin (def *warm* (assoc *warm* c w)) (native-finish c start 'idle))
+                          (if (get w 'resumed)
+                              ; a lost session: once more as a fresh one
+                              (let ((op (native-spawn c (get w 'system) (get w 'key) (claude-session c) (get w 'sent) start #f)))
+                                (if (in-flight? c) (def *inflight* (assoc *inflight* c (assoc (get *inflight* c) 'handle (get (warm c) 'h)))) nil)
+                                nil)
+                              (signal 'model/failed (say (list "claude exited: " (get w 'err))))))))
+                      nil)))))))))))
+
+(def native-finish (fn (c start state)
+  (let ((w (warm c)))
+    (def *live* (dissoc *live* c))
+    (def *model-us* (+ *model-us* (- (clock/us) start)))
+    (let ((answer (get w 'result)) (uses (get w 'uses)))
+      (if (if (= state 'idle) (if (get-or answer "is_error" #f) (empty? uses) #f) #f)
+          (begin (warm-set! c 'state 'idle) (warm-set! c 'idle-at (clock/epoch-ms))
+                 (signal 'model/failed (text-of (get-or answer "result" "Claude Code failed"))))
+          ; a result's usage covers its whole query: less the steps already counted
+          (let ((usage (if (= state 'idle)
+                           (usage-minus (or2 (get-or answer "usage" nil) (or2 (get w 'usage) (dict))) (or2 (get w 'counted) (dict)))
+                           (or2 (get w 'usage) (dict)))))
+            (warm-set! c 'counted (if (= state 'idle) nil (usage-plus (or2 (get w 'counted) (dict)) usage)))
+            (def *usage* (cons (list usage (if (= state 'idle) (get-or answer "total_cost_usd" nil) nil) (if (= state 'idle) (get-or answer "duration_api_ms" nil) nil)) *usage*))
+            ; each step priced from its tokens at list prices, as the original
+            ; shows cost (Claude Code reports it only when the query ends)
+            (def *last-usage* (dict "usage" usage "total_cost_usd" (native-step-cost (conv-model c) usage)))
+            (session-answered! c (dict "usage" usage))
+            (warm-set! c 'state state)
+            (if (= state 'idle) (warm-set! c 'idle-at (clock/epoch-ms)) nil)
+            (let ((reply (let ((r (if (if (= state 'idle) (empty? uses) #f) (text-of (get-or answer "result" "")) "")))
+                           (native-reply c (if (= (text/trim r) "") (text/join (filter (fn (t) (not (= (text/trim t) ""))) (reverse (get w 'texts))) "\n") r)
+                                         (if (= state 'tools) uses nil)))))
+              (def *reply-bytes* (+ *reply-bytes* (size reply)))
+              reply)))))))
+
+(def native-step-cost (fn (model usage)
+  (let ((row (find-first (fn (r) (= (car r) (window-id model))) (fold (fn (acc p) (append acc (fifth p))) nil pi-catalog))))
+    (if (nil? row) nil
+        (let ((p (cdr (cdr (cdr row)))))
+          (micro->decimal (/ (+ (* (usage-int (get-or usage "input_tokens" 0)) (car p)) (* (usage-int (get-or usage "output_tokens" 0)) (second p))
+                                (* (usage-int (get-or usage "cache_creation_input_tokens" 0)) (third p)) (* (usage-int (get-or usage "cache_read_input_tokens" 0)) (fourth p)))
+                             1000)))))))
+(def usage-keys (list "input_tokens" "output_tokens" "cache_read_input_tokens" "cache_creation_input_tokens"))
+(def usage-plus (fn (a b) (fold (fn (m k) (assoc m k (+ (usage-int (get-or a k 0)) (usage-int (get-or b k 0))))) (dict) usage-keys)))
+(def usage-minus (fn (a b) (fold (fn (m k) (assoc m k (max2 0 (- (usage-int (get-or a k 0)) (usage-int (get-or b k 0)))))) (dict) usage-keys)))
+(def usage-int (fn (v) (if (= (type-of v) 'int) v 0)))
+
+; Idle processes past the cache's hour (or a concluded conversation's) are
+; closed; called from the run loops' tick.
+(def warm-expire! (fn ()
+  (each (fn (c) (let ((w (warm c)))
+                  (if (if (= (get w 'state) 'idle)
+                          (if (< (+ (or2 (get w 'idle-at) 0) (get-or *settings* "claudeProcessMs" 3600000)) (clock/epoch-ms)) #t
+                              (member? (conv-field c 'status) (list 'concluded 'landed 'stopped)))
+                          (if (= (get w 'state) 'turn) #f (not (warm-alive? w))))
+                      (warm-close! c) nil)))
+        (map-keys *warm*))))
+
+; ---- reading tool_use back
+; An assistant event's tool_use blocks: ((id name input) ...)
+(def assistant-tool-uses (fn (event)
+  (let ((content (get-or (get-or event "message" (dict)) "content" nil)))
+    (if (= (type-of content) 'list)
+        (map-list (fn (b) (list (get b "id") (native-tool-name (get b "name")) (get-or b "input" (dict))))
+                  (filter (fn (b) (if (= (type-of b) 'map) (if (= (get-or b "type" "") "tool_use") (starts-with? (text-of (get-or b "name" "")) native-prefix) #f) #f)) content))
+        nil))))
+(def native-tool-name (fn (n) (if (starts-with? n native-prefix) (text-slice n (size native-prefix) (size n)) n)))
+; The reply text with the calls as a ```call block; the call ids wait in
+; *native-ids* for finish-model.
+(def *native-ids* (dict))
+(def native-reply (fn (c text uses)
+  (if (empty? uses) text
+      (let ((forms (map-list (fn (u) (cons (text-symbol (second u)) (native-args (second u) (third u)))) uses)))
+        (def *native-ids* (assoc *native-ids* c (map-list car uses)))
+        (str (list (strip-calls text) (if (= (text/trim text) "") "" "\n") "```call\n" (text/join (map-list agel/print forms) "\n") "\n```"))))))
+(def take-native-ids! (fn (c n)
+  (let ((ids (get-or *native-ids* c nil)))
+    (def *native-ids* (dissoc *native-ids* c))
+    (if (= (count ids) n) ids nil))))
+
+(on 'tick (fn (now) (warm-expire!)))
+(on 'waiting (fn (now) (warm-expire!)))
+
+; ---- a one-off request on a session (keep-warm's ping): the same argv and
+; tools as the conversation's process, so the cached prefix is the same,
+; resumed without keeping anything. done gets the output and exit code.
+(def *native-seen* (dict))
+(def native-oneshot (fn (c system sid text done)
+  (let ((manifest (native-manifest c)))
+    (let ((h (start-open-job (native-argv-with c system "--resume" sid (list "--no-session-persistence")) (conv-cwd c)
+               (fn (h out)
+                 (let ((from (get-or *native-seen* h 0)) (end (last-newline out (- (size out) 1))))
+                   (if (if (some? end) (< from (+ end 1)) #f)
+                       (begin
+                         (def *native-seen* (assoc *native-seen* h (+ end 1)))
+                         (each (fn (line)
+                                 (let ((event (with-handler (* p) nil (json-parse line))))
+                                   (if (= (type-of event) 'map)
+                                       (let ((kind (get-or event "type" "")))
+                                         (if (= kind "control_request")
+                                             (let ((call (control-event h manifest event)))
+                                               (if call (mcp-answer! h (car call) (second call) (dict "content" (list (dict "type" "text" "text" "Not during a warm-up.")) "isError" #t)) nil))
+                                         (if (= kind "result") (begin (proc/write h nil) (def *native-seen* (dissoc *native-seen* h))) nil)))
+                                       nil)))
+                               (filter (fn (l) (not (= (text/trim l) ""))) (text/split (text-slice out from end) "\n"))))
+                       nil)))
+               done)))
+      (native-initialize! h)
+      (proc/write h (native-message text))
+      h))))

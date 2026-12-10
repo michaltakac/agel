@@ -1,6 +1,57 @@
-; presence: how many pages have this instance open right now.
-(defextension "presence" "Who else has this instance open: one face per other open page." #t)
-(defstatus (fn ()
-  (let ((n (count (map-keys *pages*))))
-    (if (< n 2) "" (str (list "<span title=\"Open pages\">" (str (map-list (fn (i) "<span class=\"face\"></span>") (range 0 (min2 5 (- n 1))))) " " (- n 1) " other" (if (= n 2) "" "s") "</span>"))))))
-(defcss ".face{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--brand);margin-right:-3px;border:1px solid var(--background)}")
+; presence: who else has this Ultimate open right now, and where, as the
+; original's. Each other person is a small face (initials on a colour of
+; their own) in the title bar, whose tooltip names the surface or
+; conversation they are on, and on the sidebar row of the conversation they
+; are looking at. Pages group by Tailscale login; this machine's browser and
+; the owner's own devices are one person, named after this machine's user.
+; You never see your own face. A person whose every page is hidden shows
+; faded and idle; closing the last page removes them. Kept in memory only.
+(defextension "presence" "Who else has this Ultimate open: a face per other person, where they are, idle when hidden." #t)
+
+(def presence-owner (fn () (with-handler (* p) nil (ts-get 'owner))))
+(def page-person (fn (p)
+  (let ((login (if (nil? p) nil (get p 'login))))
+    (if (if login (not (= login (presence-owner))) #f) login "local"))))
+(def person-name (fn (key p) (if (= key "local") (or2 (env/get "USER") "this machine") (or2 (get p 'uname) key))))
+(def name-parts (fn (name)
+  (filter (fn (w) (not (= w ""))) (text/split (text/replace-all (text/replace-all (car (split-once name "@")) "." " ") "_" " ") " "))))
+(def first-char (fn (w)
+  (let ((b (car (byte-list w))))
+    (text-slice w 0 (min2 (size w) (if (< b 128) 1 (if (< b 224) 2 (if (< b 240) 3 4))))))))
+(def initials (fn (name)
+  (let ((ws (name-parts name)))
+    (if (empty? ws) "?"
+        (text/join (map-list (fn (w) (key-upper (first-char w))) (take ws 2)) "")))))
+(def person-hue (fn (key) (let ((n (* 37 (fold (fn (a b) (+ a b)) 0 (byte-list key))))) (- n (* 360 (/ n 360))))))
+(def page-where (fn (p)
+  (let ((s (or2 (get p 'surface) "agent")))
+    (if (= s "agent") (let ((c (get p 'view))) (if c (str (list "#" c " " (conv-title c))) "agent")) s))))
+;; ((key name idle? where) ...) for the other people, in order of first page
+(def presence-people (fn (viewer)
+  (let ((me (page-person viewer)) (pages (map-list (fn (id) (get *pages* id)) (sort-by (fn (x) x) (map-keys *pages*)))))
+    (let ((others (filter (fn (p) (not (= (page-person p) me))) pages)))
+      (map-list (fn (key)
+                  (let ((ps (filter (fn (p) (= (page-person p) key)) others)))
+                    (let ((seen (filter (fn (p) (not (get p 'hidden))) ps)))
+                      (list key (person-name key (car ps)) (empty? seen) (page-where (if (empty? seen) (last ps) (last seen))) ps))))
+                (dedupe (map-list page-person others)))))))
+(def face-html (fn (person size)
+  (let ((key (car person)) (name (second person)) (idle (third person)))
+    (str (list "<span class=\"presence-face" (if idle " idle" "") (if (= size 'sm) " sm" "") "\" data-person=\"" (e key) "\""
+               (attr "title" (str (list name " · " (if idle "idle" (fourth person))))) " style=\"background:oklch(62% .14 " (person-hue key) ")\">" (e (initials name)) "</span>")))))
+(deftitlebar (fn (page)
+  (let ((people (presence-people page)))
+    (if (empty? people) ""
+        (str (list "<span class=\"presence-stack\" data-presence=\"" (count people) "\">" (str (map-list (fn (p) (face-html p 'md)) (take people 4)))
+                   (if (< 4 (count people)) (str (list "<span class=\"presence-more\">+" (- (count people) 4) "</span>")) "") "</span>"))))))
+(defrowend (fn (c)
+  (let ((here (filter (fn (person) (any? (fn (p) (if (= (get p 'view) c) (if (= (or2 (get p 'surface) "agent") "agent") (not (get p 'hidden)) #f) #f)) (nth person 4)))
+                      (presence-people *render-page*))))
+    (if (empty? here) "" (str (list "<span class=\"presence-row\">" (str (map-list (fn (p) (face-html p 'sm)) (take here 3))) "</span>"))))))
+
+(def presence-repaint! (fn () (def *repaints* (+ *repaints* 1)) (each (fn (id) (def *pages* (assoc *pages* id (assoc (get *pages* id) 'version -1)))) (map-keys *pages*))))
+(on 'pages (fn (x) (presence-repaint!)))
+(on 'navigate (fn (p) (presence-repaint!)))
+(defaction "presence" (fn (body page) (set-page page 'hidden (= (arg body "hidden") #t)) (presence-repaint!)))
+(defclient "document.addEventListener('visibilitychange', () => window.Ultimate && Ultimate.post('/api/presence', { hidden: document.hidden }));")
+(defcss ".presence-stack{display:inline-flex;align-items:center}.presence-face{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:9999px;color:#fff;font:600 9px/1 var(--font-sans,system-ui);letter-spacing:.02em;margin-left:-5px;box-shadow:0 0 0 2px var(--sidebar,var(--background));transition:opacity .2s}.presence-face:first-child{margin-left:0}.presence-face.sm{width:15px;height:15px;font-size:7px;margin-left:-3px}.presence-face.idle{opacity:.4}.presence-more{margin-left:4px;font-size:10px}.presence-row{display:inline-flex;align-items:center}")

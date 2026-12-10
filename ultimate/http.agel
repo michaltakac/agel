@@ -104,16 +104,20 @@
 ; Like the original, a request must name a loopback host, and a request
 ; from a page must come from a loopback origin.
 
-(def loopback-host? (fn (h)
+(def local-host? (fn (h)
   (if (nil? h) #f
       (let ((name (car (split-once (if (starts-with? h "[") (text-after h "[") h) ":"))))
-        (any? (fn (ok) (= name ok)) (append (list "127.0.0.1" "localhost" "ultimate.localhost" "::1]") *extra-hosts*))))))
-; Host names admitted besides loopback (the tailscale extension adds its own).
-(def *extra-hosts* nil)
-
+        (any? (fn (ok) (= name ok)) (list "127.0.0.1" "localhost" "ultimate.localhost" "::1]"))))))
+;; a request a proxy forwarded (tailscale serve adds X-Forwarded-For) is never
+;; local, whatever its Host or Origin say
+(def forwarded? (fn (request) (any? (fn (k) (some? (header request k))) (list "x-forwarded-for" "x-forwarded-host" "x-forwarded-proto" "forwarded"))))
+;; how a forwarded or non-loopback request is admitted (the tailscale
+;; extension sets it); without it, never
+(def *remote-admit* nil)
+(def set-remote-admit! (fn (f) (def *remote-admit* f)))
 (def admitted? (fn (request)
-  (if (loopback-host? (header request "host"))
+  (if (if (forwarded? request) #t (not (local-host? (header request "host"))))
+      (if *remote-admit* (with-handler (* p) #f (*remote-admit* request)) #f)
       (let ((origin (header request "origin")))
         (if (nil? origin) #t
-            (loopback-host? (text-after (or2 (second (split-once origin "://")) "") ""))))
-      #f)))
+            (local-host? (text-after (or2 (second (split-once origin "://")) "") "")))))))

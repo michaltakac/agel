@@ -1,0 +1,313 @@
+; providers: Pi's API-key providers (pi-ai's catalogue, catalog-data.agel):
+; OpenAI, Gemini, Mistral, Groq, OpenRouter, xAI, DeepSeek and the rest,
+; each over the API Pi uses for it: chat completions, Anthropic messages,
+; OpenAI responses or Gemini, streamed through curl.
+;
+; A provider's key is a secret or environment variable under Pi's name
+; for it (GROQ_API_KEY), else the key saved in Pi's auth.json
+; ({"type": "api_key", "key": ...}), so a key entered in Pi works here and
+; one entered in the Logins dialog works in Pi. Pi's "openai" is
+; "openai-api" here: "openai" is the local OpenAI-compatible endpoint.
+;
+; Cloudflare's providers also need an account (and AI Gateway a gateway)
+; id, filled into their URLs; Azure needs its endpoint
+; (AZURE_OPENAI_BASE_URL, or AZURE_OPENAI_RESOURCE_NAME), sends the key as
+; api-key and names a deployment (AZURE_OPENAI_DEPLOYMENT_NAME_MAP,
+; "model=deployment,..."), as Pi does. Each comes from Secrets, the
+; environment, or the "env" of Pi's saved credential.
+;
+; setting providerBaseUrls {provider: url} (tests and proxies) sends every
+; API of a provider to one base URL.
+(defextension "providers" "Pi's API-key providers: OpenAI, Gemini, Mistral, Groq, OpenRouter, xAI and the rest, with keys shared with Pi." #t)
+
+(def prov-id (fn (pi) (if (= pi "openai") "openai-api" pi)))
+(def prov-pi-id (fn (p) (if (= p "openai-api") "openai" p)))
+(def prov-entry (fn (p) (find-first (fn (x) (= (car x) (prov-pi-id p))) pi-catalog)))
+(def prov-catalog? (fn (p) (some? (prov-entry p))))
+(def prov-model (fn (p id) (find-first (fn (m) (= (car m) id)) (prov-rows p))))
+
+; (key source) or nil
+(def prov-key (fn (p)
+  (let ((entry (prov-entry p)))
+    (let ((env (find-first (fn (n) (some? (secret n))) (third entry))))
+      (if env (list (secret env) env)
+          (let ((c (get-or (pi-auth) (prov-pi-id p) nil)))
+            (if (if (= (type-of c) 'map) (if (= (get-or c "type" "") "api_key") (= (type-of (get-or c "key" nil)) 'string) #f) #f)
+                (list (get c "key") "auth.json")
+                nil)))))))
+(def prov-vars (fn (p) (let ((e (prov-entry p))) (if (< 5 (count e)) (nth e 5) nil))))
+; A variable: a secret or environment variable, else the "env" of Pi's
+; saved credential.
+(def prov-var (fn (p name)
+  (let ((v (secret name)))
+    (if (if v (not (= v "")) #f) v
+        (let ((c (get-or (pi-auth) (prov-pi-id p) nil)))
+          (if (= (type-of c) 'map)
+              (let ((env (get-or c "env" nil))) (if (= (type-of env) 'map) (let ((x (get-or env name nil))) (if (= x "") nil x)) nil))
+              nil))))))
+(def azure-base (fn (p)
+  (let ((url (prov-var p "AZURE_OPENAI_BASE_URL")) (res (prov-var p "AZURE_OPENAI_RESOURCE_NAME")))
+    (if url (azure-normal (text/trim url))
+        (if res (str (list "https://" res ".openai.azure.com/openai/v1")) nil)))))
+; Pi's normalisation: an Azure host's bare, /openai or /openai/v1/responses
+; path becomes /openai/v1.
+(def azure-normal (fn (url)
+  (let ((u (strip-end url "/")))
+    (let ((host (strip-end (strip-end (strip-end u "/openai/v1/responses") "/openai") "/")))
+      (if (ends-with? host ".azure.com") (cat host "/openai/v1") u)))))
+(def strip-end (fn (t suffix) (if (ends-with? t suffix) (text-slice t 0 (- (size t) (size suffix))) t)))
+(def fill-vars (fn (p url)
+  (fold (fn (u name) (let ((v (prov-var p name))) (if v (text/replace-all u (str (list "{" name "}")) v) u))) url (prov-vars p))))
+; The vars still missing, for the status line (Azure's endpoint may be a
+; resource name instead).
+(def prov-missing (fn (p)
+  (filter (fn (name) (if (= name "AZURE_OPENAI_BASE_URL") (nil? (azure-base p)) (nil? (prov-var p name)))) (prov-vars p))))
+(def azure-deployment (fn (p id)
+  (let ((m (prov-var p "AZURE_OPENAI_DEPLOYMENT_NAME_MAP")))
+    (if (nil? m) id
+        (let ((hit (find-first (fn (pair) (= (text/trim (car pair)) id))
+                               (map-list (fn (e) (text/split e "=")) (filter (fn (e) (text/find e "=" 0)) (text/split m ","))))))
+          (if hit (text/trim (second hit)) id))))))
+(def prov-base (fn (p api)
+  (or2 (let ((u (get-or (get-or *settings* "providerBaseUrls" (dict)) p nil))) (if u (fill-vars p u) nil))
+       (if (= p "azure") (azure-base p)
+           (fill-vars p (or2 (second (find-first (fn (a) (= (car a) api)) (fourth (prov-entry p)))) (overlay-base p api)))))))
+(def prov-auth (fn (p key) (if (= p "azure") (list (cat "api-key: " key)) (list (cat "Authorization: Bearer " key)))))
+
+(def prov-effort (fn (c) (let ((e (conv-effort c))) (if (member? e (list "low" "medium" "high")) e (if (member? e (list "xhigh" "max")) "high" nil)))))
+
+; Each API: (url headers body on-event)
+(def prov-request (fn (p row c system prompt key)
+  (let ((api (third row)) (id (if (= p "azure") (azure-deployment p (car row)) (car row))) (max (nth row 8)) (prices (cdr (cdr (cdr row)))) (base (prov-base p (third row))) (effort (prov-effort c)))
+    (if (= api "c")
+        (list (cat base "/chat/completions") (cons "accept: text/event-stream" (prov-auth p key))
+              (json-emit (fields (dict "model" id "stream" #t "stream_options" (dict "include_usage" #t) "max_tokens" max
+                                       "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" prompt)))
+                                 (if (if effort (= (nth row 9) 1) #f) (list "reasoning_effort" effort) nil)))
+              (chat-event prices))
+    (if (= api "a")
+        (list (cat base "/v1/messages") (list (cat "x-api-key: " key) (cat "Authorization: Bearer " key) "anthropic-version: 2023-06-01")
+              (json-emit (dict "model" id "max_tokens" max "stream" #t
+                               "system" (list (dict "type" "text" "text" system "cache_control" (dict "type" "ephemeral")))
+                               "messages" (list (dict "role" "user" "content" (list (dict "type" "text" "text" prompt "cache_control" (dict "type" "ephemeral")))))))
+              (messages-event prices))
+    (if (= api "r")
+        (list (cat base "/responses") (cons "accept: text/event-stream" (prov-auth p key))
+              (json-emit (fields (dict "model" id "stream" #t "store" #f "instructions" system "max_output_tokens" max
+                                       "input" (list (dict "type" "message" "role" "user" "content" (list (dict "type" "input_text" "text" prompt)))))
+                                 (if (if effort (= (nth row 9) 1) #f) (list "reasoning" (dict "effort" effort)) nil)))
+              (responses-event prices))
+        (list (str (list base "/models/" id ":streamGenerateContent?alt=sse")) (list (cat "x-goog-api-key: " key))
+              (gemini-body c system prompt max)
+              (gemini-event (second (prov-entry p)) prices))))))))
+
+; The events of each API, folded into the sse state: 'text, 'usage
+; (priced), 'error; 'tok keeps the token counts seen so far.
+(def tok-usage (fn (s prices tok) (fields s (list 'tok tok 'usage (priced-usage prices (car tok) (second tok) (third tok) (fourth tok))))))
+(def chat-event (fn (prices)
+  (fn (s ev)
+    (let ((ch (car (or2 (get-or ev "choices" nil) (list (dict))))) (u (get-or ev "usage" nil)) (err (get-or ev "error" nil)))
+      (let ((d (or2 (get-or ch "delta" nil) (dict))))
+        (let ((s1 (if (= (type-of (get-or d "content" nil)) 'string) (assoc s 'text (cat (get s 'text) (get d "content"))) s)))
+          (let ((s2 (if (= (type-of u) 'map)
+                        (let ((cached (get-or (or2 (get-or u "prompt_tokens_details" nil) (dict)) "cached_tokens" 0)))
+                          (tok-usage s1 prices (list (- (get-or u "prompt_tokens" 0) (or2 cached 0)) (get-or u "completion_tokens" 0) 0 (or2 cached 0))))
+                        s1)))
+            (if (= (type-of err) 'map) (assoc s2 'error (text-of (get-or err "message" "error"))) s2))))))))
+(def messages-event (fn (prices)
+  (fn (s ev)
+    (let ((type (get-or ev "type" "")) (tok (or2 (get-or s 'tok nil) (list 0 0 0 0))))
+      (if (= type "content_block_delta")
+          (let ((d (get ev "delta"))) (if (= (get-or d "type" "") "text_delta") (assoc s 'text (cat (get s 'text) (get d "text"))) s))
+      (if (= type "message_start")
+          (let ((u (get-or (get ev "message") "usage" (dict))))
+            (tok-usage s prices (list (get-or u "input_tokens" 0) (get-or u "output_tokens" 0) (or2 (get-or u "cache_creation_input_tokens" 0) 0) (or2 (get-or u "cache_read_input_tokens" 0) 0))))
+      (if (= type "message_delta")
+          (tok-usage s prices (list (car tok) (get-or (get-or ev "usage" (dict)) "output_tokens" (second tok)) (third tok) (fourth tok)))
+      (if (= type "error") (assoc s 'error (text-of (get-or (get-or ev "error" (dict)) "message" "error")))
+          s))))))))
+(def responses-event (fn (prices)
+  (fn (s ev)
+    (let ((type (get-or ev "type" "")))
+      (if (= type "response.output_text.delta") (assoc s 'text (cat (get s 'text) (text-of (get-or ev "delta" ""))))
+      (if (= type "response.completed")
+          (let ((u (get-or (get-or ev "response" (dict)) "usage" (dict))))
+            (let ((cached (get-or (get-or u "input_tokens_details" (dict)) "cached_tokens" 0)))
+              (tok-usage s prices (list (- (get-or u "input_tokens" 0) cached) (get-or u "output_tokens" 0) 0 cached))))
+      (if (if (= type "response.failed") #t (= type "error"))
+          (assoc s 'error (text-of (or2 (get-or (get-or (get-or ev "response" (dict)) "error" (dict)) "message" nil) (get-or ev "message" "the request failed"))))
+          s)))))))
+
+(def prov-start (fn (p)
+  (fn (c system prompt start)
+    (let ((entry (prov-entry p)) (key (prov-key p)) (id (conv-model c)))
+      (let ((row (or2 (prov-model p id) (car (prov-rows p)))))
+        (if (nil? key) (signal 'model/failed (str (list "No " (second entry) " key: add " (car (third entry)) " in Secrets, or log in from Logins.")))
+        (if (not (empty? (prov-missing p))) (signal 'model/failed (str (list (second entry) " needs " (text/join (prov-missing p) ", ") ": add it in Secrets, or in Logins.")))
+            (let ((req (prov-request p (if (= id "") row (if (prov-model p id) row (cons id (cdr row)))) c system prompt (car key))))
+              (sse-op c (curl-argv "POST" (car req) (cons "content-type: application/json" (second req)) "x")
+                      (third req) (fourth req)
+                      (fn (s raw status)
+                        (if (if (= (get s 'text) "") (not (= status 200)) #f)
+                            (signal 'model/failed (str (list (second entry) " answered " status ": " (prov-error raw))))
+                            (get s 'text)))
+                      start)))))))))
+(def prov-error (fn (raw)
+  (let ((body (second (curl-result (text/trim raw)))))
+    (let ((j (json-or-nil body)))
+      (let ((err (if j (get-or j "error" nil) nil)))
+        (if (= (type-of err) 'map) (text-of (get-or err "message" "error"))
+            (if (= (type-of err) 'string) err
+                (if (if j (= (type-of (get-or j "message" nil)) 'string) #f) (get j "message") (clip body 600)))))))))
+
+(def prov-status (fn (p)
+  (fn ()
+    (let ((k (prov-key p)) (entry (prov-entry p)))
+      (if k (let ((missing (prov-missing p)))
+              (if (empty? missing) (list #t (if (= (second k) "auth.json") "Key saved (shared with Pi)" (str (list "Key set (" (second k) ")"))))
+                  (list #f (str (list "Key set; add " (text/join missing ", ") " in Secrets, or here")))))
+          (list #f (str (list "Add " (car (third entry)) " in Secrets, or enter a key here"))))))))
+
+(each (fn (entry)
+        (let ((p (prov-id (car entry))))
+          (defprovider p (prov-start p))
+          (defmodels p (str (list (second entry) " · API key"))
+            (fn () (if (if (prov-key p) (empty? (prov-missing p)) #f) (map-list (fn (m) (list (car m) (second m))) (prov-rows p)) nil))
+            (prov-status p))))
+      pi-catalog)
+
+; ---- keys in the Logins dialog: saved to Pi's auth.json (mode 600)
+(def key-login-html (fn (p ok)
+  (if ok
+      (if (= (second (prov-key p)) "auth.json")
+          (str (list "<button type=\"button\" class=\"btn\" data-post=\"/api/key-logout\"" (attr "data-arg-provider" p) ">Remove key</button>"))
+          "")
+      (str (list "<span class=\"key-form\" data-fields><input type=\"hidden\" name=\"provider\"" (attr "value" p) ">"
+                 (if (prov-key p) "" "<input name=\"key\" type=\"password\" placeholder=\"API key\" autocomplete=\"off\">")
+                 (str (map-list (fn (v) (str (list "<input" (attr "name" (cat "var:" v)) (attr "placeholder" (var-label v)) (attr "value" (or2 (prov-var p v) "")) ">"))) (prov-vars p)))
+                 "<button type=\"button\" class=\"btn primary\" data-collect data-post=\"/api/key-login\">Save</button></span>")))))
+(defaction "key-login" (fn (body page)
+  (let ((p (arg body "provider")) (k (text/trim (or2 (arg body "key") ""))))
+    (if (prov-catalog? p)
+        (let ((old (get-or (pi-auth) (prov-pi-id p) nil)))
+         (let ((env (fold (fn (m v) (let ((x (text/trim (or2 (arg body (cat "var:" v)) "")))) (if (= x "") m (assoc m v x))))
+                         (let ((e (if (= (type-of old) 'map) (get-or old "env" nil) nil))) (if (= (type-of e) 'map) e (dict)))
+                         (prov-vars p))))
+          (let ((key (if (= k "") (if (= (type-of old) 'map) (get-or old "key" nil) nil) k)))
+            (if (nil? key) nil
+                (save-pi-cred (prov-pi-id p) (fields (dict "type" "api_key" "key" key) (if (nil? (map-keys env)) nil (list "env" env))))))))
+        nil)
+    (set-page page 'dialog "logins"))))
+(defaction "key-logout" (fn (body page)
+  (let ((p (arg body "provider"))) (if (prov-catalog? p) (save-pi-cred (prov-pi-id p) nil) nil) (set-page page 'dialog "logins"))))
+(def var-label (fn (v) (if (= v "AZURE_OPENAI_BASE_URL") "Endpoint (https://NAME.openai.azure.com)" (if (= v "CLOUDFLARE_ACCOUNT_ID") "Account ID" (if (= v "CLOUDFLARE_GATEWAY_ID") "Gateway ID" v)))))
+(defcss ".key-form{display:flex;gap:6px;margin-left:auto} .key-form input{width:180px}")
+
+; ---- the catalogue from pi.dev, as `pi update --models` and the original's
+; refresh: every provider's models at pi.dev/api/models/providers/<id>,
+; fetched in the background (one parallel curl) at most every four hours
+; or on demand (Models: Refresh model catalogue), and laid over the
+; catalogue shipped here. Fetched providers are parsed a few at a time,
+; so the server keeps answering; the result is kept as Agel data in
+; <user-dir>/model-catalog.agel: (checked-at-ms ((provider ((api base) ...)
+; (row ...)) ...) (provider error) ...).
+; setting piCatalogUrl: the catalogue service ("off" never fetches).
+(def catalog-file (fn () (path-join *user-dir* "model-catalog.agel")))
+(def *overlay* 'unread)
+(def overlay (fn ()
+  (if (= *overlay* 'unread)
+      (def *overlay* (with-handler (* p) nil (let ((t (fs/read (catalog-file)))) (if t (car (agel/read t)) nil))))
+      nil)
+  *overlay*))
+(def overlay-entry (fn (p) (find-first (fn (x) (= (car x) (prov-pi-id p))) (if (overlay) (second (overlay)) nil))))
+; The shipped rows with pi.dev's laid over them (a fetched id replaces the
+; shipped one).
+(def prov-rows (fn (p)
+  (let ((o (overlay-entry p)) (rows (nth (prov-entry p) 4)))
+    (if (nil? o) rows
+        (let ((fresh (third o)))
+          (append (filter (fn (r) (nil? (find-first (fn (f) (= (car f) (car r))) fresh))) rows) fresh))))))
+(def overlay-base (fn (p api) (let ((o (overlay-entry p))) (if o (second (find-first (fn (a) (= (car a) api)) (second o))) nil))))
+
+(def catalog-url (fn () (get-or *settings* "piCatalogUrl" "https://pi.dev")))
+(def *catalog-run* nil)  ; nil, or (dir queue rows errors)
+(def catalog-due? (fn (now)
+  (if *catalog-run* #f
+      (if (= (catalog-url) "off") #f
+          (let ((o (overlay))) (if (nil? o) #t (< (* 4 3600000) (- now (car o)))))))))
+(def refresh-catalog! (fn ()
+  (if *catalog-run* nil
+      (let ((dir (path-join *user-dir* "model-catalog.d")) (ids (map-list car pi-catalog)))
+        (fs/mkdir dir)
+        (def *catalog-run* (list dir nil nil nil))
+        (start-job (append (list "curl" "-sS" "-Z" "--parallel-max" "8" "--max-time" "8" "-H" "accept: application/json" "-H" "User-Agent: pi-ultimate-agel"
+                                 "-w" "%{http_code} %{filename_effective}\\n")
+                           (fold (fn (acc id) (append acc (list "-o" (path-join dir (cat id ".json"))
+                                                                (str (list (catalog-url) "/api/models/providers/" id "?types=chat")))))
+                                 nil ids))
+                   nil nil
+                   (fn (out err code)
+                     (let ((done (filter some? (map-list (fn (line) (let ((sp (text/find line " " 0))) (if sp (list (text-slice line 0 sp) (text-slice line (+ sp 1) (size line))) nil)))
+                                                         (lines out)))))
+                       (def *catalog-run* (list dir (map-list (fn (id) (list id (let ((d (find-first (fn (x) (= (second x) (path-join dir (cat id ".json")))) done))) (if d (car d) "000")))) ids)
+                                                nil (if (= code 0) nil (list (list "*" (clip (text/trim err) 300)))))))))))))
+(def catalog-codes (list (list "openai-completions" "c") (list "anthropic-messages" "a") (list "openai-responses" "r") (list "azure-openai-responses" "r")
+                         (list "google-generative-ai" "g") (list "mistral-conversations" "c")))
+; JSON decimals are text here: dollars per million tokens to thousandths.
+(def milli (fn (x) (if (= (type-of x) 'int) (* x 1000) (if (= (type-of x) 'string) (/ (decimal->micro x) 1000) 0))))
+(def num-or (fn (x d) (if (= (type-of x) 'int) x d)))
+; One fetched provider: (provider bases rows), or (provider error).
+(def catalog-parse (fn (id status dir)
+  (let ((path (path-join dir (cat id ".json"))))
+    (if (not (= status "200")) (list id (str (list "pi.dev answered " status)))
+        (let ((j (with-handler (* p) nil (json-parse (or2 (fs/read path) "")))))
+          (let ((ms (if (= (type-of j) 'list) j (if (= (type-of j) 'map) (if (= (type-of (get-or j "models" nil)) 'list) (get j "models") (map-list (fn (k) (get j k)) (map-keys j))) nil))))
+            (if (nil? j) (list id "not JSON")
+                (let ((rows (filter some? (map-list (fn (m) (pidev-row m)) (filter (fn (m) (= (type-of m) 'map)) ms)))))
+                  (list id
+                        (fold (fn (acc m) (let ((c (second (find-first (fn (x) (= (car x) (get-or m "api" ""))) catalog-codes))))
+                                            (if (if c (if (nil? (find-first (fn (a) (= (car a) c)) acc)) (= (type-of (get-or m "baseUrl" nil)) 'string) #f) #f)
+                                                (append acc (list (list c (if (= (get m "api") "mistral-conversations") "https://api.mistral.ai/v1" (get m "baseUrl")))))
+                                                acc)))
+                              nil (filter (fn (m) (= (type-of m) 'map)) ms))
+                        rows)))))))))
+(def pidev-row (fn (m)
+  (let ((c (second (find-first (fn (x) (= (car x) (get-or m "api" ""))) catalog-codes))) (type (get-or m "type" "chat")) (cost (get-or m "cost" (dict))))
+    (if (if c (if (= type "chat") (= (type-of (get-or m "id" nil)) 'string) #f) #f)
+        (let ((cost (if (= (type-of cost) 'map) cost (dict))))
+          (list (get m "id") (if (= (type-of (get-or m "name" nil)) 'string) (get m "name") (get m "id")) c
+                (milli (get-or cost "input" 0)) (milli (get-or cost "output" 0)) (milli (get-or cost "cacheWrite" 0)) (milli (get-or cost "cacheRead" 0))
+                (num-or (get-or m "contextWindow" 0) 0) (min2 (num-or (get-or m "maxTokens" 8192) 8192) 64000) (if (= (get-or m "reasoning" #f) #t) 1 0)))
+        nil))))
+; Providers are parsed for up to 100 ms a pass (the next pass comes at
+; once while some are left); at the end the overlay is saved.
+(def catalog-steps (fn (now until)
+  (catalog-step now)
+  (if (if *catalog-run* (some? (second *catalog-run*)) #f)
+      (if (< (clock/ms) until) (catalog-steps now until) (tick-soon!))
+      nil)))
+(def catalog-step (fn (now)
+  (let ((run *catalog-run*))
+    (if (if run (some? (second run)) #f)
+        (let ((next (car (second run))))
+          (let ((r (catalog-parse (car next) (second next) (car run))))
+            (def *catalog-run* (list (car run) (cdr (second run))
+                                     (if (= (count r) 3) (if (empty? (third r)) (third run) (cons r (third run))) (third run))
+                                     (if (= (count r) 2) (cons r (fourth run)) (fourth run))))
+            (if (empty? (second *catalog-run*)) (catalog-finish now) nil)))
+        nil))))
+(def *catalog-errors* nil)
+(def catalog-finish (fn (now)
+  (let ((run *catalog-run*))
+    (def *catalog-errors* (fourth run))
+    ; a provider that failed keeps what it had
+    (let ((kept (filter (fn (o) (some? (find-first (fn (e) (= (car e) (car o))) (fourth run)))) (if (overlay) (second (overlay)) nil))))
+      (def *overlay* (list now (append (reverse (third run)) kept) (fourth run))))
+    (fs/write (catalog-file) (agel/print *overlay*))
+    (each (fn (id) (fs/remove (path-join (car run) (cat id ".json")))) (map-list car pi-catalog))
+    (def *catalog-run* nil))))
+(on 'tick (fn (now)
+  (if (if (= *provider* "scripted") #f (catalog-due? now)) (refresh-catalog!) nil)
+  (catalog-steps now (+ (clock/ms) 100))))
+(defaction "refresh-catalog" (fn (body page) (def *catalog-run* nil) (refresh-catalog!) page))
+(defcommand "Models" "Refresh model catalogue" "post:/api/refresh-catalog" "")

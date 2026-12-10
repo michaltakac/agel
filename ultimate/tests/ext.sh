@@ -33,7 +33,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 # Never the real logins: Claude Code's, the Codex CLI's and Pi's stay out.
 export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi"
 mkdir -p "$work/project" "$work/user" "$HOME"
-(cd "$work/project" && git init -q -b main && echo hi > a.txt && git add -A &&
+(cd "$work/project" && git init -q -b main && echo hi > a.txt && printf 'echo suite-passed\n' > suite-test.sh && git add -A &&
   git -c user.name=Agel -c user.email=agel@example.invalid commit -qm init)
 
 fail() { echo "ext: FAIL: $*"; for f in "$work"/*.out; do echo "--- $f"; tail -40 "$f"; done; exit 1; }
@@ -41,7 +41,7 @@ expect() { printf '%s' "$1" | grep -q -- "$2" || fail "$3: no '$2'"; }
 wait_for() {
   n=0
   until grep -q -- "$1" "$2" 2>/dev/null; do
-    n=$((n + 1)); [ $n -lt 300 ] || fail "timed out waiting for '$1' in $(basename "$2")"; sleep 0.05
+    n=$((n + 1)); [ $n -lt 600 ] || fail "timed out waiting for '$1' in $(basename "$2")"; sleep 0.05
   done
 }
 start_server() { # name, then ultimate args
@@ -56,7 +56,8 @@ start_server() { # name, then ultimate args
   url=$(sed -n 's/^Ultimate: //p' "$work/$name.out" | head -1)
 }
 open_stream() { # file
-  curl -s -N --max-time 60 "$url/events" > "$1" &
+  # long enough for a slow runner to get through every step on one stream
+  curl -s -N --max-time 300 "$url/events" > "$1" &
   pids="$pids $!"
   wait_for 'event: hello' "$1"
   sid=$(grep -m1 -A1 'event: hello' "$1" | sed -n 's/^data: //p')
@@ -95,7 +96,18 @@ open_stream "$work/one.events"
 for t in extensions info tasks secrets instances; do post /api/panel "{\"tab\": \"$t\"}"; done
 for d in model goal context setup shortcuts projects; do post /api/dialog "{\"name\": \"$d\"}"; done
 post /api/dialog '{"name": ""}'
-post /api/view '{"surface": "reel"}'
+post /api/view '{"surface": "inbox"}'
+# reel: a stored frame comes back as a data URI; anything outside the screenshots folder does not
+mkdir -p "$work/one-home/screenshots"
+printf '\211PNG\r\n\032\n' > "$work/one-home/screenshots/c2-1.png"
+frame=$(curl -s -H 'Content-Type: application/json' -d '{"f": "c2-1.png"}' "$url/api/reel-frame")
+expect "$frame" '"src":"data:image/png;base64,iVBORw0KGgo' "reel frame"
+code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"f": "../user/settings.json"}' "$url/api/reel-frame")
+[ "$code" = 404 ] || fail "reel frame outside the screenshots folder answered $code"
+expect "$(curl -s "$url/reel.js")" 'data-reel-chip' "reel player script"
+code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"conversation": 9999}' "$url/api/reel-branch")
+[ "$code" = 404 ] || fail "the reel of a missing branch answered $code"
+expect "$(curl -s -H 'Content-Type: application/json' -d '{"conversation": 2}' "$url/api/reel-branch")" '"earlier":0' "branch reel"
 post /api/view '{"surface": "agent", "conversation": "2"}'
 sleep 0.5
 grep -q 'extension render\|extension hook' "$work/one.out" && fail "an extension failed to render"
@@ -134,8 +146,8 @@ grep -q 'ui-changed .*"model:2" nil "sonnet" "this machine' "$work/one-home/jour
 
 # viewers: Ada's place is hers; a new page of hers opens there, others' do not
 post_as /api/view '{"surface": "memory"}'
-curl -s -H 'Tailscale-User-Login: ada@example.com' "$url/" | grep -q '<h2>Memory' || fail "Ada's new page did not open on her surface"
-curl -s "$url/" | grep -q '<h2>Memory' && fail "someone else's page opened on Ada's surface"
+curl -s -H 'Tailscale-User-Login: ada@example.com' "$url/" | grep -q 'data-lineage-memory-surface' || fail "Ada's new page did not open on her surface"
+curl -s "$url/" | grep -q 'data-lineage-memory-surface' && fail "someone else's page opened on Ada's surface"
 post /api/view '{"surface": "agent", "conversation": "2"}'
 
 # Pause holds new work; play releases it.
@@ -149,8 +161,8 @@ wait_for 'three two one' "$work/one-home/journal.agel"
 wait_for 'Use the echo server for the check' "$work/one-home/journal.agel"
 wait_for '┌' "$work/one.events"
 wait_for 'goal-end' "$work/one-home/journal.agel"
-wait_for 'test run 1 passed' "$work/one-home/journal.agel"
-wait_for 'Plain answer' "$work/one-home/journal.agel"
+wait_for 'Test run 1 passed' "$work/one-home/journal.agel"
+wait_for 'Committed.' "$work/one-home/journal.agel"
 # sender: who wrote each message, for the model
 post_as /api/submit '{"text": "Hi from my phone", "mode": "steer"}'
 wait_for 'Sender: Ada Lovelace <ada@example.com> · phone safari on ios · ' "$work/one-home/journal.agel"
@@ -191,13 +203,28 @@ grep -q 'acct_test' "$work/pi/auth.json" || fail "no ChatGPT account id"
 post /api/login '{"provider": "copilot"}'
 wait_for 'WXYZ-9876' "$work/three.events"
 wait_for '"github-copilot"' "$work/pi/auth.json"
-case "$(ls -l "$work/pi/auth.json")" in -rw-------*) ;; *) fail "auth.json is not mode 600" ;; esac
+n=0; until case "$(ls -l "$work/pi/auth.json")" in -rw-------*) true ;; *) false ;; esac; do n=$((n+1)); [ $n -lt 100 ] || fail "auth.json is not mode 600"; sleep 0.05; done
+# An API key from the Logins dialog lands in Pi's auth.json and lists the provider's models
+post /api/key-login '{"provider": "groq", "key": "gsk-test"}'
+wait_for '"groq":{"type":"api_key","key":"gsk-test"}' "$work/pi/auth.json"
+wait_for 'Key saved (shared with Pi)' "$work/three.events"
+post /api/dialog '{"name": "model-other"}'
+wait_for 'GPT OSS 120B' "$work/three.events"
+post /api/key-logout '{"provider": "groq"}'
+n=0; while grep -q '"groq"' "$work/pi/auth.json"; do n=$((n+1)); [ $n -lt 100 ] || fail "the key was not removed"; sleep 0.05; done
+post /api/dialog '{"name": "logins"}'
+# A provider that needs more than a key asks for it, keeps what was saved, and stores it as Pi does
+post /api/key-login '{"provider": "cloudflare-ai-gateway", "key": "cf-key", "var:CLOUDFLARE_ACCOUNT_ID": "acct"}'
+wait_for 'Key set; add CLOUDFLARE_GATEWAY_ID' "$work/three.events"
+post /api/key-login '{"provider": "cloudflare-ai-gateway", "key": "", "var:CLOUDFLARE_GATEWAY_ID": "gw"}'
+wait_for '"cloudflare-ai-gateway":{"type":"api_key","key":"cf-key","env":{"CLOUDFLARE_ACCOUNT_ID":"acct","CLOUDFLARE_GATEWAY_ID":"gw"}}' "$work/pi/auth.json"
+post /api/key-logout '{"provider": "cloudflare-ai-gateway"}'
 post /api/set-model '{"conversation": "2", "model": "codex/gpt-6-luna", "effort": "*"}'
 post /api/submit '{"text": "Hello on ChatGPT", "mode": "steer"}'
 wait_for 'Done\.' "$work/three-home/journal.agel"
 grep -q ' usage 2 20 2 100 ' "$work/three-home/journal.agel" || fail "no ChatGPT usage ($(grep usage "$work/three-home/journal.agel"))"
 wait_for 'limits "chatgpt"' "$work/three-home/journal.agel"
-wait_for 'ChatGPT 42%' "$work/three.events"
+wait_for '>42%<' "$work/three.events"
 post /api/set-model '{"conversation": "2", "model": "copilot/claude-sonnet-5.5", "effort": "*"}'
 post /api/submit '{"text": "Hello on Copilot", "mode": "steer"}'
 n=0; until [ "$(grep -c 'Done\.' "$work/three-home/journal.agel")" -ge 2 ]; do n=$((n+1)); [ $n -lt 200 ] || fail "copilot turn"; sleep 0.05; done

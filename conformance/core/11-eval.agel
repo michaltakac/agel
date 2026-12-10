@@ -1,0 +1,58 @@
+; eval evaluates the value of its argument as code.
+(eval 42)
+(eval '(+ 1 2 3))
+(eval (list '* 6 7))
+(eval "text")
+(eval nil)
+(eval #t)
+(eval '(if #t 'yes 'no))
+;---
+; The argument is evaluated first, then its value is read as code.
+(eval (if #t ''(1 2) 0))
+(eval (list 'quote (list 1 2)))
+(eval (list '+ 1 (eval '(* 2 3))))
+;---
+; Evaluation is in the global environment: caller locals are not visible.
+(def g 100)
+(let ((g 5)) (eval 'g))
+(let ((x 5)) (eval '(+ g 1)))
+;---
+(let ((x 5)) (eval 'x))
+;---
+; A function's parameters are not visible either.
+((fn (y) (eval '(+ y 1))) 1)
+;---
+; A def inside eval defines a global of the running world.
+(eval '(def made 7))
+(+ made 1)
+(def use-made (fn () (* made 2)))
+(use-made)
+(eval '(def made 50))
+(use-made)
+;---
+; It persists across transactions, and can define functions.
+(eval '(def triple (fn (n) (* n 3))))
+(triple 4)
+(use-made)
+;---
+; Conditions signalled inside eval reach the caller's handler.
+(with-handler (arithmetic/division-by-zero problem) (get problem 'kind) (eval '(/ 1 0)))
+(with-handler (name/unbound problem) (get problem 'kind) (eval '(no-such-name)))
+;---
+; Unhandled, they end the transaction.
+(eval '(/ 1 0))
+;---
+; Nested eval.
+(eval '(eval '(+ 20 22)))
+;---
+; Fuel and call depth are the caller's: unbounded recursion through eval hits the caller's call depth.
+(def spin (fn () (eval '(spin))))
+(spin)
+;---
+; A value that is not code signals a condition of kind type.
+(with-handler (type problem) 'type-condition (eval (fn (x) x)))
+(with-handler (type problem) 'type-condition (eval (dict 'a 1)))
+(with-handler (type problem) 'type-condition (eval car))
+(with-handler (type problem) 'type-condition (eval (list '+ 1 (fn () 1))))
+;---
+(eval (fn (x) x))

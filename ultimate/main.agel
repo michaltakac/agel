@@ -50,6 +50,7 @@
     (def *user-dir* (or2 (option "--user-dir") (let ((home (env/get "HOME"))) (if home (cat home "/.ultimate") nil))))
     (def *trusted* (or2 (option "--trust") #f))
     (load-layers)
+    (load-layer-extensions)
     (if (option "--script") (load-script (option "--script")) (def *script* (dict)))
     (adopt-pending-chapter!)
     (def *replayed* (journal-open (chapter-journal (active-chapter))))
@@ -59,7 +60,8 @@
     (ensure-forest)
     (fire 'opened (active-chapter))   ; a new chapter applies its seed here
     (if (st 'swap) (swap-done) nil)
-    (settle-interrupted))))
+    (settle-interrupted)
+    (sweep-checkouts!))))
 
 ; The first boot after a swap: record it, and tell the conversation that
 ; asked (before its next turn) that the build changed.
@@ -74,6 +76,18 @@
   (fn (ctx args)
     (commit (list 'swap (get ctx 'conv)))
     (ok "The core swaps after this step; this conversation continues on the new core.")))
+
+; ---- the host rebuild request: the supervisor builds the host from its
+; source, runs the conformance corpus and the self-test on it, and restarts
+; the core on it, or stays on the current host and says why.
+(def request-host-swap! (fn (c)
+  (fs/write (path-join *home* "host-swap") "requested\n")
+  (commit (list 'swap c))))
+
+(deftool "rebuild-host" #f "- (rebuild-host): after editing the Agel host itself (crates/agel-core and crates/agel-host for the Rust seed, seeds/nim/agel.nim for the Nim seed, with conformance/ for both), rebuild the host the core runs on; the supervisor builds it, runs the conformance corpus and the self-test on it, and restarts on it, or stays on the current host and tells you what failed."
+  (fn (ctx args)
+    (request-host-swap! (get ctx 'conv))
+    (ok "The host rebuilds after this step; this conversation continues on the result.")))
 
 ; ---- commands typed at the prompt
 
@@ -91,13 +105,15 @@
       (if (= name "/tree") (io/print (cat (unlines (map-list tree-line (sort-by (fn (x) x) (conv-ids)))) "\n"))
       (if (= name "/show") (io/print (cat (show-conv (text->int (car rest))) "\n"))
       (if (= name "/memory") (io/print (cat (memory-index *root*) "\n"))
-      (if (= name "/tally") (io/print (cat (show-conv *root*) "\n"))
+      (if (= name "/tally") (io/print (str (list (show-conv *root*) "\n"
+                                                (str (map-list (fn (c) (say (list "\n#" c " " (conv-title c) "\n" (conv-field c 'sum-abstract) "\n"))) (tally-branches))))))
       (if (= name "/stats") (io/print (cat (json-emit (stats)) "\n"))
       (if (= name "/to") (begin (input (text->int (car rest)) (text/join (cdr rest) " ")) (run-all))
       (if (= name "/conclude") (io/print (cat (car (conclude 0 (map-list text->int rest))) "\n"))
       (if (= name "/resume") (io/print (cat (car (resume 0 (map-list text->int rest))) "\n"))
       (if (= name "/restart") (begin (commit (list 'swap *standing*)) 'swap)
-          (io/print "commands: /tree /show N /memory /tally /stats /to N text /conclude N /resume N /restart /quit\n"))))))))))))))
+      (if (= name "/rebuild-host") (begin (request-host-swap! *standing*) 'swap)
+          (io/print "commands: /tree /show N /memory /tally /stats /to N text /conclude N /resume N /restart /rebuild-host /quit\n")))))))))))))))
 
 (def serve-loop (fn ()
   (if (if (st 'swap) #t *restart-requested*) 75
@@ -170,9 +186,11 @@
           (boot)
           (if (= mode "replay")
               (begin (io/print (say (list "replayed " *replayed* " records in " (/ *boot-us* 1000) " ms\n"))) (finish 0))
+              (if (= mode "export-durable") (finish (export-durable-main (get-or *options* 'args nil)))
+              (if (= mode "import-durable") (finish (import-durable-main (get-or *options* 'args nil)))
               (if (= mode "web") (finish (serve-web))
               (if (= mode "run")
                   (begin
                     (if (= (run-all) 'swap) (finish 75)
                         (finish (run-inputs (get-or *options* "--input" nil) 0))))
-                  (begin (run-all) (finish (serve-loop))))))))))))
+                  (begin (run-all) (finish (serve-loop))))))))))))))

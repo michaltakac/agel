@@ -1,0 +1,35 @@
+; Closures capture their defining environment lexically.
+(def make-adder (fn (n) (fn (x) (+ x n))))
+(def add2 (make-adder 2))
+(def add10 (make-adder 10))
+(list (add2 1) (add10 1) (add2 (add10 0)))
+;---
+; A later top-level definition does not change a captured parameter.
+(def n 1000)
+(add2 5)
+;---
+; Inner bindings shadow outer ones without mutating them.
+(let ((x 1)) (list (let ((x 2)) x) x ((fn (x) (* x 10)) 7) x))
+;---
+; Functions take and return functions.
+(def compose (fn (f g) (fn (x) (f (g x)))))
+((compose add2 add10) 0)
+((compose (compose add2 add2) add10) 1)
+;---
+; Currying through nested closures.
+((((fn (a) (fn (b) (fn (c) (list a b c)))) 1) 2) 3)
+;---
+; Closures stored in maps and lists stay callable.
+(def table (dict 'inc (make-adder 1) 'dec (make-adder -1)))
+((get table 'inc) 41)
+((get table 'dec) 41)
+((car (list (make-adder 5))) 5)
+;---
+; An unbound name inside a closure body is an error when it is called.
+((fn () undefined-name))
+;---
+; Parameters of a returned closure's maker are not visible afterwards.
+(def leak (fn (secret) (fn () 0)))
+((leak 42))
+;---
+secret

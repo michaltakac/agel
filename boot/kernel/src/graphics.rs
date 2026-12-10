@@ -2191,6 +2191,15 @@ fn argument<'a>(line: &'a [u8], prefix: &[u8], suffix: &[u8]) -> Option<&'a [u8]
     Some(&line[prefix.len()..line.len() - suffix.len()])
 }
 
+/// The compositor's budget for one command, in 100 Hz timer ticks. The
+/// Raspberry Pi 4 paints 1920×1080 through QEMU's slower raspi4b model,
+/// which on a CI runner emulating AArch64 on x86 takes longer than 2.5 s
+/// for the first frame; every other board keeps the original bound.
+#[cfg(feature = "board-raspi4")]
+const DISPLAY_TICKS: u32 = 3000;
+#[cfg(not(feature = "board-raspi4"))]
+const DISPLAY_TICKS: u32 = 250;
+
 #[inline(never)]
 fn failed(reason: &str) -> ! {
     console::write("AGEL_GRAPHICS_FAILED: ");
@@ -6847,7 +6856,12 @@ pub fn run() -> ! {
         failed("compositor entry is outside user-executable text");
     }
     let (mut compositor, device_address) = machine
-        .create_display_world(entry, 250, framebuffer.physical, framebuffer.bytes)
+        .create_display_world(
+            entry,
+            DISPLAY_TICKS,
+            framebuffer.physical,
+            framebuffer.bytes,
+        )
         .unwrap_or_else(|reason| failed(reason));
     configure(
         &mut compositor,
@@ -6940,7 +6954,12 @@ pub fn run() -> ! {
         _ => failed("display fault escaped containment"),
     }
     let (mut replacement, replacement_address) = machine
-        .create_display_world(entry, 250, framebuffer.physical, framebuffer.bytes)
+        .create_display_world(
+            entry,
+            DISPLAY_TICKS,
+            framebuffer.physical,
+            framebuffer.bytes,
+        )
         .unwrap_or_else(|reason| failed(reason));
     configure(
         &mut replacement,

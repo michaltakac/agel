@@ -70,8 +70,10 @@
       (let ((tool (get *tools* name)) (agent (agent-def (conv-field c 'agent))))
         (let ((result (if (nil? tool) (fail (say (list "Unknown tool " name ". Tools: " (text/join (agent-tools agent) ", "))))
                           (if (not (member? name (agent-tools agent))) (fail (cat name " is not one of your tools"))
+                          (let ((blocked (workspace-blocked c name)))
+                           (if blocked (fail (cat blocked "\nFix the setup (settings isolates.worktree.setup) or ask; the next tool call retries it."))
                               (with-handler (* problem) (fail (say (list (get problem 'kind) ": " (get problem 'message))))
-                                ((get tool 'run) (dict 'conv c 'call (car call) 'cwd (conv-cwd c)) args))))))
+                                ((get tool 'run) (dict 'conv c 'call (car call) 'cwd (conv-cwd c)) args))))))))
           (if (pending? result)
               (def *inflight* (assoc *inflight* c (fields (second result) (list 'kind 'tool 'call call 'name name 'started (clock/ms) 'us start))))
               (finish-tool c call name result start))))))))
@@ -93,15 +95,19 @@
                   (finish-model c (second started) start))))))))
 
 (def model-failed (fn (c problem)
+  (if (any? (fn (f) (with-handler (* p) #f (f c problem))) (live-fns *failure-takers*)) nil
+      (model-failed-ends c problem))))
+(def model-failed-ends (fn (c problem)
   (add-entry c 'system (list (say (list "The model failed: " (get problem 'kind) ": " (clip (get problem 'message) 1500)
                                         "\nSend a message to try again."))))
   (commit (list 'ready c #f))))
 
 (def finish-model (fn (c reply start)
   (let ((calls (parse-calls reply)) (first-entry (st 'next-entry)))
-    (let ((ids (map-list (fn (i) (say (list first-entry "." (+ i 1)))) (range 0 (count calls)))))
+    (let ((ids (or2 (take-native-ids! c (count calls)) (map-list (fn (i) (say (list first-entry "." (+ i 1)))) (range 0 (count calls))))))
       (add-entry c 'assistant (list reply (map-list (fn (i) (list (nth ids i) (nth calls i))) (range 0 (count calls)))))
       (record-usage c)
+      (fire 'reply (list c first-entry))
       (def *turn-us* (+ *turn-us* (- (clock/us) start)))
       (if (empty? calls)
           (begin (commit (list 'ready c #f))
@@ -149,7 +155,7 @@
 
 ; Run one conversation until it has no work.
 (def run-conv (fn (c)
-  (if (in-flight? c) (begin (await-inflight 1000) (poll-inflight) (run-conv c))
+  (if (in-flight? c) (begin (fire 'waiting (clock/epoch-ms)) (if (empty? *jobs*) nil (poll-jobs)) (await-inflight 1000) (poll-inflight) (run-conv c))
       (if (has-work? c) (begin (step c) (run-conv c)) c))))
 
 (def next-startable (fn (after)
@@ -173,7 +179,9 @@
               (if (some? c) (begin (step c) (run-all-loop c))
                   (if (empty? (inflight-handles))
                       (if (poll-inflight) (run-all-loop after) 'idle)
-                      (begin (await-inflight 1000) (run-all-loop after))))))))))
+                      (begin (fire 'waiting (clock/epoch-ms))
+                             (if (empty? *jobs*) nil (poll-jobs))
+                             (await-inflight 1000) (run-all-loop after))))))))))
 (def run-all (fn () (run-all-loop 0)))
 
 ; After replay: an unanswered unsafe call was cut off by the restart.

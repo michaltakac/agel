@@ -218,6 +218,11 @@
     (error "Agel fn repeats a parameter"))
   parameters)
 
+(defun agel-code-p (value)
+  (cond ((or (null value) (eq value t) (eq value :false) (integerp value) (stringp value) (symbolp value)) t)
+        ((consp value) (every #'agel-code-p value))
+        (t nil)))
+
 (defun agel-eval (expression &optional environment)
   (cond
     ((null expression) nil)
@@ -229,6 +234,12 @@
        (cond
          ((and (symbolp head) (string= (name head) "quote"))
           (first (require-count "quote" tail 1)))
+         ((and (symbolp head) (string= (name head) "eval"))
+          ;; Reflective eval: the argument's value, read as code, in the
+          ;; global environment (no caller locals).
+          (let ((code (agel-eval (first (require-count "eval" tail 1)) environment)))
+            (unless (agel-code-p code) (error "Agel eval expects a value that is code"))
+            (agel-eval code nil)))
          ((and (symbolp head) (string= (name head) "if"))
           (require-count "if" tail 3)
           (agel-eval (if (truthy (agel-eval (first tail) environment))

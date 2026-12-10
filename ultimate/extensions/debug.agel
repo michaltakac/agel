@@ -2,7 +2,7 @@
 ; happen in the running instance: what is in flight, recent records,
 ; choices, automations and extensions.
 (defextension "debug" "A read-only debug tool: in-flight work, recent records, choices, automations." #t)
-(deftool "debug" #t "- (debug what): look inside the running instance, read-only. what: inflight, records [n], choices, automations, extensions, conv id."
+(deftool "debug" #t "- (debug what): look inside the running instance, read-only. what: inflight, records [n], choices, automations, extensions, conv id, models (what each logged-in provider runs), agents (definitions and families)."
   (fn (ctx args)
     (let ((what (text-of (or2 (car args) "inflight"))))
       (ok (if (= what "inflight")
@@ -15,7 +15,17 @@
           (if (= what "choices") (agel/print (or2 (st 'choices) (dict)))
           (if (= what "automations")
               (unlines (map-list (fn (a) (say (list (get a "name") (if (automation-on? a) "" " (off)") ", last fired " (ago (get-or (map-of 'fired) (get a "name") nil))))) (automations)))
-          (if (= what "extensions") (unlines (map-list (fn (x) (cat (car x) (if (ext-on? (car x)) "" " (off)"))) *extensions*))
+          (if (= what "extensions") (unlines (append (map-list (fn (x) (cat (car x) (if (ext-on? (car x)) "" " (off)"))) *extensions*)
+                                                   (map-list (fn (e) (say (list "load error in " (car e) ": " (second e)))) *ext-load-errors*)))
           (if (= what "conv") (let ((c (second args))) (agel/print (dissoc (dissoc (conv c) 'entries) 'memory)))
-              "Unknown: use inflight, records, choices, automations, extensions or conv."))))))))))
+          (if (= what "models")
+              ; the models each logged-in provider offers, as provider/id
+              (let ((ready (filter (fn (g) (car ((fourth g)))) *model-groups*)))
+                (if (empty? ready) "No provider has a login."
+                    (unlines (map-list (fn (g) (say (list (car g) ": " (text/join (map-list (fn (x) (cat (car g) (cat "/" (car x)))) ((third g))) ", ")))) ready))))
+          (if (= what "agents")
+              (unlines (append (map-list (fn (n) (let ((d (agent-def n))) (say (list n " · family " (or2 (get-or d "family" nil) "default") (if (get-or d "model" nil) (cat " · model " (get d "model")) "") " · " (get-or d "source" "")))))
+                                         (sort-names (map-keys *agents*)))
+                               (cons "Families:" (map-list (fn (n) (let ((r (family-runs n))) (say (list "  " n " → " (or2 (car r) "the default model") (if (second r) (cat " · " (second r)) ""))))) (map-keys (car (families)))))))
+              "Unknown: use inflight, records, choices, automations, extensions, conv, models or agents."))))))))))))
 (grant "debug" '("ultimate"))

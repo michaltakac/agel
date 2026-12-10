@@ -1,0 +1,264 @@
+; plan: epics and tasks in a durable ledger per coordinator, with open work
+; visible to the model (the original's plan).
+;
+; (plan create title "…" body "…") makes an epic E<n>; its body needs a
+; numbered list under "Acceptance criteria:". (plan add epic "E1" title "…"
+; description "…" role "worker" deps ("E1.1")) adds task E1.<n>.
+; (plan update key "E1" status "in_progress" verdict "…" met (1 2) body "…")
+; and (plan update key "E1.1" status "done" child 12 description "…").
+; (plan note key "E1.1" text "…") adds a timestamped note; (plan show [key
+; "E1"]) reads it. Children read their coordinator's plan; only the
+; coordinator edits it. Before a run's input, when the open work changed, a
+; plan note lists the open epics and tasks, so the system prompt (and the
+; provider's cache) stays as it was. Linking a child retitles it with the
+; task.
+(defextension "plan" "Epics and tasks in a durable ledger per coordinator, with open work shown to the model." #t)
+
+(defrecord 'plan-ledger (fn (args) (set-conv (car args) 'ledger (second args))))
+(defrecord 'plan-title (fn (args) (set-conv (car args) 'title (second args))))
+(defrecord 'plan-noted (fn (args) (set-conv (car args) 'plan-noted (second args))))
+
+(def epic-statuses '("planning" "in_progress" "done" "blocked"))
+(def task-statuses '("backlog" "todo" "in_progress" "in_review" "done" "blocked" "canceled"))
+
+;; the coordinator whose ledger a conversation reads: up the owner chain
+(def plan-owner (fn (c) (let ((o (conv-field c 'owner))) (if (if o (conv-exists? o) #f) (plan-owner o) c))))
+(def ledger-of (fn (c) (or2 (conv-field c 'ledger) (dict "next" 1 "epics" nil))))
+
+; ---- bodies: sections at the labels the tool asks for; criteria numbered
+
+(def plan-labels '("Request" "Selected approach" "Intent" "Scope" "Acceptance criteria" "Implementation" "Verification" "Risks"))
+(def strip-stars (fn (t) (if (starts-with? t "*") (strip-stars (text-slice t 1 (size t))) t)))
+(def strip-hashes (fn (t) (if (starts-with? t "#") (strip-hashes (text-slice t 1 (size t))) t)))
+;; the label a line opens, with the rest of the line, or nil
+(def section-heading (fn (line)
+  (let ((t (text/trim (strip-stars (text/trim (strip-hashes (text/trim line)))))))
+    (let ((hit (find-first (fn (l) (starts-with? (lower-ascii t) (lower-ascii l))) plan-labels)))
+      (if (nil? hit) nil
+          (let ((rest (text-slice t (size hit) (size t))))
+            (let ((rest2 (if (starts-with? rest " in") (text-slice rest 3 (size rest)) (if (starts-with? rest " (in/out)") (text-slice rest 9 (size rest)) rest))))
+              (let ((rest3 (strip-stars rest2)))
+                (if (starts-with? rest3 ":") (list hit (text/trim (strip-stars (text-slice rest3 1 (size rest3)))))
+                    (if (if (starts-with? (text/trim line) "#") (= (text/trim rest3) "") #f) (list hit "") nil))))))))))
+(def body-sections (fn (body)
+  (let ((out (fold (fn (acc line)
+                     (let ((h (section-heading line)))
+                       (if h (cons (list (car h) (second h)) acc)
+                           (if (empty? acc) (list (list nil line))
+                               (cons (list (car (car acc)) (let ((t (second (car acc)))) (if (= t "") line (cat t (cat "\n" line))))) (cdr acc))))))
+                   nil (text/split body "\n"))))
+    (reverse out))))
+(def numbered-item (fn (line)
+  (let ((t (text/trim line)))
+    (let ((dot (text/find t "." 0)))
+      (if (if dot (if (< 0 dot) (if (< dot 4) (some? (text->int (text-slice t 0 dot))) #f) #f) #f)
+          (text/trim (text-slice t (+ dot 1) (size t)))
+          nil)))))
+(def criteria-of (fn (body)
+  (let ((sec (find-first (fn (s) (= (car s) "Acceptance criteria")) (body-sections body))))
+    (if (nil? sec) nil
+        (let ((items (filter some? (map-list numbered-item (text/split (second sec) "\n")))))
+          (if (empty? items) nil items))))))
+
+; ---- the ledger as plain dicts: an epic holds its tasks in order
+
+(def find-epic (fn (ledger key) (find-first (fn (e) (= (get e "key") key)) (get ledger "epics"))))
+(def epic-key-of (fn (key) (let ((dot (text/find key "." 0))) (if dot (text-slice key 0 dot) key))))
+(def task-key? (fn (key) (some? (text/find key "." 0))))
+(def find-task (fn (ledger key)
+  (let ((e (find-epic ledger (epic-key-of key)))) (if e (find-first (fn (t) (= (get t "key") key)) (get e "tasks")) nil))))
+(def put-epic (fn (ledger epic)
+  (assoc ledger "epics" (if (find-epic ledger (get epic "key"))
+                            (map-list (fn (e) (if (= (get e "key") (get epic "key")) epic e)) (get ledger "epics"))
+                            (append (get ledger "epics") (list epic))))))
+(def put-task (fn (ledger task)
+  (let ((e (find-epic ledger (epic-key-of (get task "key")))))
+    (put-epic ledger (assoc e "tasks" (if (find-first (fn (t) (= (get t "key") (get task "key"))) (get e "tasks"))
+                                          (map-list (fn (t) (if (= (get t "key") (get task "key")) task t)) (get e "tasks"))
+                                          (append (get e "tasks") (list task))))))))
+
+(def done-tasks (fn (e) (count (filter (fn (t) (member? (get t "status") '("done" "canceled"))) (get e "tasks")))))
+(def criteria-confirmed (fn (e)
+  (let ((n (count (or2 (criteria-of (get e "body")) nil))))
+    (if (= (get e "status") "done") n (count (filter (fn (m) (<= m n)) (get-or e "met" nil)))))))
+(def epic-progress (fn (e)
+  (if (empty? (get e "tasks"))
+      (let ((n (count (or2 (criteria-of (get e "body")) nil))))
+        (if (= n 0) (text/replace-all (get e "status") "_" " ") (say (list (criteria-confirmed e) "✓ " (criteria-confirmed e) "/" n))))
+      (say (list (done-tasks e) "/" (count (get e "tasks")) " done")))))
+
+(def task-line (fn (t)
+  (say (list (get t "key") " " (get t "status") " " (get t "title")
+             (if (empty? (get t "deps")) "" (cat " deps:" (text/join (get t "deps") ",")))
+             (if (get t "child") (say (list " child:" (get t "child"))) "")))))
+(def plan-note-text (fn (ledger)
+  (let ((ls (fold append nil (map-list (fn (e) (cons (say (list (get e "key") " " (get e "status") " " (get e "title"))) (map-list task-line (get e "tasks"))))
+                                       (filter (fn (e) (not (= (get e "status") "done"))) (get ledger "epics"))))))
+    (if (empty? ls) nil (cat "<plan>\n" (cat (unlines ls) "\n</plan>"))))))
+
+(def show-epic (fn (e)
+  (str (list (get e "key") " · " (get e "status") " · " (get e "title")
+             (if (get e "met") (cat "\nmet: " (text/join (map-list int->text (get e "met")) " ")) "")
+             (if (get e "verdict") (cat "\nverdict: " (get e "verdict")) "")
+             "\n" (get e "body")
+             (if (empty? (get e "tasks")) "" (cat "\nTasks:\n" (unlines (map-list show-task (get e "tasks")))))))))
+(def show-task (fn (t)
+  (str (list (task-line t) " · " (get t "role")
+             (if (get t "verdict") (cat "\n  verdict: " (get t "verdict")) "")
+             "\n  " (text/replace-all (get t "description") "\n" "\n  ")
+             (str (map-list (fn (n) (str (list "\n  note " (get n "at") ": " (get n "text")))) (get t "notes")))))))
+
+; ---- the tool
+
+(def plan-text-arg (fn (kv k) (if (has-key? kv k) (text-of (get kv k)) nil)))
+(def plan-require (fn (kv k) (if (has-key? kv k) (text-of (get kv k)) (signal 'tool/arguments (cat k " is required")))))
+(def with-criteria (fn (body)
+  (if (nil? (criteria-of body)) (signal 'tool/arguments "body has no acceptance criteria: list them as a numbered list under a line \"Acceptance criteria:\"") body)))
+(def plan-lookup (fn (ledger key)
+  (let ((item (if (task-key? key) (find-task ledger key) (find-epic ledger key))))
+    (if (nil? item) (signal 'tool/arguments (cat "Unknown key: " key)) item))))
+(def int-list (fn (v) (if (nil? v) nil (if (= (type-of v) 'list) (map-list (fn (x) (if (= (type-of x) 'int) x (text->int (text-of x)))) v) (list (if (= (type-of v) 'int) v (text->int (text-of v))))))))
+
+(def save-ledger! (fn (coord ledger)
+  (commit (list 'plan-ledger coord ledger))
+  ; a child that newly gets a task, or whose task is renamed, takes its title
+  (each (fn (e) (each (fn (t) (let ((c (get t "child")))
+                                (if (if c (conv-exists? c) #f)
+                                    (let ((title (say (list (get t "key") " · " (get t "title")))))
+                                      (if (= (conv-field c 'title) title) nil (commit (list 'plan-title c title))))
+                                    nil)))
+                      (get e "tasks")))
+        (get ledger "epics"))))
+
+(def plan-op (fn (caller op kv)
+  (let ((coord (plan-owner caller)))
+    (if (if (not (= op "show")) (not (= coord caller)) #f)
+        (fail (say (list "Only conversation " coord " edits this plan; report to it instead")))
+        (let ((ledger (ledger-of coord)))
+          (if (= op "show") (ok (if (has-key? kv "key") (let ((item (plan-lookup ledger (text-of (get kv "key"))))) (if (task-key? (get item "key")) (show-task item) (show-epic item)))
+                                    (if (empty? (get ledger "epics")) "No plan yet." (text/join (map-list show-epic (get ledger "epics")) "\n\n"))))
+          (if (= op "create")
+              (let ((key (say (list "E" (get ledger "next")))))
+                (let ((epic (dict "key" key "title" (plan-require kv "title") "body" (with-criteria (plan-require kv "body")) "status" "planning" "tasks" nil)))
+                  (save-ledger! coord (put-epic (assoc ledger "next" (+ 1 (get ledger "next"))) epic))
+                  (ok (cat "Created " (show-epic epic)))))
+          (if (= op "add")
+              (let ((e (plan-lookup ledger (plan-require kv "epic"))))
+                (if (task-key? (get e "key")) (fail "epic must identify an epic")
+                    (let ((deps (as-list (get kv "deps"))) (title (plan-require kv "title")) (desc (plan-require kv "description")) (role (plan-require kv "role")))
+                      (if (any? (fn (d) (if (task-key? d) (nil? (find-task ledger d)) #t)) deps) (fail "deps must identify tasks")
+                          (let ((t (dict "key" (say (list (get e "key") "." (+ 1 (count (get e "tasks"))))) "title" title "description" desc "role" role
+                                         "deps" deps "status" "backlog" "notes" nil)))
+                            (save-ledger! coord (put-task ledger t))
+                            (ok (cat "Added " (show-task t))))))))
+          (let ((item (plan-lookup ledger (plan-require kv "key"))) (task (task-key? (text-of (get kv "key")))))
+            (if (= op "note")
+                (if (not task) (fail "note requires a task key")
+                    (let ((t (assoc item "notes" (append (get item "notes") (list (dict "at" (iso-utc (clock/epoch-ms)) "text" (plan-require kv "text")))))))
+                      (save-ledger! coord (put-task ledger t))
+                      (ok (cat "Noted on " (get t "key")))))
+            (if (= op "update")
+                (let ((status (plan-text-arg kv "status")) (met (if (has-key? kv "met") (int-list (get kv "met")) nil)))
+                  (if (if status (not (member? status (if task task-statuses epic-statuses))) #f) (fail (say (list "Invalid status for " (get item "key") ": " status)))
+                  (if (if task (has-key? kv "body") #f) (fail "body requires an epic key")
+                  (if (if (not task) (if (has-key? kv "description") #t (has-key? kv "child")) #f) (fail "description and child require a task key")
+                  (if (if task (has-key? kv "met") #f) (fail "met requires an epic key")
+                  (let ((body (if (has-key? kv "body") (with-criteria (text-of (get kv "body"))) (get item "body"))))
+                    (let ((total (if task 0 (count (or2 (criteria-of body) nil)))))
+                      (let ((outside (find-first (fn (n) (< total n)) (or2 met nil))))
+                        (if (some? outside) (fail (say (list (get item "key") " has " total " acceptance criteria, not " outside)))
+                            (let ((i1 (fold (fn (acc k) (if (has-key? kv k) (assoc acc k (text-of (get kv k))) acc)) item '("status" "title" "verdict" "description"))))
+                              (let ((i2 (if task (if (has-key? kv "child") (assoc i1 "child" (child-id (get kv "child"))) i1)
+                                            (let ((i3 (if (has-key? kv "body") (assoc i1 "body" body) i1)))
+                                              (if met (assoc i3 "met" (sort-by (fn (x) x) (dedupe met))) i3)))))
+                                ; a child linked by a second task moves to it
+                                (let ((l2 (if (if task (has-key? kv "child") #f)
+                                              (fold (fn (l e) (fold (fn (l2 t) (if (if (= (get t "child") (get i2 "child")) (not (= (get t "key") (get i2 "key"))) #f) (put-task l2 (dissoc t "child")) l2)) l (get e "tasks")))
+                                                    ledger (get ledger "epics"))
+                                              ledger)))
+                                  (save-ledger! coord (if task (put-task l2 i2) (put-epic l2 i2)))
+                                  (ok (cat "Updated " (if task (show-task i2) (show-epic i2))))))))))))))))
+                (fail (cat "plan takes create, add, update, note or show, not " op)))))))))))))
+
+(def plan-ops '("create" "add" "update" "note" "show"))
+
+;; before a run's input: the open work, when it changed since the last note
+(on 'input (fn (c)
+  (if (= (conv-field c 'kind) 'root) nil
+      (let ((text (plan-note-text (ledger-of (plan-owner c)))))
+        (if (if text (not (= text (conv-field c 'plan-noted))) #f)
+            (begin (commit (list 'plan-noted c text)) (add-entry c 'note (list 0 text)))
+            nil)))))
+
+; ---- the pill above the composer and its card
+
+(def open-epics (fn (ledger) (filter (fn (e) (not (= (get e "status") "done"))) (get ledger "epics"))))
+(def task-of-child (fn (c)
+  (let ((o (conv-field c 'owner)))
+    (if (nil? o) nil
+        (let ((ledger (ledger-of (plan-owner c))))
+          (fold (fn (acc e) (or2 acc (find-first (fn (t) (= (get t "child") c)) (get e "tasks")))) nil (get ledger "epics")))))))
+(def status-dot (fn (s) (str (list "<span class=\"plan-dot plan-" (e s) "\" title=\"" (e (text/replace-all s "_" " ")) "\"></span>"))))
+
+(def ledger-pill (fn (c)
+  (let ((ledger (ledger-of c)) (mine (task-of-child c)))
+    (if (some? mine)
+        (str (list "<details class=\"steps plan\"><summary>" (status-dot (get mine "status")) " <b>" (e (get mine "key")) "</b> " (e (get mine "title"))
+                   " <span class=\"muted\">↑ #" (plan-owner c) "</span></summary>"
+                   (plan-card (ledger-of (plan-owner c)) (get mine "key")) "</details>"))
+        (let ((open (open-epics ledger)))
+          (if (empty? (get ledger "epics")) nil
+              (let ((newest (if (empty? open) nil (car (reverse open)))))
+                (str (list "<details class=\"steps plan\"><summary>▤ "
+                           (if newest (str (list "<b>" (e (get newest "key")) "</b> · " (e (epic-progress newest))
+                                                 (if (< 1 (count open)) (say (list " <span class=\"muted\">+" (- (count open) 1) "</span>")) "")))
+                               (say (list (count (get ledger "epics")) " done")))
+                           "</summary>" (plan-card ledger nil) "</details>")))))))))
+
+(def plan-card (fn (ledger highlight)
+  (let ((open (reverse (open-epics ledger))) (done (filter (fn (e) (= (get e "status") "done")) (get ledger "epics"))))
+    (str (list "<div class=\"card plan-card\"><div class=\"card-body\">"
+               (str (map-list (fn (ep) (epic-html ep highlight)) open))
+               (if (empty? done) ""
+                   (str (list "<details class=\"plan-done\"><summary class=\"muted\">" (count done) " done epic" (if (= (count done) 1) "" "s") "</summary>"
+                              (str (map-list (fn (ep) (epic-html ep highlight)) done)) "</details>")))
+               "</div></div>")))))
+
+(def epic-html (fn (ep highlight)
+  (let ((criteria (or2 (criteria-of (get ep "body")) nil)))
+    (str (list "<div class=\"plan-epic\" data-plan-key=\"" (e (get ep "key")) "\"><div class=\"plan-head\">" (status-dot (get ep "status"))
+               " <b>" (e (get ep "key")) "</b> " (e (get ep "title")) " <span class=\"muted\">" (e (epic-progress ep)) "</span></div>"
+               (if (get ep "verdict") (str (list "<div class=\"plan-verdict\">" (e (get ep "verdict")) "</div>")) "")
+               "<details class=\"plan-body\"><summary class=\"muted\">Plan</summary>"
+               (str (map-list (fn (s) (if (= (car s) "Acceptance criteria") ""
+                                          (str (list "<div class=\"plan-sec\">" (if (car s) (str (list "<div class=\"plan-label\">" (e (car s)) "</div>")) "")
+                                                     "<div class=\"plan-text\">" (text/replace-all (e (text/trim (second s))) "\n" "<br>") "</div></div>"))))
+                              (body-sections (get ep "body"))))
+               "</details>"
+               (if (empty? criteria) ""
+                   (str (list "<ol class=\"plan-criteria\">"
+                              (str (map-list (fn (i) (let ((ok (if (= (get ep "status") "done") #t (member? (+ i 1) (get-or ep "met" nil)))))
+                                                       (str (list "<li class=\"" (if ok "met" "open") "\">" (if ok "✓ " "○ ") (e (nth criteria i)) "</li>"))))
+                                             (range 0 (count criteria))))
+                              "</ol>")))
+               (if (empty? (get ep "tasks"))
+                   (if (empty? criteria) "<div class=\"muted\">Worked directly by the coordinator.</div>" "")
+                   (str (map-list (fn (t) (task-html t highlight)) (get ep "tasks"))))
+               "</div>")))))
+
+(def task-html (fn (t highlight)
+  (let ((child (get t "child")))
+    (str (list "<details class=\"plan-task" (if (= (get t "key") highlight) " mine" "") "\"" (if (= (get t "key") highlight) " open" "") "><summary>"
+               (status-dot (get t "status")) " <span class=\"mono\">" (e (get t "key")) "</span> " (e (get t "title"))
+               " <span class=\"muted\">" (e (text/replace-all (get t "status") "_" " ")) " · " (e (get t "role"))
+               (if (empty? (get t "deps")) "" (str (list " · after " (e (text/join (get t "deps") ", ")))))
+               "</span>"
+               (if child (str (list " <a" (nav-attrs child) ">open #" child (if (busy? child) " ●" "") "</a>")) "")
+               (if (empty? (get t "notes")) "" (str (list "<div class=\"muted plan-last-note\">" (e (get (car (reverse (get t "notes"))) "text")) "</div>")))
+               "</summary>"
+               (if (get t "verdict") (str (list "<div class=\"plan-verdict\">" (e (get t "verdict")) "</div>")) "")
+               "<div class=\"plan-text\">" (text/replace-all (e (get t "description")) "\n" "<br>") "</div>"
+               (str (map-list (fn (n) (str (list "<div class=\"plan-note\"><span class=\"muted\">" (e (get n "at")) "</span> " (e (get n "text")) "</div>"))) (get t "notes")))
+               "</details>")))))
+
+(defcss ".plan-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--muted-foreground);opacity:.5}.plan-in_progress,.plan-in_review{background:var(--primary);opacity:1}.plan-done{background:var(--success,#4D9375);opacity:1}.plan-blocked{background:var(--destructive);opacity:1}.plan-canceled{opacity:.25}.plan-epic{padding:6px 0;border-bottom:1px solid var(--border)}.plan-epic:last-child{border-bottom:0}.plan-label{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted-foreground);margin-top:6px}.plan-text{font-size:13px}.plan-criteria{margin:6px 0 4px 18px;padding:0;font-size:13px;list-style:none}.plan-criteria li.met{color:var(--success,#4D9375)}.plan-criteria li.open{color:var(--muted-foreground)}.plan-task{margin:4px 0 0 4px;font-size:13px}.plan-task.mine{background:var(--accent);border-radius:6px;padding:2px 4px}.plan-verdict{font-size:12.5px;margin:4px 0;font-style:italic}.plan-note{font-size:12.5px;margin-top:2px}.plan-last-note{font-size:12px;margin-left:16px}")

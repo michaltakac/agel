@@ -1,0 +1,2 @@
+; Scripted replies for build-note.sh: @ultimate answers each input.
+(ultimate "First answer." "Second answer." "Third answer.")

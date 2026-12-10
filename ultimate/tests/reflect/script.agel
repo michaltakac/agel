@@ -1,0 +1,9 @@
+; Replies for the reflection test: @ultimate reads its own layers, finds
+; one of its definitions, runs the language gate, breaks the Nim seed's
+; multiplication (the gate refuses it), and puts it back.
+(ultimate
+  "Which layers am I made of?\n```call\n(reflect)\n(reflect \"reflect-overview\")\n(reflect \"text/find\")\n```"
+  "Now the language gate on the source tree.\n```call\n(check-language)\n```"
+  "A change to the Nim seed that multiplies wrongly.\n```call\n(bash \"sh \\\"$HOST_EDITS/wrong.sh\\\" && echo changed\")\n(check-language)\n```"
+  "Putting it back.\n```call\n(bash \"sh \\\"$HOST_EDITS/undo.sh\\\" && echo restored\")\n(check-language)\n```"
+  "The gate refused the wrong seed and passes again.")

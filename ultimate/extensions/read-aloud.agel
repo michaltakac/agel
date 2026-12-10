@@ -1,13 +1,272 @@
-; read-aloud: a speaker on each agent message that reads it aloud with the
-; browser's speech voice; one player for the page.
-(defextension "read-aloud" "A speaker on each agent message reads it aloud." #t)
-(defentry (fn (c entry) "<button type=\"button\" class=\"icon-btn speak\" title=\"Read aloud\" data-action=\"speak\">🔊</button>"))
-(defclient "Ultimate.actions.speak = (el) => {
-  const s = window.speechSynthesis; if (!s) return;
-  if (s.speaking) { s.cancel(); if (Ultimate.speaking === el) { Ultimate.speaking = null; return; } }
-  const md = el.closest('.entry')?.querySelector('.md'); if (!md) return;
-  const u = new SpeechSynthesisUtterance(md.innerText); u.rate = 1.05;
-  u.onend = () => { el.classList.remove('on'); Ultimate.speaking = null; };
-  el.classList.add('on'); Ultimate.speaking = el; s.speak(u);
-};")
-(defcss ".icon-btn{opacity:.5;font-size:12px;margin-left:6px} .icon-btn:hover,.icon-btn.on{opacity:1}")
+; read-aloud: the page's one speech player, and a speaker on each agent
+; answer that reads it aloud (the original's).
+;
+; The page splits the answer's Markdown into sections (a short first one so
+; audio starts quickly), strips what does not work heard (code blocks, paths,
+; URLs, shas, #123 ids, Markdown and table marks; bullets become sentences)
+; and plays it sentence by sentence with the chosen voice, fetching the next
+; sentence while one plays. The playback bar above the composer shows
+; Preparing, Reading or Paused, paragraph and sentence, time left, the speed
+; (which opens the Speech settings), skips by paragraph and sentence, pause,
+; stop and a progress line; it keeps playing across conversations. The
+; sentence being spoken is highlighted in the message with the CSS Custom
+; Highlight API (no wrappers in the DOM); while the bar shows, a click on
+; the message plays from there. Phones get lock-screen pause and stop.
+;
+; Voices: the browser's speechSynthesis, OpenAI (gpt-4o-mini-tts with the
+; OPENAI_API_KEY secret; lowercase voice names) or Gemini (with the
+; GEMINI_API_KEY secret; capitalised names). Server voices go through
+; /api/speak, a background job per sentence answering 24 kHz mono PCM16 as
+; base64, which the page wraps in WAV; keys go on curl's stdin. The Speech
+; setting (voice, OpenAI voice, Gemini voice, speed) is shared with Side chat.
+; ULTIMATE_OPENAI_URL and ULTIMATE_GEMINI_URL point the voices elsewhere
+; (tests).
+(defextension "read-aloud" "A speaker on each agent answer reads it aloud; one player and playback bar for the page." #t)
+
+(def openai-voices (list "cedar" "marin" "alloy" "ash" "ballad" "coral" "echo" "sage" "shimmer" "verse"))
+(def gemini-voices (list "Charon" "Kore" "Sulafat" "Achird" "Aoede" "Iapetus" "Puck" "Algieba" "Despina" "Schedar"))
+(def speech-key (fn (name) (with-handler (* p) nil (let ((k (secret name))) (if (if k (not (= k "")) #f) k nil)))))
+(def speech-voice (fn () (choice "speech-voice" (if (speech-key "OPENAI_API_KEY") "openai" "system"))))
+(def speech-config (fn ()
+  (dict "voice" (speech-voice) "openaiVoice" (choice "speech-openai-voice" "cedar") "geminiVoice" (choice "speech-gemini-voice" "Charon")
+        "rate" (choice "speech-rate" "1.1") "openai" (some? (speech-key "OPENAI_API_KEY")) "gemini" (some? (speech-key "GEMINI_API_KEY")))))
+
+; ---- the speaker: agent answers only
+
+(defentry (fn (c entry)
+  (if (if (= (entry-role entry) 'assistant) (not (= (text/trim (text-of (or2 (car (entry-payload entry)) ""))) "")) #f)
+      (str (list "<button type=\"button\" class=\"speak " action-button-class "\" title=\"Read aloud\" aria-label=\"Read aloud\" data-action=\"speak\""
+                 " data-conv=\"" c "\" data-entry=\"" (entry-id entry) "\">" (icon "volume-2" "size-3") "</button>"))
+      "")))
+
+(defroute "/api/read-aloud/text" (fn (request)
+  (let ((q (get request 'query)))
+    (let ((c (text->int (text-of (get-or q "conversation" "0")))) (id (text->int (text-of (get-or q "entry" "0")))))
+      (let ((e (if (conv-exists? c) (entry-by-id c id) nil)))
+        (if (if e (= (entry-role e) 'assistant) #f) (json-response 200 (dict "text" (text-of (car (entry-payload e)))))
+            (json-response 404 (dict "error" "No such answer."))))))))
+(defroute "/api/speech" (fn (request) (json-response 200 (speech-config))))
+
+; ---- server voices: one job per sentence -> (state pcm-or-reason started handle)
+
+(def *speaks* (dict))
+(def *speak-next* 0)
+(def speak-dir (fn (id) (path-join *home* (say (list "speech/s-" id)))))
+(def speak-done! (fn (id state value)
+  (let ((t (get *speaks* id)))
+    (if (if t (= (car t) 'running) #f)
+        (begin (def *speaks* (assoc *speaks* id (list state value (third t) nil)))
+               (proc/run (list "rm" "-rf" (speak-dir id)) nil nil 5000))
+        nil))))
+(def gemini-voice? (fn (v) (member? v gemini-voices)))   ; Gemini's names are capitalised, OpenAI's lowercase
+(def gemini-pcm (fn (j)
+  (with-handler (* p) nil
+    (let ((part (car (get (get (car (get j "candidates")) "content") "parts"))))
+      (text-of (get (get part "inlineData") "data"))))))
+
+(def start-speak! (fn (text voice)
+  (def *speak-next* (+ *speak-next* 1))
+  (let ((id *speak-next*) (dir (speak-dir *speak-next*)) (gem (gemini-voice? voice)))
+    (proc/run (list "mkdir" "-p" dir) nil nil 5000)
+    (fs/write (path-join dir "req.json")
+              (json-emit (if gem
+                             (dict "contents" (list (dict "parts" (list (dict "text" text))))
+                                   "generationConfig" (dict "responseModalities" (list "AUDIO")
+                                                            "speechConfig" (dict "voiceConfig" (dict "prebuiltVoiceConfig" (dict "voiceName" voice)))))
+                             (dict "model" "gpt-4o-mini-tts" "voice" voice "input" text "response_format" "pcm"))))
+    (let ((h (if gem
+                 (start-job (list "sh" "-c" (str (list "curl -sS --max-time 30 -H @- -H 'Content-Type: application/json' --data-binary @req.json "
+                                                       (sh-quote (cat (or2 (env/get "ULTIMATE_GEMINI_URL") "https://generativelanguage.googleapis.com") "/v1beta/models/gemini-3.8-flash-tts:generateContent")))))
+                            dir (cat "x-goog-api-key: " (cat (or2 (speech-key "GEMINI_API_KEY") "") "\n"))
+                            (fn (out err code)
+                              (let ((j (with-handler (* p) nil (json-parse out))))
+                                (let ((pcm (if (= (type-of j) 'map) (gemini-pcm j) nil)))
+                                  (if (if pcm (not (= pcm "")) #f) (speak-done! id 'done pcm)
+                                      (speak-done! id 'failed (cat "Gemini did not speak it: " (cut (text/trim (if (= (type-of j) 'map) (agel/print (get-or j "error" j)) (cat out err))) 300))))))))
+                 (start-job (list "sh" "-c" (str (list "code=$(curl -sS --max-time 20 -o out.pcm -w '%{http_code}' -H @- -H 'Content-Type: application/json' --data-binary @req.json "
+                                                       (sh-quote (cat (or2 (env/get "ULTIMATE_OPENAI_URL") "https://api.openai.com") "/v1/audio/speech"))
+                                                       "); if [ \"$code\" = 200 ]; then base64 < out.pcm | tr -d '\\n'; else cat out.pcm >&2; exit 1; fi")))
+                            dir (cat "Authorization: Bearer " (cat (or2 (speech-key "OPENAI_API_KEY") "") "\n"))
+                            (fn (out err code)
+                              (if (if (= code 0) (not (= (text/trim out) "")) #f) (speak-done! id 'done (text/trim out))
+                                  (speak-done! id 'failed (cat "OpenAI did not speak it: " (cut (text/trim (cat out err)) 300)))))))))
+      (def *speaks* (assoc *speaks* id (list 'running nil (clock/epoch-ms) h)))
+      id))))
+
+(on 'tick (fn (now)
+  (each (fn (id) (let ((t (get *speaks* id)))
+                   (if (if (= (car t) 'running) (< 45000 (- now (third t))) #f)
+                       (begin (if (fourth t) (proc/kill (fourth t)) nil) (speak-done! id 'failed "No audio in 45 s."))
+                       (if (if (not (= (car t) 'running)) (< 120000 (- now (third t))) #f) (def *speaks* (dissoc *speaks* id)) nil))))
+        (map-keys *speaks*))))
+
+(defroute "/api/speak" (fn (request)
+  (let ((t (get *speaks* (text->int (text-of (get-or (get request 'query) "id" "0"))))))
+    (if (nil? t) (json-response 404 (dict "error" "No such sentence."))
+        (if (= (car t) 'running) (json-response 200 (dict "pending" #t))
+            (if (= (car t) 'done) (begin (def *speaks* (dissoc *speaks* (text->int (text-of (get-or (get request 'query) "id" "0")))))
+                                         (json-response 200 (dict "pcm" (second t) "rate" 24000)))
+                (json-response 200 (dict "error" (second t)))))))))
+(defpostroute "/api/speak" (fn (request)
+  (let ((b (with-handler (* p) nil (json-parse (get request 'body)))))
+    (if (not (= (type-of b) 'map)) (json-response 400 (dict "error" "Send {text, voice}."))
+        (let ((text (text/trim (text-of (get-or b "text" "")))) (voice (text-of (get-or b "voice" ""))))
+          (if (= text "") (json-response 400 (dict "error" "Nothing to speak."))
+          (if (not (if (member? voice openai-voices) #t (member? voice gemini-voices))) (json-response 400 (dict "error" (cat "Unknown voice: " voice)))
+          (if (nil? (speech-key (if (gemini-voice? voice) "GEMINI_API_KEY" "OPENAI_API_KEY")))
+              (json-response 400 (dict "error" (if (gemini-voice? voice) "Add GEMINI_API_KEY in Secrets for Gemini voices." "Add OPENAI_API_KEY in Secrets for OpenAI voices.")))
+              (json-response 200 (dict "id" (start-speak! (cut text 2000) voice)))))))))))
+
+; ---- the player, the bar and the settings (the page)
+
+(defclient (str (list "Ultimate.speechVoices = " (json-emit (dict "openai" openai-voices "gemini" gemini-voices)) ";")))
+(defclient "(() => {
+  const P = Ultimate.speech = { key: null, el: null, parts: [], sents: [], at: 0, state: 'idle', audio: null, gen: 0, cfg: null, ranges: [], fetches: {} };
+  const post = (u, b) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then((r) => r.json());
+  const choose = (key, value) => post('/api/choose', { key, value });
+  const loadCfg = async () => (P.cfg = await fetch('/api/speech').then((r) => r.json()));
+  // ---- text: sections and the plain strip (as the original's text.shared.ts)
+  const unspeakable = (c) => /[/\\\\]/.test(c) || /\\.\\w{1,5}$/.test(c) || /^[0-9a-f]{7,40}$/.test(c) || /[(){}=<>;]/.test(c) || c.length > 40;
+  const plain = (md) => md
+    .replace(/^[ \\t]*(```|~~~)[^\\n]*\\n[\\s\\S]*?^[ \\t]*\\1[^\\n]*$/gm, '')
+    .replace(/^[ \\t]*\\|?[ \\t:|-]+\\|[ \\t:|-]*$/gm, '')
+    .replace(/^[ \\t]*\\|(.*)\\|[ \\t]*$/gm, (_, cells) => cells.split('|').map((x) => x.trim()).filter(Boolean).join(', '))
+    .replace(/!?\\[([^\\]]*)\\]\\([^)]*\\)/g, '$1').replace(/https?:\\/\\/\\S+/g, '')
+    .replace(/`([^`]*)`/g, (_, c) => (unspeakable(c) ? '' : c))
+    .replace(/(^|[\\s(])#\\d+(\\/\\d+)?\\b/g, '$1').replace(/\\b(?=[0-9a-f]*\\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\\b/g, '')
+    .replace(/^[ \\t]*#{1,6}[ \\t]+(.*)$/gm, '$1.').replace(/^[ \\t]*(?:[-*+]|\\d+[.)])[ \\t]+(.*)$/gm, '$1')
+    .replace(/(\\*\\*|__|\\*|_|~~)(\\S(?:.*?\\S)?)\\1/g, '$2')
+    .replace(/(?<!\\n)[ \\t]*\\n(?!\\n)/g, (_m, off, t) => (/[.!?:;,]$/.test(t.slice(0, off).trimEnd()) ? ' ' : '. '))
+    .replace(/\\(\\s*\\)/g, '').replace(/\\s+([,.;:])/g, '$1').replace(/([.!?])[.,]+/g, '$1').replace(/[ \\t]{2,}/g, ' ').replace(/\\n{2,}/g, '\\n\\n').trim();
+  const within = (block) => { if (/^\\s*(```|~~~|\\|)/.test(block)) return [block];
+    return block.split(/\\n(?=\\s*(?:[-*+]|\\d+[.)])\\s)/).flatMap((item) => { if (item.length <= 250) return [item]; const out = []; let cur = '';
+      for (const s of item.match(/[^.!?]+[.!?]+[\"')\\]]*\\s*|[^.!?]+$/g) ?? [item]) { if (cur && cur.length + s.length > 250) { out.push(cur.trim()); cur = ''; } cur += s; }
+      if (cur.trim()) out.push(cur.trim()); return out; }); };
+  const sections = (md) => { const blocks = []; let fence = null, block = [];
+    const flush = () => { if (block.join('').trim()) blocks.push(block.join('\\n')); block = []; };
+    for (const line of md.split('\\n')) { if (fence) { fence.push(line); if (/^\\s*(```|~~~)/.test(line)) { blocks.push(fence.join('\\n')); fence = null; } }
+      else if (/^\\s*(```|~~~)/.test(line)) { flush(); fence = [line]; } else if (!line.trim()) flush(); else block.push(line); }
+    if (fence) blocks.push(fence.join('\\n')); flush();
+    const parts = []; let cur = '';
+    for (const piece of blocks.flatMap(within)) { const lim = parts.length ? 1200 : 250;
+      if (cur && cur.length + piece.length > lim) { parts.push(cur); cur = piece; } else cur = cur ? cur + '\\n\\n' + piece : piece; }
+    if (cur) parts.push(cur); return parts; };
+  const sentencesOf = (t) => (t.match(/[^.!?]+[.!?]+[\"')\\]]*\\s*|[^.!?]+$/g) || []).map((s) => s.trim()).filter((s) => /[\\p{L}\\p{N}]/u.test(s));
+  const words = (t) => t.split(/\\s+/).filter(Boolean).length;
+  // ---- the highlight: find each sentence in the message by its letters and digits
+  const norm = (s) => s.toLowerCase().replace(/[^\\p{L}\\p{N}]/gu, '');
+  const rootOf = () => P.root || P.el?.closest('.entry')?.querySelector('.markdown');
+  const locate = () => { P.ranges = []; const md = rootOf(); if (!md) return;
+    const map = [], tw = document.createTreeWalker(md, NodeFilter.SHOW_TEXT, { acceptNode: (n) => n.parentElement.closest('pre, .not-prose, .tool, [data-tool]') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+    let flat = ''; for (let n = tw.nextNode(); n; n = tw.nextNode()) { const v = n.nodeValue; for (let i = 0; i < v.length; i++) { const c = norm(v[i]); if (c) { flat += c; for (let k = 0; k < c.length; k++) map.push([n, i]); } } }
+    let from = 0; for (const s of P.sents) { const k = norm(s.text); const at = k ? flat.indexOf(k, from) : -1;
+      if (at < 0) { P.ranges.push(null); continue; } const r = document.createRange(); const a = map[at], z = map[at + k.length - 1];
+      r.setStart(a[0], a[1]); r.setEnd(z[0], z[1] + 1); P.ranges.push(r); from = at + k.length; } };
+  const mark = () => { if (!window.CSS?.highlights) return; const r = P.state !== 'idle' ? P.ranges[P.at] : null;
+    if (r) CSS.highlights.set('read-aloud', new Highlight(r)); else CSS.highlights.delete('read-aloud'); };
+  // ---- audio
+  const wav = (b64, rate) => { const pcm = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); const h = new DataView(new ArrayBuffer(44));
+    const w = (o, s) => [...s].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
+    w(0, 'RIFF'); h.setUint32(4, 36 + pcm.length, true); w(8, 'WAVE'); w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+    h.setUint32(24, rate, true); h.setUint32(28, rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, pcm.length, true);
+    return URL.createObjectURL(new Blob([h.buffer, pcm], { type: 'audio/wav' })); };
+  const serverVoice = () => (P.cfg.voice === 'openai' ? P.cfg.openaiVoice : P.cfg.voice === 'gemini' ? P.cfg.geminiVoice : null);
+  const fetchAudio = (i, gen) => { const key = gen + ':' + i; if (P.fetches[key]) return P.fetches[key];
+    return (P.fetches[key] = (async () => { const r = await post('/api/speak', { text: P.sents[i].text, voice: serverVoice() }); if (r.error) throw new Error(r.error);
+      for (;;) { await new Promise((ok) => setTimeout(ok, 250)); if (gen !== P.gen) throw new Error('stopped');
+        const s = await fetch('/api/speak?id=' + r.id).then((x) => x.json()); if (s.pending) continue; if (s.error) throw new Error(s.error); return wav(s.pcm, s.rate); } })()); };
+  const rate = () => parseFloat(P.cfg?.rate || '1.1') || 1.1;
+  const playAt = async (i) => { const gen = ++P.gen; speechSynthesis?.cancel(); if (P.audio) { P.audio.pause(); P.audio = null; }
+    if (i >= P.sents.length) return stop(); P.at = i; P.state = 'reading'; mark(); bar();
+    const done = () => { if (gen === P.gen && P.state === 'reading') playAt(i + 1); };
+    if (!serverVoice()) { const u = new SpeechSynthesisUtterance(P.sents[i].text); u.rate = rate(); u.onend = done; u.onerror = (e) => { if (e.error !== 'interrupted' && e.error !== 'canceled') done(); }; speechSynthesis.speak(u); return; }
+    P.state = 'preparing'; bar();
+    try { const url = await fetchAudio(i, gen); if (gen !== P.gen) return; if (i + 1 < P.sents.length) fetchAudio(i + 1, gen).catch(() => {});
+      const a = (P.audio = new Audio(url)); a.playbackRate = rate(); a.onended = done; P.state = 'reading'; bar(); await a.play();
+    } catch (e) { if (gen !== P.gen) return; P.state = 'failed'; P.error = e.message; bar(); } };
+  const stop = () => { P.gen++; speechSynthesis?.cancel(); if (P.audio) { P.audio.pause(); P.audio = null; } P.state = 'idle'; P.key = null; P.root = null; P.fetches = {};
+    document.querySelectorAll('.speak.on').forEach((b) => b.classList.remove('on')); mark(); bar(); };
+  const pause = () => { if (P.state === 'paused') { P.state = 'reading'; if (P.audio) P.audio.play(); else if (speechSynthesis.paused) speechSynthesis.resume(); else playAt(P.at); }
+    else if (P.state === 'reading' || P.state === 'preparing') { P.state = 'paused'; if (P.audio) P.audio.pause(); else speechSynthesis.pause(); } bar(); };
+  const paraOf = (i) => P.sents[i]?.part ?? 0;
+  const skip = (kind, dir) => { if (P.state === 'failed' || !P.sents.length) return; let i = P.at;
+    if (kind === 'sentence') i = Math.max(0, Math.min(P.sents.length - 1, i + dir));
+    else { const p = Math.max(0, Math.min(P.parts.length - 1, paraOf(i) + dir)); i = P.sents.findIndex((s) => s.part === p); if (i < 0) return; }
+    playAt(i); };
+  // ---- the bar, fixed above the composer (outside patched regions)
+  const fmt = (s) => Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0');
+  const btn = (act, label, glyph) => '<button type=\"button\" data-sp=\"' + act + '\" aria-label=\"' + label + '\" title=\"' + label + '\">' + glyph + '</button>';
+  const bar = () => { let b = document.getElementById('speech-bar');
+    if (P.state === 'idle') { if (b) b.remove(); return; }
+    if (!b) { b = document.createElement('div'); b.id = 'speech-bar'; document.body.appendChild(b);
+      b.addEventListener('click', (e) => { const t = e.target.closest('[data-sp]'); if (!t) return; const a = t.dataset.sp; if (a === 'open' && P.root) { P.root.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
+        if (a === 'stop') stop(); else if (a === 'pause') pause(); else if (a === 'retry') playAt(P.at); else if (a === 'speed') options(t); else if (a === 'open') P.el?.closest('.entry')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        else { const [k, d] = a.split(':'); skip(k, +d); } }); }
+    const left = P.sents.slice(P.at).reduce((n, s) => n + words(s.text), 0) / (2.6 * rate());
+    const label = { preparing: 'Preparing', reading: 'Reading', paused: 'Paused', failed: 'Failed' }[P.state];
+    const off = P.state === 'failed' ? ' disabled' : '';
+    b.innerHTML = '<div class=\"sp-row\"><button type=\"button\" class=\"sp-status\" data-sp=\"open\" title=\"Show the message\"><span class=\"sp-dot ' + P.state + '\"></span>' + label + '</button>'
+      + '<span class=\"sp-pos\">' + (P.state === 'failed' ? (P.error || '') : '¶ ' + (paraOf(P.at) + 1) + '/' + P.parts.length + ' · ' + (P.at + 1) + '/' + P.sents.length + ' · ' + fmt(left) + ' left') + '</span>'
+      + '<span class=\"sp-ctl\"><button type=\"button\" data-sp=\"speed\" class=\"sp-speed\" title=\"Speech settings\">' + rate().toFixed(1) + '×</button>'
+      + (P.state === 'failed' ? btn('retry', 'Resume', '↻') : btn('para:-1', 'Previous paragraph', '⏮') + btn('sentence:-1', 'Previous sentence', '‹') + btn('pause', P.state === 'paused' ? 'Resume' : 'Pause', P.state === 'paused' ? '▶' : '❚❚') + btn('sentence:1', 'Next sentence', '›') + btn('para:1', 'Next paragraph', '⏭'))
+      + btn('stop', 'Stop', '■') + '</span></div><div class=\"sp-progress\"><span style=\"width:' + (P.sents.length ? (100 * P.at / P.sents.length) : 0) + '%\"></span></div>';
+    place(); media(); };
+  const place = () => { const b = document.getElementById('speech-bar'), w = P.root?.closest('[data-side-float]') || document.getElementById('composer-wrap'); if (!b) return;
+    if (!w) { b.style.left = '50%'; b.style.bottom = '16px'; b.style.transform = 'translateX(-50%)'; b.style.width = 'min(44rem, 92vw)'; return; }
+    const r = w.getBoundingClientRect(); b.style.transform = ''; b.style.left = (r.left + 12) + 'px'; b.style.width = Math.max(240, r.width - 24) + 'px'; b.style.bottom = (innerHeight - r.top + 4) + 'px'; };
+  addEventListener('resize', place); Ultimate.onPatch(() => { place(); if (P.state !== 'idle' && P.root && !document.contains(P.root)) { P.root = document.querySelector('[data-side-reply=\"' + (P.key || '').slice(5) + '\"]'); locate(); mark(); }
+    if (P.state !== 'idle' && P.el && !document.contains(P.el)) { const n = document.querySelector('.speak[data-conv=\"' + P.el.dataset.conv + '\"][data-entry=\"' + P.el.dataset.entry + '\"]'); if (n) { P.el = n; n.classList.add('on'); } locate(); mark(); } });
+  const media = () => { const m = navigator.mediaSession; if (!m) return; try { m.metadata = new MediaMetadata({ title: 'Read aloud', artist: 'Ultimate' });
+    m.setActionHandler('pause', pause); m.setActionHandler('play', pause); m.setActionHandler('stop', stop); } catch (e) {} };
+  // ---- the Speech settings popover (shared with Side chat)
+  const options = (anchor) => { let o = document.getElementById('speech-options'); if (o) { o.remove(); return; }
+    const c = P.cfg, V = Ultimate.speechVoices; o = document.createElement('div'); o.id = 'speech-options';
+    const opt = (v, cur, label) => '<option value=\"' + v + '\"' + (v === cur ? ' selected' : '') + '>' + (label || v) + '</option>';
+    o.innerHTML = '<div class=\"so-title\">Speech</div><label>Voice<select name=\"voice\">' + opt('system', c.voice, 'System') + opt('openai', c.voice, 'OpenAI' + (c.openai ? '' : ' (needs OPENAI_API_KEY)')) + opt('gemini', c.voice, 'Gemini' + (c.gemini ? '' : ' (needs GEMINI_API_KEY)')) + '</select></label>'
+      + '<label>OpenAI voice<select name=\"openaiVoice\">' + V.openai.map((v) => opt(v, c.openaiVoice)).join('') + '</select></label>'
+      + '<label>Gemini voice<select name=\"geminiVoice\">' + V.gemini.map((v) => opt(v, c.geminiVoice)).join('') + '</select></label>'
+      + '<label>Speed <span class=\"so-rate\">' + rate().toFixed(1) + '×</span><input type=\"range\" name=\"rate\" min=\"0.7\" max=\"2\" step=\"0.1\" value=\"' + rate() + '\"></label>';
+    document.body.appendChild(o); const r = anchor.getBoundingClientRect(); o.style.bottom = (innerHeight - r.top + 6) + 'px'; o.style.right = Math.max(8, innerWidth - r.right) + 'px';
+    const keys = { voice: 'speech-voice', openaiVoice: 'speech-openai-voice', geminiVoice: 'speech-gemini-voice', rate: 'speech-rate' };
+    o.addEventListener('input', (e) => { const t = e.target; if (!keys[t.name]) return; P.cfg[t.name] = t.value; choose(keys[t.name], t.value);
+      if (t.name === 'rate') { o.querySelector('.so-rate').textContent = (+t.value).toFixed(1) + '×'; if (P.audio) P.audio.playbackRate = rate(); bar(); }
+      else if (P.state !== 'idle') playAt(P.at); });
+    setTimeout(() => document.addEventListener('click', function off(e) { if (!o.contains(e.target) && !e.target.closest('[data-sp=speed], [data-action=speech-options]')) { o.remove(); document.removeEventListener('click', off); } }), 0); };
+  Ultimate.speechOptions = options;
+  // for other extensions (Side chat speaks its replies as written): play a text whose sentences are found in root
+  P.playText = async (key, root, text) => { stop(); P.key = key; P.el = null; P.root = root; P.state = 'preparing'; bar();
+    try { await loadCfg(); if (P.key !== key) return; P.parts = [text]; P.sents = sentencesOf(text).map((t) => ({ text: t, part: 0 }));
+      if (!P.sents.length) return stop(); locate(); playAt(0); } catch (e) { P.state = 'failed'; P.error = e.message; bar(); } };
+  P.stop = () => stop();
+  // ---- the speaker
+  Ultimate.actions.speak = async (el) => {
+    const key = el.dataset.conv + ':' + el.dataset.entry;
+    if (P.key === key && P.state !== 'idle') { pause(); el.classList.toggle('on', P.state !== 'paused'); return; }
+    stop(); P.key = key; P.el = el; el.classList.add('on'); P.state = 'preparing'; bar();
+    try { await loadCfg(); const r = await fetch('/api/read-aloud/text?conversation=' + el.dataset.conv + '&entry=' + el.dataset.entry).then((x) => x.json());
+      if (r.error) throw new Error(r.error); if (P.key !== key) return;
+      P.parts = sections(r.text); P.sents = P.parts.flatMap((p, k) => sentencesOf(plain(p)).map((text) => ({ text, part: k })));
+      if (!P.sents.length) throw new Error('Nothing to read in this message.'); locate(); playAt(0);
+    } catch (e) { P.state = 'failed'; P.error = e.message; bar(); } };
+  // while the bar holds a message, a click on it plays from there (never starts reading)
+  document.addEventListener('click', (e) => { if (P.state === 'idle' || !(P.el || P.root) || e.target.closest('a, button, pre')) return;
+    const md = rootOf(); if (!md || !md.contains(e.target)) return;
+    const pos = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null; if (!pos) return;
+    const i = P.ranges.findIndex((r) => r && r.isPointInRange(pos.startContainer, pos.startOffset)); if (i >= 0) playAt(i); });
+})();")
+
+(defcss ".speak.on{color:var(--brand);opacity:1}
+::highlight(read-aloud){background-color:color-mix(in oklab,var(--brand) 22%,transparent);color:inherit}
+#speech-bar{position:fixed;z-index:40;border:1px solid var(--border);border-radius:10px;background:var(--card);box-shadow:0 6px 20px rgba(0,0,0,.18);font:11px/1.2 var(--font-mono,ui-monospace,monospace);overflow:hidden}
+#speech-bar .sp-row{display:flex;align-items:center;gap:10px;padding:6px 8px 6px 10px}
+#speech-bar button{border:0;background:transparent;color:var(--muted-foreground);cursor:pointer;padding:3px 5px;border-radius:5px;font:inherit}
+#speech-bar button:hover{background:var(--accent);color:var(--foreground)}
+#speech-bar .sp-status{display:inline-flex;align-items:center;gap:6px;color:var(--foreground);padding-left:0}
+#speech-bar .sp-dot{width:6px;height:6px;border-radius:9px;background:var(--brand)}#speech-bar .sp-dot.preparing{animation:sp-pulse 1s infinite}#speech-bar .sp-dot.paused{background:var(--muted-foreground)}#speech-bar .sp-dot.failed{background:var(--destructive)}
+@keyframes sp-pulse{50%{opacity:.3}}
+#speech-bar .sp-pos{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+#speech-bar .sp-ctl{display:flex;align-items:center;gap:1px}#speech-bar .sp-speed{font-variant-numeric:tabular-nums;color:var(--foreground)}
+#speech-bar .sp-progress{height:2px;background:var(--muted)}#speech-bar .sp-progress span{display:block;height:100%;background:var(--brand);transition:width .3s}
+#speech-options{position:fixed;z-index:50;display:flex;flex-direction:column;gap:8px;width:16rem;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--popover,var(--card));box-shadow:0 6px 20px rgba(0,0,0,.2);font-size:12px}
+#speech-options .so-title{font-weight:600}#speech-options label{display:flex;flex-direction:column;gap:4px;color:var(--muted-foreground)}
+#speech-options select{background:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:6px;padding:4px 6px;font:inherit}")

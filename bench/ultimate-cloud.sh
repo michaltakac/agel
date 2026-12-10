@@ -6,7 +6,9 @@
 #   backup      three Back up now in a row: wall time from the request to the
 #               committed backup, bytes before compression, bytes uploaded
 #   restore     with the server stopped: a verifying dry run, then a full
-#               restore into a fresh home
+#               restore into a fresh home; with REF, the original's own
+#               restore (scripts/restore.ts) also takes each Agel backup,
+#               and Ultimate in Agel restores the original's
 #
 #   sh bench/ultimate-cloud.sh                     # Agel hosts only
 #   REF=~/src/ultimate sh bench/ultimate-cloud.sh  # and the TypeScript Ultimate (node 24+, pnpm install done)
@@ -109,7 +111,22 @@ agel() { # name host
   dry=$(( $(ms) - t0 )); t0=$(ms)
   ULTIMATE_CLOUD_TOKEN=$token ULTIMATE_CLOUD_SNAPSHOT_KEY=$key AGEL_HOST="$host" "$root/ultimate/ultimate" restore --project "$d/project" --user-dir "$d/user" --home "$d/fresh" > "$d/restore.out" 2>&1 || { cat "$d/restore.out" >&2; exit 1; }
   full=$(( $(ms) - t0 ))
-  echo "{\"server\":\"$name\",$mid,\"restoreDryRunMs\":$dry,\"restoreMs\":$full}"
+  cross=""
+  if [ -n "${REF:-}" ]; then
+    # the original's own restore takes the Agel backup: its database must hold Agel's turns
+    r="$d/original"; mkdir -p "$r/pi" "$r/home/user/.ultimate"
+    printf '{"onboarding": false, "cloud": {"url": "%s", "machine": "original"}}\n' "$worker" > "$r/home/user/.ultimate/settings.json"
+    t0=$(ms)
+    # shellcheck disable=SC2086
+    (cd "$REF" && env $(env | grep -oE '^(ANTHROPIC|CLAUDE|ULTIMATE)[A-Z_]*' | sed 's/^/-u /') PI_CODING_AGENT_DIR="$r/pi" ULTIMATE_USER_HOME="$r/home/user" \
+      ULTIMATE_CLOUD_TOKEN=$token ULTIMATE_CLOUD_SNAPSHOT_KEY=$key ULTIMATE_CLOUD_URL="$worker" ULTIMATE_HOME="$r/home" \
+      node scripts/restore.ts --dir "$d/project" --yes) > "$d/original-restore.out" 2>&1 || { cat "$d/original-restore.out" >&2; exit 1; }
+    took=$(( $(ms) - t0 ))
+    users=$(sqlite3 "$r/home/state.sqlite" "select count(*) from entries where json_extract(record, '\$.kind') = 'pi.user'")
+    [ "$users" -ge "$turns" ] || { echo "$name: the original restored $users user turns of $turns" >&2; exit 1; }
+    cross=",\"originalRestoreMs\":$took,\"originalRestoredTurns\":$users"
+  fi
+  echo "{\"server\":\"$name\",$mid,\"restoreDryRunMs\":$dry,\"restoreMs\":$full$cross}"
 }
 
 reference() {
@@ -139,7 +156,15 @@ reference() {
   # shellcheck disable=SC2086
   (cd "$REF" && env $refenv ULTIMATE_CLOUD_URL="$worker" ULTIMATE_HOME="$d/fresh" node scripts/restore.ts --dir "$d/project" --yes) > "$d/restore.out" 2>&1 || { cat "$d/restore.out" >&2; return 1; }
   full=$(( $(ms) - t0 ))
-  echo "{\"server\":\"ref\",$mid,\"restoreDryRunMs\":$dry,\"restoreMs\":$full}"
+  # Ultimate in Agel restores the original's backup: its database, imported
+  mkdir -p "$d/agel-user"
+  printf '{"cloud": {"url": "%s", "machine": "agel"}}\n' "$worker" > "$d/agel-user/settings.json"
+  t0=$(ms)
+  ULTIMATE_CLOUD_TOKEN=$token ULTIMATE_CLOUD_SNAPSHOT_KEY=$key "$root/ultimate/ultimate" restore --project "$d/project" --user-dir "$d/agel-user" --home "$d/agel-home" > "$d/agel-restore.out" 2>&1 || { cat "$d/agel-restore.out" >&2; return 1; }
+  took=$(( $(ms) - t0 ))
+  users=$(grep -c ' entry-at [0-9]* 2 user ' "$d/agel-home/journal.agel" || true)
+  [ "$users" -ge "$turns" ] || { echo "ref: Ultimate in Agel restored $users user turns of $turns" >&2; cat "$d/agel-restore.out" >&2; return 1; }
+  echo "{\"server\":\"ref\",$mid,\"restoreDryRunMs\":$dry,\"restoreMs\":$full,\"agelRestoreMs\":$took,\"agelRestoredTurns\":$users}"
 }
 
 case "${ONLY:-agel-rust}" in agel-rust) agel agel-rust "$rust" ;; esac

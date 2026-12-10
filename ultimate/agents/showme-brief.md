@@ -1,6 +1,7 @@
 ---
 name: showme-brief
 description: Rewrites a branch intent and its open question into the user-facing problem and change for ShowMe.
+family: tiny
 tools: [none]
 ---
 The input is JSON with the branch `intent` and the open `question` the branch asks the user about its

@@ -6,7 +6,7 @@
 ## same values, the same step counts and the same condition kinds as the
 ## Rust runtime on the shared corpus in `conformance/`.
 ##
-## Not yet here: macros, modules, protocols, agents, model requests and
+## Not yet here: macros, agents, model requests and
 ## capabilities. A program that uses them gets `unsupported/seed`.
 ##
 ##   nim c -d:release agel.nim
@@ -37,13 +37,13 @@ type
     bTextConcat = "text-concat", bTextSymbol = "text-symbol",
     bApply = "apply", bSignal = "signal"
 
-  ValueKind = enum vkNil, vkBool, vkInt, vkStr, vkSym, vkList, vkMap, vkClosure, vkBuiltin, vkHost
+  ValueKind = enum vkNil, vkBool, vkInt, vkStr, vkSym, vkList, vkMap, vkClosure, vkBuiltin, vkHost, vkProtocol, vkModule
   Value = ref object
     case kind: ValueKind
     of vkNil: discard
     of vkBool: b: bool
     of vkInt: i: int64
-    of vkStr, vkSym: s: string
+    of vkStr, vkSym, vkModule: s: string
     of vkList:
       ## A shared cons cell: `len` elements from here; the empty list has
       ## `len == 0` and no head. `tail` is nil at the end.
@@ -55,14 +55,23 @@ type
       params: seq[string]
       body: seq[Expr]
       env: Env
+      module: string
     of vkBuiltin: builtin: Builtin
     of vkHost: host: int
+    of vkProtocol:
+      protocolName: string
+      messages: seq[(string, seq[string])] ## sorted by tag
 
   ## A lexical frame: a few names, searched linearly, then the parent.
   Env = ref object
     names: seq[string]
     values: seq[Value]
     parent: Env
+    module: string ## the module being evaluated in; "" at the top level
+
+  ModuleData = object
+    bindings: Table[string, Value]
+    exports: seq[string] ## sorted, no repeats
 
   HostProc = proc (args: seq[Value]): Value
 
@@ -250,6 +259,8 @@ proc `$`(value: Value): string =
     "{" & parts.join(" ") & "}"
   of vkClosure: "#<closure>"
   of vkBuiltin, vkHost: "#<builtin>"
+  of vkProtocol: "#<protocol:" & value.protocolName & ">"
+  of vkModule: "#<module:" & value.s & ">"
 
 proc `==`(a, b: Value): bool =
   if a.isNil or b.isNil: return a.isNil and b.isNil
@@ -258,7 +269,7 @@ proc `==`(a, b: Value): bool =
   of vkNil: true
   of vkBool: a.b == b.b
   of vkInt: a.i == b.i
-  of vkStr, vkSym: a.s == b.s
+  of vkStr, vkSym, vkModule: a.s == b.s
   of vkList:
     if a.len != b.len: return false
     var (left, right) = (a, b)
@@ -277,6 +288,7 @@ proc `==`(a, b: Value): bool =
   of vkClosure: system.`==`(a, b) # identity; the Rust runtime compares contents
   of vkBuiltin: a.builtin == b.builtin
   of vkHost: a.host == b.host
+  of vkProtocol: a.protocolName == b.protocolName and a.messages == b.messages
 
 proc typeName(value: Value): string =
   case value.kind
@@ -288,6 +300,8 @@ proc typeName(value: Value): string =
   of vkList: "list"
   of vkMap: "map"
   of vkClosure, vkBuiltin, vkHost: "callable"
+  of vkProtocol: "protocol"
+  of vkModule: "module"
 
 proc truthy(value: Value): bool =
   not (value.kind == vkNil or (value.kind == vkBool and not value.b))
@@ -295,6 +309,7 @@ proc truthy(value: Value): bool =
 # ------------------------------------------------------------ runtime
 
 var globals: Table[string, Value]
+var modules: Table[string, ModuleData]
 
 proc tick(rt: var Runtime) =
   if rt.fuel == 0:
@@ -320,9 +335,12 @@ proc lookup(env: Env, name: string): Value =
     for index in countdown(scope.names.high, 0):
       if scope.names[index] == name: return scope.values[index]
     scope = scope.parent
+  if env.module.len > 0 and modules.hasKey(env.module):
+    let found = modules[env.module].bindings.getOrDefault(name, nil)
+    if found != nil: return found
   globals.getOrDefault(name, nil)
 
-proc child(env: Env): Env = Env(parent: env)
+proc child(env: Env): Env = Env(parent: env, module: env.module)
 
 proc bindName(env: Env, name: string, value: Value) =
   for index in 0 ..< env.names.len:
@@ -362,6 +380,20 @@ proc quote(expression: Expr): Value =
     var items: seq[Value]
     for item in expression.items: items.add quote(item)
     listOf(items)
+
+proc valueToExpr(value: Value): Expr =
+  case value.kind
+  of vkNil: Expr(kind: ekNil)
+  of vkBool: Expr(kind: ekBool, b: value.b)
+  of vkInt: Expr(kind: ekInt, i: value.i)
+  of vkStr: Expr(kind: ekStr, s: value.s)
+  of vkSym: Expr(kind: ekSym, s: value.s)
+  of vkList:
+    checkCollection(value.len)
+    var items: seq[Expr]
+    for item in elements(value): items.add valueToExpr(item)
+    Expr(kind: ekList, items: items)
+  else: raise condition("type", "eval expects a value that is code")
 
 type
   TailKind = enum tkValue, tkCall
@@ -415,6 +447,14 @@ proc letBindings(items: seq[Expr], env: Env, rt: var Runtime): Env =
   result = env.child
   for (name, value) in evaluated: result.bindName(name, value)
 
+proc defineValue(module, name: string, value: Value) =
+  if module.len == 0: globals[name] = value
+  elif modules.hasKey(module): modules[module].bindings[name] = value
+  else: raise condition("module/not-found", "module does not exist: " & module)
+
+const protocolTypes = ["any", "nil", "bool", "int", "string", "symbol", "list", "map",
+                       "agent", "module", "capability", "callable", "protocol"]
+
 proc unsupported(name: string): ref AgelCondition =
   condition("unsupported/seed", "the Nim seed does not implement " & name & " yet")
 
@@ -434,6 +474,10 @@ proc evalSpecial(items: seq[Expr], env: Env, rt: var Runtime, handled: var bool)
   of "quote":
     expectArity("quote", items.len - 1, 1)
     quote(items[1])
+  of "eval":
+    expectArity("eval", items.len - 1, 1)
+    let code = valueToExpr(eval(items[1], env, rt))
+    eval(code, Env(), rt)
   of "if":
     expectArity("if", items.len - 1, 3)
     if eval(items[1], env, rt).truthy: eval(items[2], env, rt)
@@ -443,12 +487,12 @@ proc evalSpecial(items: seq[Expr], env: Env, rt: var Runtime, handled: var bool)
     expectArity("def", items.len - 1, 2)
     let name = exprSymbol("def", items[1])
     let value = eval(items[2], env, rt)
-    globals[name] = value
+    defineValue(env.module, name, value)
     value
   of "fn":
     if items.len < 3: raise condition("arity", "fn expects parameters and a body")
     let params = parseParams("fn", items[1])
-    Value(kind: vkClosure, params: params, body: items[2 .. ^1], env: env)
+    Value(kind: vkClosure, params: params, body: items[2 .. ^1], env: env, module: env.module)
   of "let":
     let local = letBindings(items, env, rt)
     evalSequence(items.toOpenArray(2, items.high), local, rt)
@@ -493,7 +537,63 @@ proc evalSpecial(items: seq[Expr], env: Env, rt: var Runtime, handled: var bool)
     restart.restartName = name
     restart.arguments = arguments
     raise restart
-  of "defmacro", "defprotocol", "macroexpand-1", "module", "export", "import":
+  of "defprotocol":
+    if items.len < 2: raise condition("arity", "defprotocol expects a name")
+    let name = exprSymbol("defprotocol", items[1])
+    var messages: seq[(string, seq[string])]
+    for clause in items[2 .. ^1]:
+      if clause.kind != ekList:
+        raise condition("protocol/syntax", "protocol message declarations must be lists")
+      if clause.items.len == 0:
+        raise condition("protocol/syntax", "protocol message declarations cannot be empty")
+      let tag = exprSymbol("defprotocol", clause.items[0])
+      if tag.startsWith("system/"):
+        raise condition("protocol/reserved-tag", "message tags beginning with system/ are reserved")
+      var types: seq[string]
+      for typeExpr in clause.items[1 .. ^1]:
+        let typeName = exprSymbol("defprotocol", typeExpr)
+        if typeName notin protocolTypes:
+          raise condition("protocol/unknown-type", "unknown protocol type: " & typeName)
+        types.add typeName
+      for known in messages:
+        if known[0] == tag:
+          raise condition("protocol/duplicate-message", "protocol " & name & " repeats message " & tag)
+      messages.add (tag, types)
+    messages.sort(proc (a, b: (string, seq[string])): int = cmp(a[0], b[0]))
+    let protocol = Value(kind: vkProtocol, protocolName: name, messages: messages)
+    defineValue(env.module, name, protocol)
+    protocol
+  of "module":
+    if items.len < 2: raise condition("arity", "module expects a name and body")
+    let name = exprSymbol("module", items[1])
+    modules[name] = ModuleData()
+    let inner = Env(parent: env, module: name)
+    discard evalSequence(items.toOpenArray(2, items.high), inner, rt)
+    for exported in modules[name].exports:
+      if not modules[name].bindings.hasKey(exported):
+        raise condition("module/missing-export", "module " & name & " exports undefined name " & exported)
+    Value(kind: vkModule, s: name)
+  of "export":
+    if env.module.len == 0:
+      raise condition("module/context", "export is only valid inside a module")
+    for item in items[1 .. ^1]:
+      let name = exprSymbol("export", item)
+      if name notin modules[env.module].exports:
+        modules[env.module].exports.add name
+        modules[env.module].exports.sort()
+    nilValue
+  of "import":
+    expectArity("import", items.len - 1, 1)
+    let sourceName = exprSymbol("import", items[1])
+    if not modules.hasKey(sourceName):
+      raise condition("module/not-found", "module does not exist: " & sourceName)
+    let source = modules[sourceName]
+    for name in source.exports:
+      if source.bindings.hasKey(name):
+        defineValue(env.module, name, source.bindings[name])
+        defineValue(env.module, sourceName & "/" & name, source.bindings[name])
+    Value(kind: vkModule, s: sourceName)
+  of "defmacro", "macroexpand-1":
     raise unsupported(head.s)
   else:
     handled = false
@@ -774,7 +874,7 @@ proc apply(function: Value, arguments: seq[Value], rt: var Runtime): Value =
     var arguments = arguments
     # One frame for a whole chain of tail calls, as in the Rust runtime.
     while true:
-      let callEnv = Env(parent: closure.env, names: closure.params, values: arguments)
+      let callEnv = Env(parent: closure.env, names: closure.params, values: arguments, module: closure.module)
       let outcome = evalBody(closure.body, callEnv, rt)
       if outcome.kind == tkValue: return outcome.value
       let next = outcome.function
@@ -799,6 +899,7 @@ type
 
 proc freshWorld() =
   globals = initTable[string, Value]()
+  modules = initTable[string, ModuleData]()
   for builtin in Builtin: globals[$builtin] = Value(kind: vkBuiltin, builtin: builtin)
 
 proc evaluate(source: string, fuel = defaultFuel): Outcome =
@@ -810,6 +911,7 @@ proc evaluate(source: string, fuel = defaultFuel): Outcome =
     return Outcome(failure: "read", message: "read error at byte " & $error.offset & ": " & error.msg)
   if forms.len == 0: return Outcome()
   let saved = globals
+  let savedModules = modules
   var rt = Runtime(fuel: fuel, budget: fuel)
   let env = Env()
   try:
@@ -817,9 +919,11 @@ proc evaluate(source: string, fuel = defaultFuel): Outcome =
     result.steps = rt.budget - rt.fuel
   except AgelCondition as error:
     globals = saved
+    modules = savedModules
     result = Outcome(failure: error.kind, message: error.msg)
   except AgelRestart:
     globals = saved
+    modules = savedModules
     result = Outcome(failure: "control/unhandled-restart")
 
 
@@ -889,7 +993,7 @@ proc posix_spawn_file_actions_addchdir_np(actions: var Tposix_spawn_file_actions
     path: cstring): cint {.importc, header: "<spawn.h>".}
 
 proc spawnProcess(word: string, argv: seq[Value], cwd: Value, stdinPath, outPath, errPath: string,
-                  ownGroup: bool, outFd: cint = -1, errFd: cint = -1): Pid =
+                  ownGroup: bool, outFd: cint = -1, errFd: cint = -1, inFd: cint = -1): Pid =
   if argv.len == 0: raise condition("proc/argv", word & " needs a program")
   var strings: seq[string]
   for argument in argv: strings.add hostText(word, argument)
@@ -910,13 +1014,22 @@ proc spawnProcess(word: string, argv: seq[Value], cwd: Value, stdinPath, outPath
   if errPath.len > 0:
     discard posix_spawn_file_actions_addopen(actions, 2, errPath.cstring,
       O_WRONLY or O_CREAT or O_TRUNC, 0o600)
+  if inFd >= 0: discard posix_spawn_file_actions_adddup2(actions, inFd, 0)
   if outFd >= 0: discard posix_spawn_file_actions_adddup2(actions, outFd, 1)
   if errFd >= 0: discard posix_spawn_file_actions_adddup2(actions, errFd, 2)
   if cwd.kind != vkNil:
     discard posix_spawn_file_actions_addchdir_np(actions, hostText(word, cwd).cstring)
+  # The host ignores SIGPIPE (for proc/write); children get the default
+  # back, as Rust's Command gives it.
+  var defaults: Sigset
+  discard sigemptyset(defaults)
+  discard sigaddset(defaults, SIGPIPE)
+  discard posix_spawnattr_setsigdefault(attributes, defaults)
   if ownGroup:
-    discard posix_spawnattr_setflags(attributes, POSIX_SPAWN_SETPGROUP)
+    discard posix_spawnattr_setflags(attributes, POSIX_SPAWN_SETPGROUP or POSIX_SPAWN_SETSIGDEF)
     discard posix_spawnattr_setpgroup(attributes, 0)
+  else:
+    discard posix_spawnattr_setflags(attributes, POSIX_SPAWN_SETSIGDEF)
   var pid: Pid
   let status = posix_spawnp(pid, cargs[0], actions, attributes, cargs, environ)
   if status != 0:
@@ -990,6 +1103,7 @@ type
     of hkConn: conn: Stream
     of hkProc:
       pid: Pid
+      input: cint    # proc/open's stdin, -1 when closed or never open
       output, errors: Stream
       reaped: bool
       status: cint
@@ -1290,7 +1404,63 @@ proc procSpawn(args: seq[Value]): Value =
     discard close(errors[1])
   prepareFd(output[0])
   prepareFd(errors[0])
-  register(Handle(kind: hkProc, pid: pid, output: Stream(fd: output[0]), errors: Stream(fd: errors[0])))
+  register(Handle(kind: hkProc, pid: pid, input: -1, output: Stream(fd: output[0]), errors: Stream(fd: errors[0])))
+
+proc procOpen(args: seq[Value]): Value =
+  hostArity("proc/open", args, 2)
+  let argv = hostList("proc/open", args[0])
+  let input = makePipe("proc/open")
+  let output = makePipe("proc/open")
+  let errors = makePipe("proc/open")
+  var pid: Pid
+  try:
+    pid = spawnProcess("proc/open", argv, args[1], "", "", "", true, output[1], errors[1], input[0])
+  except CatchableError:
+    discard close(input[1])
+    raise
+  finally:
+    discard close(input[0])
+    discard close(output[1])
+    discard close(errors[1])
+  prepareFd(input[1])
+  prepareFd(output[0])
+  prepareFd(errors[0])
+  discard signal(SIGPIPE, SIG_IGN)
+  register(Handle(kind: hkProc, pid: pid, input: input[1], output: Stream(fd: output[0]), errors: Stream(fd: errors[0])))
+
+proc closeInput(handle: Handle) =
+  if handle.input >= 0:
+    discard close(handle.input)
+    handle.input = -1
+
+# Writes it all, reading the process's output meanwhile, so a child that
+# writes before it reads cannot deadlock us.
+proc procWrite(args: seq[Value]): Value =
+  hostArity("proc/write", args, 2)
+  let handle = findHandle("proc/write", args[0], {hkProc})
+  if args[1].kind == vkNil:
+    let open = handle.input >= 0
+    closeInput(handle)
+    return boolValue(open)
+  let data = hostText("proc/write", args[1])
+  if handle.input < 0: return boolValue(false)
+  var sent = 0
+  while sent < data.len:
+    let n = write(handle.input, unsafeAddr data[sent], data.len - sent)
+    if n > 0:
+      sent += n
+    elif n < 0 and errno == EINTR: discard
+    elif n < 0 and (errno == EAGAIN or errno == EWOULDBLOCK):
+      pumpHandle(handle)
+      if handle.reaped:
+        closeInput(handle)
+        return boolValue(false)
+      var fds = TPollfd(fd: handle.input, events: POLLOUT)
+      discard poll(addr fds, 1, 20)
+    else:
+      closeInput(handle)
+      return boolValue(false)
+  boolValue(true)
 
 proc procRead(args: seq[Value]): Value =
   hostArity("proc/read", args, 1)
@@ -1314,6 +1484,7 @@ proc procClose(args: seq[Value]): Value =
   hostArity("proc/close", args, 1)
   if args[0].kind == vkInt and not handles.hasKey(args[0].i): return nilValue  # closing twice is harmless
   let handle = findHandle("proc/close", args[0], {hkProc})
+  closeInput(handle)
   killGroup(handle)
   if not handle.reaped:
     var status: cint
@@ -1486,6 +1657,8 @@ proc defineHost() =
   hostWord("net/send", netSend)
   hostWord("net/close", netClose)
   hostWord("proc/spawn", procSpawn)
+  hostWord("proc/open", procOpen)
+  hostWord("proc/write", procWrite)
   hostWord("proc/read", procRead)
   hostWord("proc/status", procStatus)
   hostWord("proc/kill", procKill)
@@ -1573,12 +1746,14 @@ proc agelEval(args: seq[Value]): Value =
   let source = hostText("agel/eval", args[0])
   let fuel = max(0'i64, hostInt("agel/eval", args[1]))
   let savedGlobals = globals
+  let savedModulesOuter = modules
   let savedDepth = maxCallDepth
   freshWorld()
   installHost()
   maxCallDepth = 512
   let outcome = evaluate(source, fuel)
   globals = savedGlobals
+  modules = savedModulesOuter
   maxCallDepth = savedDepth
   if outcome.failure.len == 0:
     hostMap([("ok", boolValue(true)), ("values", listOrNil(outcome.values)),

@@ -24,6 +24,43 @@
   (let ((p (if (starts-with? path "@") (text-after path "@") path)))
     (if (starts-with? p "/") p (path-join (get ctx 'cwd) p)))))
 
+;; ---- confinement (off by default, as in the original, whose bash runs
+;; as the user in its working directory): with settings `confineTools` or
+;; ULTIMATE_CONFINE=1, writes from bash, write and edit are kept to the
+;; working directory, the project and the temp directories. bash runs under
+;; sandbox-exec on macOS and bwrap on Linux; with neither it is refused.
+;; Reads and the network stay open.
+(def confined? (fn () (or2 (if (= (type-of *settings*) 'map) (= (get *settings* "confineTools") #t) #f) (= (env/get "ULTIMATE_CONFINE") "1"))))
+(def real-dir (fn (dir)
+  (let ((r (proc/run (list "sh" "-c" "pwd -P") dir nil 5000)))
+    (if (= (get r 'code) 0) (text/trim (get r 'out)) dir))))
+(def write-roots (fn (ctx)
+  (dedupe (filter (fn (d) (if d (not (= d "")) #f))
+                  (list (real-dir (get ctx 'cwd)) (real-dir *project*) (get ctx 'cwd) *project* "/tmp" "/private/tmp" "/private/var/folders" "/dev" (env/get "TMPDIR"))))))
+(def under-dir? (fn (path dir)
+  (let ((d (if (ends-with? dir "/") (text-slice dir 0 (- (size dir) 1)) dir)))
+    (or2 (= path d) (starts-with? path (cat d "/"))))))
+(def path-allowed? (fn (ctx path)
+  (if (not (confined?)) #t
+      (if (contains? (cat path "/") "/../") #f
+          (some? (find-first (fn (d) (under-dir? path d)) (write-roots ctx)))))))
+(def outside-message (fn (path) (say (list "Refused: " path " is outside the project (tools are confined to the working directory, the project and the temp directories)"))))
+(def sb-quote (fn (t) (cat "\"" (cat (text/replace-all (text/replace-all t "\\" "\\\\") "\"" "\\\"") "\""))))
+(def bash-argv (fn (ctx command)
+  (if (not (confined?)) (list "/bin/sh" "-c" command)
+      (let ((roots (write-roots ctx)))
+        (if (fs/exists? "/usr/bin/sandbox-exec")
+            (list "/usr/bin/sandbox-exec" "-p"
+                  (str (list "(version 1)(allow default)(deny file-write*)(allow file-write*"
+                             (str (map-list (fn (d) (cat " (subpath " (cat (sb-quote d) ")"))) roots))
+                             " (literal \"/dev/null\"))"))
+                  "/bin/sh" "-c" command)
+            (if (= 0 (get (proc/run (list "sh" "-c" "command -v bwrap") nil nil 5000) 'code))
+                (append (list "bwrap" "--ro-bind" "/" "/" "--dev" "/dev" "--proc" "/proc")
+                        (append (flatten1 (map-list (fn (d) (list "--bind-try" d d)) (filter (fn (d) (not (member? d (list "/dev")))) roots)))
+                                (list "--chdir" (get ctx 'cwd) "/bin/sh" "-c" command)))
+                nil))))))
+
 (def arg-text (fn (args index name)
   (let ((v (nth args index)))
     (if (= (type-of v) 'string) v (signal 'tool/arguments (say (list name " needs text as argument " (+ index 1))))))))
@@ -47,8 +84,9 @@
 (deftool "write" #f "- (write path content): create or overwrite a file."
   (fn (ctx args)
     (let ((path (resolve-path ctx (arg-text args 0 "write"))) (content (arg-text args 1 "write")))
-      (fs/write path content)
-      (ok (say (list "Wrote " (size content) " bytes to " path))))))
+      (if (not (path-allowed? ctx path)) (fail (outside-message path))
+          (begin (fs/write path content)
+                 (ok (say (list "Wrote " (size content) " bytes to " path))))))))
 
 ; ---- edit
 
@@ -78,12 +116,13 @@
   (fn (ctx args)
     (let ((path (resolve-path ctx (arg-text args 0 "edit"))))
       (let ((text (fs/read path)))
+        (if (not (path-allowed? ctx path)) (fail (outside-message path))
         (if (nil? text) (fail (cat "No such file: " path))
             (with-handler (tool/edit problem) (fail (get problem 'message))
               (let ((spots (sort-by car (edit-locate text (edit-pairs args) path))))
                 (let ((result (edit-apply text spots 0 nil)))
                   (fs/write path result)
-                  (ok (say (list "Edited " path ": " (count spots) " replacement(s)")))))))))))
+                  (ok (say (list "Edited " path ": " (count spots) " replacement(s)"))))))))))))
 
 ; ---- bash
 
@@ -95,10 +134,12 @@
   (fn (ctx args)
     (let ((command (arg-text args 0 "bash"))
           (seconds (or2 (second args) (get-or *settings* "bashTimeoutSeconds" 600))))
-      (let ((h (proc/spawn (list "/bin/sh" "-c" command) (get ctx 'cwd) nil)) (call (get ctx 'call))
-            (deadline (+ (clock/ms) (* seconds 1000))))
-        (def *tool-live* (assoc *tool-live* call ""))
-        (pending (dict 'handle h 'poll (fn () (bash-poll ctx h call seconds deadline))))))))
+      (let ((argv (bash-argv ctx command)))
+        (if (nil? argv) (fail "Refused: tools are confined, and neither sandbox-exec nor bwrap is installed to confine bash")
+            (let ((h (proc/spawn argv (get ctx 'cwd) nil)) (call (get ctx 'call))
+                  (deadline (+ (clock/ms) (* seconds 1000))))
+              (def *tool-live* (assoc *tool-live* call ""))
+              (pending (dict 'handle h 'poll (fn () (bash-poll ctx h call seconds deadline))))))))))
 
 (def bash-poll (fn (ctx h call seconds deadline)
   (let ((chunk (proc/read h)))
@@ -139,10 +180,75 @@
 (def *codemode-extras* nil)
 (def defcodemode (fn (f) (def *codemode-extras* (append *codemode-extras* (list (owned f))))))
 
-(deftool "codemode" #f "- (codemode source): run Agel source in a sandbox with (entries id), (recent id n), (search text), (conversations) and the host words; the last value comes back."
-  (fn (ctx args)
-    (let ((result (agel/eval (cat (codemode-library) (arg-text args 0 "codemode")) 50000000)))
-      (if (get result 'ok)
-          (let ((value (last (get result 'values))))
-            (ok (clip (if (= (type-of value) 'string) value (agel/print value)) 51200)))
-          (fail (say (list (get result 'kind) ": " (get result 'message))))))))
+;; Code mode calls the conversation's tools (the original's tools.<name>):
+;; (tool (list 'read "a.txt")) in the sandbox asks for a call. The sandbox
+;; cannot wait, so the request stops the script; the host runs the tool for
+;; real (waiting on asynchronous ones such as subagent), then reruns the
+;; script with every result so far, which the earlier calls return at
+;; once, in order. So a script can chain, loop over and filter tool calls;
+;; host words it runs before its last call run again on each replay. A
+;; failed call signals tool/failed with its output, which with-handler
+;; catches. At most 200 calls per script; codemode itself is not callable.
+(def codemode-tool-lib
+  "(def *tool-calls* 0)\n(def *tool-request* nil)\n(def tool (fn (form) (let ((r (nth *tool-results* *tool-calls*))) (if (nil? r) (begin (if *tool-request* nil (def *tool-request* (agel/print form))) (signal 'codemode/tool (agel/print form))) (begin (def *tool-calls* (+ *tool-calls* 1)) (if (second r) (signal 'tool/failed (car r)) (car r)))))))\n")
+;; The script's last value, then *tool-request*: a request the script's own
+;; with-handler caught still shows there.
+(def codemode-run (fn (source results)
+  (let ((r (agel/eval (str (list (codemode-library) "\n(def *tool-results* (quote " (agel/print results) "))\n" codemode-tool-lib source "\n*tool-request*")) 50000000)))
+    (if (get r 'ok)
+        (let ((request (last (get r 'values))))
+          (if (some? request) (dict 'ok #f 'kind "codemode/tool" 'message request)
+              (assoc r 'values (reverse (cdr (reverse (get r 'values)))))))
+        r))))
+
+(def codemode-call (fn (ctx text)
+  (let ((form (with-handler (* p) nil (car (agel/read text)))))
+    (if (if (= (type-of form) 'list) (not (empty? form)) #f)
+        (let ((name (text-of (car form))) (c (get ctx 'conv)))
+          (if (= name "codemode") (fail "codemode cannot call itself")
+              (if (nil? (get *tools* name)) (fail (cat "Unknown tool " name))
+                  (if (not (member? name (agent-tools (agent-def (conv-field c 'agent))))) (fail (cat name " is not one of your tools"))
+                      (with-handler (* problem) (fail (say (list (get problem 'kind) ": " (get problem 'message))))
+                        ((get (get *tools* name) 'run) (dict 'conv c 'call (cat (get ctx 'call) (say (list ".t" (count (get ctx 'done))))) 'cwd (get ctx 'cwd)) (cdr form)))))))
+        (fail (cat "tool takes a call as a list, e.g. (tool (list 'read \"a.txt\")), not " text))))))
+
+(def codemode-value (fn (r)
+  (let ((value (last (get r 'values))))
+    (ok (clip (if (= (type-of value) 'string) value (agel/print value)) 51200)))))
+
+;; one step: run the script; answer, fail, or start the next call
+(def codemode-step (fn (ctx source results)
+  (let ((r (codemode-run source results)))
+    (if (get r 'ok) (codemode-value r)
+        (if (= (text-of (get r 'kind)) "codemode/tool")
+            (if (< 199 (count results)) (fail "codemode: more than 200 tool calls in one script")
+                (let ((called (codemode-call (assoc ctx 'done results) (get r 'message))))
+                  (if (pending? called) (list 'waiting (second called) results)
+                      (codemode-step ctx source (append results (list called))))))
+            (fail (say (list (get r 'kind) ": " (get r 'message)))))))))
+
+;; the tool's operation: steps until the script answers, polling each
+;; asynchronous call it waits on
+(def *codemode-states* (dict))
+(def codemode-start (fn (ctx source)
+  (let ((first (codemode-step ctx source nil)))
+    (if (= (car first) 'waiting)
+        (let ((key (get ctx 'call)))
+          (def *codemode-states* (assoc *codemode-states* key (list (second first) (third first))))
+          (pending (dict 'handle (get (second first) 'handle) 'poll (fn () (codemode-poll ctx source key)))))
+        first))))
+(def codemode-poll (fn (ctx source key)
+  (let ((state (get *codemode-states* key)))
+    (let ((done ((get (car state) 'poll))))
+      (if (nil? done) nil
+          (let ((next (codemode-step ctx source (append (second state) (list done)))))
+            (if (= (car next) 'waiting)
+                (begin (def *codemode-states* (assoc *codemode-states* key (list (second next) (third next))))
+                       ; the loop waits on the operation's process: now the new call's
+                       (let ((c (get ctx 'conv)))
+                         (if (has-key? *inflight* c) (def *inflight* (assoc *inflight* c (assoc (get *inflight* c) 'handle (get (second next) 'handle)))) nil))
+                       nil)
+                (begin (def *codemode-states* (dissoc *codemode-states* key)) next))))))))
+
+(deftool "codemode" #f "- (codemode source): run Agel source in a sandbox with (entries id), (recent id n), (search text), (conversations), the host words and (tool (list 'name arg ...)), which calls one of your tools and returns its output (a failed call signals tool/failed); the last value comes back. Chain, loop over and filter tool calls in one script."
+  (fn (ctx args) (codemode-start ctx (arg-text args 0 "codemode"))))

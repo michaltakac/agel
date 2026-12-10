@@ -28,7 +28,32 @@
     (let ((base (git-out *project* (list "rev-parse" target))))
       (if (fs/dir? dir) nil (git-out *project* (list "worktree" "add" "-q" "-b" branch dir base)))
       (commit (list 'workspace c dir branch base target))
+      (prepare-workspace c dir)
       dir))))
+
+; ---- worktree setup: settings isolates.worktree.setup, shell commands run
+; in order in a new worktree with ULTIMATE_SOURCE set to the project (two
+; minutes each, safe to repeat). A failure keeps its output tail; until a
+; retry passes, the branch's tools other than ask are refused with it.
+(def worktree-setup-commands (fn () (get-or (get-or (get-or *settings* "isolates" (dict)) "worktree" (dict)) "setup" nil)))
+(def run-setup (fn (dir commands)
+  (if (empty? commands) nil
+      (let ((run (proc/run (list "/bin/sh" "-c" (str (list "export ULTIMATE_SOURCE=" (sh-quote *project*) "; " (car commands)))) dir nil 120000)))
+        (if (if (get run 'timed-out) #f (= (get run 'code) 0)) (run-setup dir (cdr commands))
+            (str (list "Worktree setup failed" (if (get run 'timed-out) " (timed out after 2 minutes)" "") ": " (car commands) "\n"
+                       (setup-tail (cat (get run 'out) (get run 'err)) 2000))))))))
+(def setup-tail (fn (t n) (if (< (size t) n) t (cat "…" (text-slice t (- (size t) n) (size t))))))
+(def *setup-failed* (dict))
+(def prepare-workspace (fn (c dir)
+  (let ((problem (with-handler (* p) (get p 'message) (run-setup dir (worktree-setup-commands)))))
+    (def *setup-failed* (if problem (assoc *setup-failed* c problem) (dissoc *setup-failed* c)))
+    problem)))
+;; nil when the conversation may use its tools; else why not (a retry runs first)
+(def workspace-blocked (fn (c name)
+  (if (if (has-key? *setup-failed* c) (not (member? name '("ask"))) #f)
+      (let ((ws (conv-field c 'workspace)))
+        (if ws (prepare-workspace c (get ws 'dir)) (begin (def *setup-failed* (dissoc *setup-failed* c)) nil)))
+      nil)))
 
 (def workspace-status (fn (c)
   (let ((ws (conv-field c 'workspace)))
@@ -59,18 +84,41 @@
 
 (def lander-dir (fn () (str (list *home* "/lander"))))
 
-(def run-check (fn (dir command)
-  (let ((run (proc/run (list "/bin/sh" "-c" command) dir nil 600000)))
-    (list (if (get run 'timed-out) #f (= (get run 'code) 0)) (clip (cat (get run 'out) (get run 'err)) 4000)))))
+;; A check is a command or (dict "command" c "timeout" seconds); 10 minutes by default.
+(def check-command (fn (check) (if (= (type-of check) 'map) (get check "command") check)))
+(def check-ms (fn (check) (if (= (type-of check) 'map) (* 1000 (get-or check "timeout" 600)) 600000)))
+(def run-check (fn (dir check)
+  (let ((run (proc/run (list "/bin/sh" "-c" (check-command check)) dir nil (check-ms check))))
+    (list (if (get run 'timed-out) #f (= (get run 'code) 0))
+          (cat (if (get run 'timed-out) (say (list "(timed out after " (/ (check-ms check) 1000) " s)\n")) "") (clip (cat (get run 'out) (get run 'err)) 4000))))))
+;; An array of checks runs concurrently: one shell starts each in the
+;; background with its own output file and exit code, then waits for all.
+(def run-group (fn (dir checks)
+  (let ((tmp (str (list *home* "/lander-group"))))
+    (fs/mkdir tmp)
+    (let ((script (str (map-list (fn (i) (let ((ch (nth checks i)))
+                                           (str (list "( timeout_s=" (/ (check-ms ch) 1000) "; /bin/sh -c " (sh-quote (check-command ch)) " > " (sh-quote (say (list tmp "/out" i))) " 2>&1; echo $? > " (sh-quote (say (list tmp "/code" i))) " ) &\n"))))
+                                 (range 0 (count checks)))))
+          (limit (fold (fn (m ch) (max2 m (check-ms ch))) 0 checks)))
+      (let ((run (proc/run (list "/bin/sh" "-c" (cat script "wait\n")) dir nil limit)))
+        (map-list (fn (i) (let ((code (text/trim (or2 (fs/read (say (list tmp "/code" i))) ""))) (out (or2 (fs/read (say (list tmp "/out" i))) "")))
+                            (list (= code "0") (cat (if (if (get run 'timed-out) (= code "") #f) "(timed out)\n" "") (clip out 4000)))))
+                  (range 0 (count checks))))))))
+(def check-label (fn (check) (if (= (type-of check) 'list) (text/join (map-list check-command check) " & ") (check-command check))))
+(def run-entry (fn (dir entry)
+  (if (= (type-of entry) 'list)
+      (let ((results (run-group dir entry)))
+        (list (all? car results) (unlines (map-list second (filter (fn (r) (not (car r))) results)))))
+      (run-check dir entry))))
 
 ; Each check: pass, flaky (failed then passed), or the failure's output.
 (def run-checks (fn (dir checks acc)
   (if (empty? checks) (list #t (reverse acc))
-      (let ((first-try (run-check dir (car checks))))
-        (if (car first-try) (run-checks dir (cdr checks) (cons (cat "passed: " (car checks)) acc))
-            (let ((second-try (run-check dir (car checks))))
-              (if (car second-try) (run-checks dir (cdr checks) (cons (cat "flaky: " (car checks)) acc))
-                  (list #f (reverse (cons (str (list "failed: " (car checks) "\n" (second second-try))) acc))))))))))
+      (let ((first-try (run-entry dir (car checks))) (label (check-label (car checks))))
+        (if (car first-try) (run-checks dir (cdr checks) (cons (cat "passed: " label) acc))
+            (let ((second-try (run-entry dir (car checks))))
+              (if (car second-try) (run-checks dir (cdr checks) (cons (cat "flaky: " label) acc))
+                  (list #f (reverse (cons (str (list "failed: " label "\n" (second second-try))) acc))))))))))
 
 (def checked-out-at (fn (target)
   (if (= (with-handler (* p) "" (git-out *project* (list "rev-parse" "--abbrev-ref" "HEAD"))) target) *project* nil)))
@@ -90,7 +138,9 @@
               (git dir (list "merge" "--abort"))
               (list 'failed (str (list "Merge conflict in:\n" paths
                                        "\nMerge " target " into your workspace, resolve, verify and submit again."))))
-            (let ((checks (run-checks dir (get-or (setting "lander") "checks" nil) nil)))
+            (let ((setup (run-setup dir (worktree-setup-commands))))
+             (if setup (list 'failed (cat "The lander's worktree setup failed on the merged result:\n" setup))
+             (let ((checks (run-checks dir (get-or (setting "lander") "checks" nil) nil)))
               (if (not (car checks)) (list 'failed (cat "A lander check failed:\n" (unlines (second checks))))
                   (let ((integrated (git-out dir (list "rev-parse" "HEAD"))))
                     (if (not (= (git-out *project* (list "rev-parse" target)) base))
@@ -99,9 +149,18 @@
                         (let ((at (checked-out-at target)))
                           (if at (git-out at (list "merge" "-q" "--ff-only" integrated))
                               (git-out *project* (list "update-ref" (cat "refs/heads/" target) integrated base)))
-                          (list 'landed (str (list "Landed " (text-slice integrated 0 7) " on " target "\n"
-                                                   (unlines (second checks)))))))))))))))
+                          (list 'landed (str (list "Landed " (text-slice integrated 0 7) " on " target (push-target target) "\n"
+                                                   (unlines (second checks)))))))))))))))))
 )
+;; settings lander.push names the remote; never forced. A rejected push
+;; leaves the landing in place and says so.
+(def push-target (fn (target)
+  (let ((remote (get-or (setting "lander") "push" nil)))
+    (if (if remote (not (= remote "")) #f)
+        (let ((run (git *project* (list "push" remote (str (list "refs/heads/" target ":refs/heads/" target))))))
+          (if (= (get run 'code) 0) (say (list " · pushed to " remote))
+              (say (list " · not pushed to " remote ": " (clip (text/trim (cat (get run 'out) (get run 'err))) 400)))))
+        ""))))
 (def land (fn (id)
   (let ((sub (get (st 'subs) id)))
     (let ((outcome (with-handler (* problem) (list 'failed (cat "The lander stopped: " (get problem 'message)))

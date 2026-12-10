@@ -55,6 +55,9 @@ wait_servers 1
 wait_for 'Parked\.' "$j1"
 wait_page 'Start dreaming now?'
 expect "$(page)" 'parked its handoff' "ask card"
+inbox=$(curl -s "$url/?surface=inbox&item=dream:ask")
+expect "$inbox" 'data-inbox-row="dream:ask"' "the ask in the Inbox"
+expect "$inbox" 'data-post="/api/dream-start"' "the ask's buttons in the Inbox"
 grep -q '"handoff" "Review the parser work."' "$j1" || grep -q 'Review the parser work' "$j1" || fail "handoff not kept"
 fires=$(grep -c "(fired \"Dream after a pause\"" "$j1" || true)
 sleep 2
@@ -64,6 +67,10 @@ sleep 2
 post /api/dream-start '{}'
 wait_for 'dream.requested' "$j1"
 wait_for 'Concluded the dream' "$j1"
+grep -q 'dream-pass subagents' "$j1" || fail "the dream request does not name the dream-pass passes"
+[ "$(grep -c 'Pass report:' "$j1")" -ge 6 ] || fail "the six dream-pass passes did not all report"
+grep -q 'Dream journal: six passes' "$j1" || fail "no journal from the dream branch"
+grep -q 'Decisions:' "$j1" || fail "no Decisions block from the dream branch"
 grep -q '"branch" 3' "$j1" || fail "the dream branch was not marked"
 wait_page 'The dream is done'
 expect "$(page)" 'Fall asleep…' "woke card"
@@ -92,7 +99,7 @@ grep -q 'id-floor' "$j2" || fail "ids do not continue"
 expect "$(cat "$j2")" 'dream.chapter' "morning input"
 expect "$(cat "$j2")" 'parser-choice' "memory carried"
 expect "$(cat "$j2")" 'Finish the parser' "to-do carried"
-expect "$(cat "$j2")" 'Dream journal: one decision kept' "read across chapters"
+expect "$(cat "$j2")" 'Dream journal: six passes' "read across chapters"
 # conversation ids continue after the first chapter's (#3 was the dream)
 grep -q "(conv 3 " "$j2" && fail "a conversation id was reused"
 wait_page 'Good morning: chapter 2, parser-polish'

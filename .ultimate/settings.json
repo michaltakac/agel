@@ -1,0 +1,25 @@
+{
+  "modelFamilies": {
+    "families": {
+      "lead": { "model": "claude-code/claude-opus-5-5", "thinking": "high", "color": "orange" },
+      "review": { "model": "openai-codex/gpt-6.2-astra", "thinking": "high" },
+      "fast": { "model": "openai-codex/gpt-6.2-sol" },
+      "adversarial": { "model": "claude-code/claude-opus-5-5", "thinking": "high", "color": "teal" }
+    },
+    "assign": { "preview": "fast" }
+  },
+  "isolates": {
+    "worktree": {
+      "setup": ["mkdir -p target/release && { [ -x target/release/agel-host ] || cp \"$ULTIMATE_SOURCE/target/release/agel-host\" target/release/; }"]
+    }
+  },
+  "lander": {
+    "checks": [
+      { "command": "sh ultimate/tests/names.sh", "timeout": 60 },
+      [
+        { "command": "sh ultimate/tests/web.sh", "timeout": 300 },
+        { "command": "sh ultimate/tests/pause.sh", "timeout": 300 }
+      ]
+    ]
+  }
+}

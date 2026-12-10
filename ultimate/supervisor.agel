@@ -13,13 +13,22 @@
 ;
 ;   AGEL_HOST="seeds/nim/agel host" ultimate/ultimate-supervised serve ...
 
-(def host-argv (fn () (text/split (or2 (env/get "AGEL_HOST") "target/release/agel-host") " ")))
+; ---- the host
+; The host the core runs on: the last host that passed a rebuild
+; (<home>/host-good, one argv per line), else AGEL_HOST.
+(def launch-host (fn () (text/split (or2 (env/get "AGEL_HOST") "target/release/agel-host") " ")))
+(def host-file (fn (name) (path-join *home* name)))
+(def read-host (fn (name)
+  (if (fs/exists? (host-file name)) (filter (fn (l) (not (= l ""))) (lines (fs/read (host-file name)))) nil)))
+(def host-argv (fn () (or2 (read-host "host-good") (launch-host))))
+(def write-host! (fn (name argv) (fs/write (host-file name) (cat (unlines argv) "\n"))))
 
 (def core-files (fn ()
   (map-list (fn (f) (path-join *clone* f))
             (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join *clone* "manifest")))))))
 
-(def core-argv (fn (args) (append (host-argv) (append (core-files) (cons "--" args)))))
+(def core-argv-on (fn (host args) (append host (append (core-files) (cons "--" args)))))
+(def core-argv (fn (args) (core-argv-on (host-argv) args)))
 
 (def good-dir (fn () (path-join *home* "core-good")))
 
@@ -33,10 +42,94 @@
   (each (fn (f) (fs/copy (path-join (good-dir) f) (path-join *clone* f)))
         (cons "manifest" (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join (good-dir) "manifest"))))))))
 
+(def self-test-on (fn (host) (proc/run (core-argv-on host (list "self-test")) nil nil 120000)))
 (def self-test-ok? (fn ()
-  (let ((run (proc/run (core-argv (list "self-test")) nil nil 120000)))
+  (let ((run (self-test-on (host-argv))))
     (if (= (get run 'code) 0) #t
         (begin (io/eprint (str (list "supervisor: self-test failed:\n" (clip (cat (get run 'out) (get run 'err)) 2000) "\n"))) #f)))))
+
+; ---- rebuilding the host
+; The core asks for it by writing <home>/host-swap before it exits 75 (the
+; rebuild-host tool). Which seed: ULTIMATE_HOST_KIND, else the launch host
+; (".../agel host" is the Nim seed). The source: --host-source, else
+; ULTIMATE_HOST_SOURCE, else the folder that holds the clone.
+(def dirname (fn (path) (text/join (reverse (cdr (reverse (text/split path "/")))) "/")))
+(def host-kind (fn ()
+  (or2 (env/get "ULTIMATE_HOST_KIND") (if (= (last (launch-host)) "host") "nim" "rust"))))
+(def host-source (fn ()
+  (absolute (or2 (option "--host-source") (or2 (env/get "ULTIMATE_HOST_SOURCE") (dirname *clone*))))))
+
+; each stage: (label argv timeout-ms); a candidate host is (argv stages)
+(def host-candidate (fn (gen)
+  (let ((src (host-source)) (dir (path-join *home* (str (list "hosts/" gen)))))
+    (if (= (host-kind) "nim")
+        (list (list (path-join dir "agel") "host")
+              (list (list "build" (list "nim" "c" "-d:release" "--hints:off" "--verbosity:0"
+                                        (cat "--nimcache:" (path-join *home* "hosts/nimcache"))
+                                        (cat "-o:" (path-join dir "agel")) (path-join src "seeds/nim/agel.nim")) 600000)
+                    (list "conformance" (list (path-join dir "agel") "conform" (path-join src "conformance/core")) 300000)))
+        (let ((target (path-join *home* "hosts/target")) (manifest (path-join src "Cargo.toml")))
+          (list (list (path-join dir "agel-host"))
+                (list (list "build" (list "cargo" "build" "--release" "--quiet" "-p" "agel-host" "--manifest-path" manifest "--target-dir" target) 1200000)
+                      (list "conformance" (list "cargo" "test" "--release" "--quiet" "-p" "agel-core" "--test" "conformance" "--manifest-path" manifest "--target-dir" target) 1200000)
+                      (list "install" (list "sh" "-c" (str (list "mkdir -p '" dir "' && cp '" target "/release/agel-host' '" dir "/agel-host'"))) 60000))))))))
+
+; Runs the stages, then Ultimate's self-test on the candidate. Answers nil
+; when it passes, else (stage output).
+; The language gate (extensions/reflect.agel) after the seed's own stages:
+; the other seed, Agel in Agel and the bootstrap reference, each this
+; machine has the tools for (the seed's own conformance already ran; its
+; Agel in Agel check runs here, on the candidate's source).
+(def gate-stages (fn ()
+  (filter (fn (st) (if (stage-skipped? st) #f (not (if (= (host-kind) "rust") (= (car st) "rust seed: conformance") #f))))
+          (language-stages (host-source) (path-join *home* "hosts/language-check")))))
+(def try-host (fn (host stages)
+  (if (empty? stages)
+      (let ((run (self-test-on host)))
+        (if (= (get run 'code) 0) nil (list "self-test" (cat (get run 'out) (get run 'err)))))
+      (let ((stage (car stages)))
+        (io/eprint (str (list "supervisor: host " (car stage) "\n")))
+        (fs/mkdir (path-join *home* "hosts"))
+        (let ((run (proc/run (second stage) (host-source) nil (third stage))))
+          (if (= (get run 'code) 0) (try-host host (cdr stages))
+              (list (car stage) (cat (if (get run 'timed-out) "timed out\n" "") (cat (get run 'out) (get run 'err))))))))))
+
+(def next-host-gen (fn ()
+  (+ 1 (count (if (fs/dir? (path-join *home* "hosts")) (filter (fn (f) (text->int (trim-slash f))) (fs/list (path-join *home* "hosts"))) nil)))))
+
+; Answers the note for the conversation that asked.
+(def swap-host! (fn ()
+  (fs/remove (host-file "host-swap"))
+  (let ((gen (next-host-gen)))
+    (let ((cand (host-candidate gen)))
+      (let ((failed (try-host (car cand) (append (second cand) (gate-stages)))))
+        (log-change! 'host gen (if (nil? failed) 'swapped (text-symbol (cat "refused-at-" (text/replace-all (car failed) " " "-")))) (host-diff))
+        (if (nil? failed)
+            (begin
+              (write-host! "host-previous" (host-argv))
+              (write-host! "host-good" (car cand))
+              (io/eprint (str (list "supervisor: swapped to host generation " gen " (" (host-kind) ")\n")))
+              (str (list "Host changed: the " (host-kind) " host was rebuilt from " (host-source) ", passed the conformance corpus, the language gate and the self-test, and the core restarted on it (host generation " gen ").")))
+            (begin
+              (fs/remove (path-join *home* (str (list "hosts/" gen))))   ; never ran; the number is free again
+              (io/eprint (str (list "supervisor: the new host failed at " (car failed) "; staying on the current host\n")))
+              (str (list "Host rebuild failed at " (car failed) "; the core restarted on the current host. Output:\n" (clip (second failed) 3000))))))))))
+
+; ---- the changes log (Smalltalk's changes file): one form per swap or
+; rollback in <home>/changes.agel, read by (reflect "changes").
+(def log-change! (fn (kind generation outcome what)
+  (let ((f (path-join *home* "changes.agel")))
+    (fs/write f (cat (or2 (fs/read f) "") (cat (agel/print (list (clock/epoch-ms) kind generation outcome what)) "\n"))))))
+; what changed: the core's files that differ from the known-good copy, or
+; the host source tree's uncommitted and last-commit files
+(def core-diff (fn ()
+  (if (fs/dir? (good-dir))
+      (let ((r (proc/run (list "sh" "-c" (str (list "for f in $(cat '" *clone* "/manifest') manifest; do cmp -s '" *clone* "/$f' '" (good-dir) "/$f' || echo $f; done"))) nil nil 30000)))
+        (text/join (filter (fn (l) (not (= l ""))) (lines (get r 'out))) ", "))
+      "first swap")))
+(def host-diff (fn ()
+  (let ((r (proc/run (list "sh" "-c" "{ git status --short; git log -1 --format='last commit: %h %s' 2>/dev/null; } | head -20") (host-source) nil 30000)))
+    (text/join (filter (fn (l) (not (= l ""))) (lines (get r 'out))) "; "))))
 
 (def backup-journal (fn ()
   (let ((dir (path-join *home* "backups")) (journal (path-join *home* "journal.agel")))
@@ -50,21 +143,28 @@
 
 ; note: what the restarted core tells the conversation that asked for the swap.
 (def supervise (fn (args generation failures note)
-  (let ((code (proc/exec (core-argv (if note (append args (list "--swap-note" note)) args)) nil)))
+  (let ((code (proc/exec (core-argv (append (if note (append args (list "--swap-note" note)) args) (list "--generation" (int->text generation)))) nil)))
     (if (= code 0) 0
+        (if (if (= code 75) (fs/exists? (host-file "host-swap")) #f)
+            (supervise args generation 0 (swap-host!))
         (if (= code 75)
             (if (self-test-ok?)
-                (begin (snapshot-core) (backup-journal)
+                (begin (log-change! 'core (+ generation 1) 'swapped (core-diff)) (snapshot-core) (backup-journal)
                        (io/eprint (str (list "supervisor: swapped to core generation " (+ generation 1) "\n")))
                        (supervise args (+ generation 1) 0 "Build changed: the core restarted on its current source."))
-                (begin (restore-core)
+                (begin (log-change! 'core (+ generation 1) 'rolled-back (core-diff)) (restore-core)
                        (io/eprint "supervisor: the new core failed its self-test; rolled back to the last good core\n")
                        (supervise args generation failures "Build rolled back: the new core failed its self-test, so the last good core was restored over the source and restarted.")))
             (if (< failures 3)
                 (begin (io/eprint (str (list "supervisor: core exited " (text-of code) "; restarting\n")))
                        (clock/sleep-ms (* 500 (pow2 failures)))
                        (supervise args generation (+ failures 1) nil))
-                (begin (io/eprint "supervisor: the core keeps failing; stopping\n") 1)))))))
+                ; a rebuilt host that keeps failing: back to the one before it
+                (if (read-host "host-previous")
+                    (begin (write-host! "host-good" (read-host "host-previous")) (fs/remove (host-file "host-previous"))
+                           (io/eprint "supervisor: the core keeps failing on the rebuilt host; back to the previous host\n")
+                           (supervise args generation 0 "Host rolled back: the core kept failing on the rebuilt host, so it restarted on the previous one."))
+                    (begin (io/eprint "supervisor: the core keeps failing; stopping\n") 1)))))))))
 
 (def main (fn (args)
   (def *options* (parse-options args (dict)))

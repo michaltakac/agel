@@ -692,9 +692,36 @@
             (meta-parameters (car tail) (dict))
             (cons 'begin (cdr tail))
             environment))))
+  ; (eval x): x's value is read as code and evaluated in the interpreter's
+  ; base environment, so the caller's local bindings are not visible. A value
+  ; that is not code (a function, a map, a metacircular closure) is a type
+  ; condition, as in the seed.
+  (def meta-code?
+    (fn (value)
+      (if (= value nil) #t
+          (if (= (type-of value) 'list)
+              (if (= (car value) 'meta/closure) #f
+                  (if (= (car value) 'meta/analyzed) #f (meta-code-list? value)))
+              (if (= (type-of value) 'int) #t
+                  (if (= (type-of value) 'bool) #t
+                      (if (= (type-of value) 'string) #t
+                          (= (type-of value) 'symbol))))))))
+  (def meta-code-list?
+    (fn (values)
+      (if (= values nil) #t
+          (if (meta-code? (car values)) (meta-code-list? (cdr values)) #f))))
+  (def meta-check-code
+    (fn (value)
+      (if (meta-code? value) value
+          (signal 'type "eval expects a value that is code" value))))
+  (def meta-eval-form
+    (fn (tail environment)
+      (meta-eval
+        (meta-check-code (meta-eval (car (meta-require-arity tail 1)) environment))
+        (meta-base-env))))
   (def meta-forms
     (dict 'quote meta-quote 'if meta-if 'begin meta-sequence
-          'let meta-let 'fn meta-fn))
+          'let meta-let 'fn meta-fn 'eval meta-eval-form))
 
   ; Analysis performs syntax work once, producing reusable Agel closures.
   ; Execution still checks names, arity, arithmetic, authority and resources.
@@ -779,9 +806,16 @@
         (fn (environment)
           (meta-apply (operator environment) (meta-execute-list arguments environment))))))
 
+  (def meta-analyze-eval
+    (fn (tail)
+      (let ((plan (meta-analyze-expression (car (meta-require-arity tail 1)))))
+        (fn (environment)
+          (meta-eval (meta-check-code (plan environment)) (meta-base-env))))))
+
   (def meta-analyzers
     (dict 'quote meta-analyze-quote 'if meta-analyze-if
-          'begin meta-analyze-sequence 'let meta-analyze-let 'fn meta-analyze-fn))
+          'begin meta-analyze-sequence 'let meta-analyze-let 'fn meta-analyze-fn
+          'eval meta-analyze-eval))
 
   (def meta-analyze
     (fn (expression)

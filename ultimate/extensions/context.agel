@@ -1,19 +1,268 @@
-; context: what the model saw before a conversation's first input — a quiet
-; header naming the agent, its model and tools, with the full system prompt
-; one click away.
-(defextension "context" "What the model sees: agent, model, tools and the system prompt, above each conversation." #t)
+; context: what the model saw (the original's context extension).
+;
+; A quiet header above a conversation's first input names the agent, its
+; model and the estimated tokens, and opens to the system prompt section by
+; section, the tools and the context injected before the input (the memory
+; brief, a compaction summary), each with its tokens and share. Tokens are
+; estimated as Pi does: 3.5 characters per token.
+;
+; Each top-level conversation keeps the prompts it ran with ('ctx-prompt,
+; only when one changed); a change mid-conversation is a one-line marker,
+; Reloaded (an extension or settings reload), Restarted (the host started
+; again) or system prompt, that opens to the sections and tools added,
+; changed or removed with their token deltas and a line diff. The pinned
+; prompt at the top of a top-level conversation shows the prompt it runs
+; with now; the first one it saw is the baseline, a later change lights it
+; up ("1 section changed · +4") with the changes since the baseline, and
+; Dismiss makes the current prompt the new baseline.
+(defextension "context" "What the model saw: the system prompt by section, tools and injected context with tokens; prompt changes and the pinned prompt." #t)
 
-(def context-header (fn (c)
+(def ctx-max (fn (a b) (if (< a b) b a)))
+(def ctx-min (fn (a b) (if (< a b) a b)))
+(def ctx-tokens (fn (t) (/ (+ (* 2 (size t)) 6) 7)))
+
+; ---- the prompt as (kind label text) items
+
+(def ctx-section-label (fn (name head)
+  (let ((at (text/find head "path=\"" 0)))
+    (if (nil? at) name
+        (let ((end (text/find head "\"" (+ at 6)))) (cat name (cat " · " (text-slice head (+ at 6) (or2 end (size head))))))))))
+(def ctx-sections-loop (fn (t i acc)
+  (let ((open (text/find t "<" i)))
+    (if (nil? open) (reverse acc)
+        (let ((gt (text/find t ">" open)))
+          (if (nil? gt) (reverse acc)
+              (let ((head (text-slice t (+ open 1) gt)))
+                (let ((name (let ((sp (text/find head " " 0))) (if sp (text-slice head 0 sp) head))))
+                  (let ((close (if (= name "") nil (text/find t (str (list "</" name ">")) gt))))
+                    (if (nil? close) (ctx-sections-loop t (+ gt 1) acc)
+                        (let ((end (+ close (+ (size name) 3))))
+                          (ctx-sections-loop t end (cons (list 'section (ctx-section-label name head) (text-slice t open end)) acc)))))))))))))
+
+(def ctx-items-now (fn (c)
   (let ((agent (agent-def (conv-field c 'agent))))
-    (str (list "<div class=\"context-head\">" (e (get agent "name")) " · " (e (model-label (conv-model-full c)))
-               " · " (count (agent-tools agent)) " tools · system prompt " (kilo (size (system-prompt c))) "B"
-               " · <a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"context\">show</a></div>")))))
+    (let ((names (agent-tools agent)))
+      (let ((docs (tool-docs names)))
+        (append (map-list (fn (s) (if (= (second s) "tools") (list 'section "tools" (text/replace-all (third s) docs "")) s))
+                          (ctx-sections-loop (system-prompt c) 0 nil))
+                (filter some? (map-list (fn (n) (let ((tool (get *tools* n))) (if tool (list 'tool n (get tool 'doc)) nil))) names))))))))
 
-(defheader context-header)
+;; Cached per conversation while nothing moved.
+(def *ctx-cache* (dict))
+(def ctx-items (fn (c)
+  (let ((key (list *seq* *settings-gen* (count *tool-order*))) (hit (get *ctx-cache* c)))
+    (if (if hit (= (car hit) key) #f) (second hit)
+        (let ((v (with-handler (* p) nil (ctx-items-now c))))
+          (def *ctx-cache* (assoc *ctx-cache* c (list key v)))
+          v)))))
 
+(def ctx-injected (fn (c)
+  (let ((first (find-first (fn (en) (= (entry-role en) 'user)) (entries-of c))) (comp (conv-field c 'compacted)))
+    (filter some?
+      (list (if first (let ((t (text-of (car (entry-payload first)))))
+                        (if (starts-with? t "<project_memory")
+                            (let ((end (text/find t "</project_memory>" 0))) (list 'injected "Memory brief" (text-slice t 0 (if end (+ end 17) (size t)))))
+                            nil))
+                nil)
+            (if (= (type-of comp) 'list) (list 'injected "Compaction summary" (text-of (second comp))) nil))))))
+
+; ---- versions, the baseline, changes
+
+(defrecord 'ctx-prompt (fn (args)
+  (let ((c (car args)) (versions (or2 (st 'ctx-versions) (dict))))
+    (set-st 'ctx-versions (assoc versions c (append (get-or versions c nil) (list (list (second args) (third args) (fourth args)))))))))
+(defrecord 'ctx-seen (fn (args) (set-st 'ctx-seen (assoc (or2 (st 'ctx-seen) (dict)) (car args) (second args)))))
+
+(def ctx-versions (fn (c) (get-or (or2 (st 'ctx-versions) (dict)) c nil)))
+(def ctx-baseline (fn (c) (get-or (or2 (st 'ctx-seen) (dict)) c 0)))
+(def ctx-top? (fn (c) (if (nil? (conv-field c 'owner)) (not (= (conv-field c 'kind) 'root)) #f)))
+
+(def ctx-find (fn (items kind label) (find-first (fn (x) (if (= (car x) kind) (= (second x) label) #f)) items)))
+;; (kind label old-text new-text) for each item added, changed or removed
+(def ctx-diff (fn (old new)
+  (append (filter some? (map-list (fn (x) (let ((was (ctx-find old (car x) (second x))))
+                                            (if (nil? was) (list (car x) (second x) nil (third x))
+                                                (if (= (third was) (third x)) nil (list (car x) (second x) (third was) (third x))))))
+                                  new))
+          (filter some? (map-list (fn (x) (if (nil? (ctx-find new (car x) (second x))) (list (car x) (second x) (third x) nil) nil)) old)))))
+(def ctx-delta (fn (d) (sum (map-list (fn (x) (- (ctx-tokens (or2 (fourth x) "")) (ctx-tokens (or2 (third x) "")))) d))))
+(def ctx-signed (fn (n) (if (= n 0) "±0" (if (< 0 n) (cat "+" (kilo n)) (cat "−" (kilo (- 0 n)))))))
+(def ctx-plural (fn (n word) (say (list n " " word (if (= n 1) "" "s")))))
+(def ctx-counts (fn (d)
+  (let ((s (count (filter (fn (x) (= (car x) 'section)) d))) (t (count (filter (fn (x) (= (car x) 'tool)) d))))
+    (text/join (filter (fn (x) (not (= x ""))) (list (if (< 0 s) (cat (ctx-plural s "section") " changed") "") (if (< 0 t) (cat (ctx-plural t "tool") " changed") ""))) " · "))))
+
+; Before each input of a top-level conversation: a prompt that changed is
+; kept, and a marker goes into the transcript (not to the model).
+(on 'input (fn (c)
+  (if (ctx-top? c)
+      (let ((items (ctx-items c)) (versions (ctx-versions c)))
+        (if (nil? items) nil
+            (let ((prev (if (empty? versions) nil (last versions))))
+              (if (if prev (= (car prev) items) #f) nil
+                  (begin
+                    (commit (list 'ctx-prompt c items *boot-us* *settings-gen*))
+                    (if (nil? prev) nil
+                        (let ((d (ctx-diff (car prev) items)))
+                          (add-entry c 'ctx-change (list (if (not (= (second prev) *boot-us*)) "Restarted" (if (not (= (third prev) *settings-gen*)) "Reloaded" "system prompt"))
+                                                         (- (count versions) 1) (count versions))))))))))
+      nil)))
+
+; ---- HTML
+
+(def ctx-line-diff (fn (old new)
+  (let ((a (lines (or2 old ""))) (b (lines (or2 new ""))))
+    (str (list "<pre class=\"out diff\">"
+               (str (map-list (fn (l) (str (list "<span class=\"del\">- " (e l) "</span>\n"))) (filter (fn (l) (not (member? l b))) a)))
+               (str (map-list (fn (l) (str (list "<span class=\"add\">+ " (e l) "</span>\n"))) (filter (fn (l) (not (member? l a))) b)))
+               "</pre>")))))
+(def ctx-diff-html (fn (d)
+  (if (empty? d) "<div class=\"ctx-empty\">Nothing the model sees changed.</div>"
+      (str (map-list (fn (x)
+                       (let ((delta (- (ctx-tokens (or2 (fourth x) "")) (ctx-tokens (or2 (third x) "")))))
+                         (str (list "<details class=\"ctx-row\"><summary><span class=\"ctx-name\">" (if (= (car x) 'tool) "tool " "") (e (second x)) "</span>"
+                                    "<span class=\"ctx-hint\">" (if (nil? (third x)) "added" (if (nil? (fourth x)) "removed" "changed")) "</span>"
+                                    "<span class=\"ctx-amt\">" (ctx-signed delta) "</span></summary>"
+                                    (if (if (third x) (fourth x) #f) (ctx-line-diff (third x) (fourth x))
+                                        (str (list "<pre class=\"out\">" (e (or2 (fourth x) (third x))) "</pre>")))
+                                    "</details>"))))
+                     d)))))
+
+(def ctx-percent (fn (part total) (if (< 0 total) (say (list (if (< 0 part) (ctx-max 1 (/ (+ (* part 100) (/ total 2)) total)) 0) "%")) "")))
+(def ctx-part (fn (title tone items total)
+  (if (empty? items) ""
+      (let ((tokens (sum (map-list (fn (x) (ctx-tokens (third x))) items))))
+        (str (list "<div class=\"ctx-part\"><div class=\"ctx-part-head\"><span class=\"ctx-tone " tone "\"></span><span class=\"section-label\">" title "</span>"
+                   "<span class=\"ctx-hint\">" (ctx-plural (count items) (if (= tone "tools") "tool" (if (= tone "prompt") "section" "part"))) "</span>"
+                   "<span class=\"ctx-amt\">" (kilo tokens) "</span><span class=\"ctx-pct\">" (ctx-percent tokens total) "</span></div>"
+                   (str (map-list (fn (x) (let ((n (ctx-tokens (third x))))
+                                            (str (list "<details class=\"ctx-row\"><summary><span class=\"ctx-name\">" (e (second x)) "</span>"
+                                                       "<span class=\"ctx-hint\">" (e (cut (text/trim (first-line (if (= (car x) 'section) (text-after-line (third x)) (third x)))) 90)) "</span>"
+                                                       "<span class=\"ctx-meter\"><span class=\"" tone "\" style=\"width:" (ctx-percent n total) "\"></span></span>"
+                                                       "<span class=\"ctx-amt\">" (kilo n) "</span></summary><pre class=\"out\">" (e (third x)) "</pre></details>"))))
+                                  items))
+                   "</div>"))))))
+
+(def ctx-totals (fn (c items)
+  (let ((sections (filter (fn (x) (= (car x) 'section)) items)) (tools (filter (fn (x) (= (car x) 'tool)) items)) (injected (ctx-injected c)))
+    (list sections tools injected
+          (sum (map-list (fn (x) (ctx-tokens (third x))) sections)) (sum (map-list (fn (x) (ctx-tokens (third x))) tools)) (sum (map-list (fn (x) (ctx-tokens (third x))) injected))))))
+(def ctx-body-html (fn (c items)
+  (let ((t (ctx-totals c items)))
+    (let ((total (+ (nth t 3) (+ (nth t 4) (nth t 5)))))
+      (str (list "<div class=\"ctx-body\">" (ctx-part "System prompt" "prompt" (car t) total) (ctx-part "Tools" "tools" (second t) total)
+                 (ctx-part "Injected context" "injected" (third t) total) "</div>"))))))
+(def ctx-breakdown-html (fn (c items label extra open)
+  (let ((t (ctx-totals c items)))
+    (let ((tp (nth t 3)) (tt (nth t 4)) (ti (nth t 5)))
+      (let ((total (+ tp (+ tt ti))) (name (or2 (conv-field c 'agent) "ultimate")))
+        (str (list "<details class=\"ctx-header\" data-context-header=\"" label "\"" (if open " open" "") ">"
+                   "<summary>" (agent-mark name 'sm nil) "<span class=\"ctx-agent\">@" (e name) "</span>"
+                   "<span class=\"ctx-model\">" (e (with-handler (* p) *model* (model-label (conv-model-full c)))) "</span>"
+                   "<span class=\"ctx-total\">≈ " (kilo total) " tokens</span>" extra
+                   "<span class=\"ctx-bar\">"
+                   (if (< 0 tp) (say (list "<span class=\"prompt\" style=\"width:" (ctx-percent tp total) "\"></span>")) "")
+                   (if (< 0 tt) (say (list "<span class=\"tools\" style=\"width:" (ctx-percent tt total) "\"></span>")) "")
+                   (if (< 0 ti) (say (list "<span class=\"injected\" style=\"width:" (ctx-percent ti total) "\"></span>")) "")
+                   "</span></summary>" (ctx-body-html c items) "</details>")))))))
+
+; The header above the first input: the first prompt this conversation ran
+; with, else the one it would run with now.
+(def ctx-start-html (fn (c)
+  (let ((versions (ctx-versions c)))
+    (let ((items (if (empty? versions) (ctx-items c) (car (car versions)))))
+      (if (nil? items) "" (ctx-breakdown-html c items "start" "" #f))))))
+
+;; The pin is the bar at the top of a top-level conversation (web.agel's
+;; render-agent-bar): it opens to the prompt now, and lights up with the
+;; changes since the baseline.
+(def ctx-pin-diff (fn (c)
+  (if (not (ctx-top? c)) nil
+      (let ((versions (ctx-versions c)) (items (ctx-items c)))
+        (if (if (empty? versions) #t (nil? items)) nil
+            (ctx-diff (car (nth versions (ctx-min (ctx-baseline c) (- (count versions) 1)))) items))))))
+(def ctx-pin-extra (fn (c)
+  (let ((d (ctx-pin-diff c)))
+    (if (if (nil? d) #t (empty? d)) "" (str (list "<span class=\"ctx-changed\">" (e (ctx-counts d)) " · " (ctx-signed (ctx-delta d)) "</span>"))))))
+(def ctx-pin-body (fn (c)
+  (let ((d (ctx-pin-diff c)) (items (ctx-items c)))
+    (str (list (if (if (nil? d) #t (empty? d)) ""
+                   (str (list "<div class=\"ctx-pinned\"><div class=\"section-label\">Changed since you last looked</div>" (ctx-diff-html d)
+                              "<button class=\"btn ghost\" data-post=\"/api/context-dismiss\" data-arg-conversation=\"" c "\">Dismiss</button></div>")))
+               (if (nil? items) "" (ctx-body-html c items)))))))
+(defaction "context-dismiss" (fn (body page)
+  (let ((c (text->int (text-of (arg body "conversation")))))
+    (if (if c (conv-exists? c) #f)
+        (let ((n (count (ctx-versions c)))) (if (< 0 n) (commit (list 'ctx-seen c (- n 1))) nil))
+        nil))))
+
+(defrole 'ctx-change (fn (c entry)
+  (let ((p (entry-payload entry)) (versions (ctx-versions c)))
+    (let ((old (nth versions (second p))) (new (nth versions (third p))))
+      (if (if old new #f)
+          (let ((d (ctx-diff (car old) (car new))))
+            (str (list "<details class=\"entry ctx-change\"" (attr "id" (say (list "b" (entry-id entry)))) "><summary class=\"divider\">" (e (car p)) " · " (e (ctx-counts d)) " · " (ctx-signed (ctx-delta d)) "</summary>"
+                       (ctx-diff-html d) "</details>")))
+          "")))))
+
+(defcss ".ctx-header{font-family:var(--font-mono);font-size:11px;color:var(--muted-foreground);border:1px solid var(--border);border-radius:8px;margin-bottom:6px}
+.ctx-header>summary{display:flex;align-items:center;gap:8px;height:28px;padding:0 10px;cursor:pointer;list-style:none}
+.ctx-agent{font-family:var(--font-sans);font-size:12px;font-weight:600;color:var(--foreground)}
+.ctx-total{margin-left:auto;font-variant-numeric:tabular-nums}
+.ctx-bar{display:flex;height:4px;width:64px;overflow:hidden;border-radius:9999px;background:var(--muted)}
+.ctx-bar .prompt,.ctx-meter .prompt,.ctx-tone.prompt{background:color-mix(in oklab,var(--brand) 70%,transparent)}
+.ctx-bar .tools,.ctx-meter .tools,.ctx-tone.tools{background:color-mix(in oklab,var(--brand) 35%,transparent)}
+.ctx-bar .injected,.ctx-meter .injected,.ctx-tone.injected{background:color-mix(in oklab,var(--muted-foreground) 45%,transparent)}
+.ctx-part-head{display:flex;align-items:baseline;gap:8px;padding:10px 12px 4px}
+.ctx-tone{width:8px;height:8px;border-radius:2px}
+.ctx-amt{margin-left:auto;color:var(--foreground);font-variant-numeric:tabular-nums}
+.ctx-pct{width:36px;text-align:right}
+.ctx-row>summary{display:flex;align-items:center;gap:8px;height:24px;padding:0 12px;cursor:pointer;list-style:none}
+.ctx-row>summary:hover{background:var(--accent)}
+.ctx-name{width:11rem;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--foreground)}
+.ctx-hint{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.7}
+.ctx-meter{display:block;height:4px;width:64px;overflow:hidden;border-radius:9999px;background:var(--muted)}.ctx-meter span{display:block;height:100%}
+.ctx-row pre.out{margin:4px 12px 8px;max-height:24rem;overflow:auto}
+.ctx-changed{color:var(--brand)}
+.ctx-pinned{padding:4px 0 8px;border-bottom:1px solid var(--border)}.ctx-pinned .section-label{display:block;padding:8px 12px 4px}.ctx-pinned .btn{margin:6px 12px 0}\n.agent-bar details>summary{list-style:none;cursor:pointer}.agent-bar details[open] .ctx-chev{transform:rotate(90deg)}.agent-bar .ctx-body{max-height:60vh;overflow:auto;border-top:1px solid var(--border)}
+.ctx-empty{padding:4px 12px;opacity:.7}
+.ctx-change>summary{cursor:pointer;list-style:none}")
+
+(defheader ctx-start-html)
+
+;; The whole prompt as text, from the palette.
 (defdialog "context" (fn (page)
   (let ((c (get page 'view)))
     (dialog-frame "dialog?name=" "What the model sees" (cat "#" (cat (int->text c) (cat " · " (conv-title c))))
                   (str (list "<pre class=\"context-pre\">" (e (system-prompt c)) "</pre>"))
                   ""))))
-(defcss ".context-head{font-size:12px;color:var(--muted-foreground);text-align:center;margin:6px 0 14px} .context-pre{max-height:60vh;overflow:auto;white-space:pre-wrap;font:12px/1.5 var(--font-mono);background:var(--terminal);padding:10px;border-radius:8px} .dialog:has(.context-pre){width:820px}")
+(defcss ".context-pre{max-height:60vh;overflow:auto;white-space:pre-wrap;font:12px/1.5 var(--font-mono)}")
+;; A response that rebuilt the prompt cache gets a quiet amber line above it,
+;; as the original's: what it wrote fresh, what it still read of the prompt
+;; before, and why. A call rebuilt it when it read less than half the previous
+;; call's prompt from the cache and wrote at least 5000 tokens fresh; the
+;; cause is a system prompt change, else a model switch, else an expired
+;; cache (5 minutes idle), else earlier context changed. Compaction rebuilds
+;; on purpose and starts over.
+(def cache-busts (fn (c)
+  (let ((steps (or2 (conv-field c 'usage-steps) nil)) (cut-at (let ((k (conv-field c 'compacted))) (if (= (type-of k) 'list) (car k) (if (= (type-of k) 'int) k -1)))))
+    (car (fold (fn (acc s)
+                 (let ((prev (second acc)) (out (car acc)))
+                   (if (if prev (< 0 (+ (fourth s) (fifth s) (nth s 5))) #f)
+                       (let ((before (+ (fourth prev) (fifth prev) (nth prev 5))) (written (+ (fourth s) (nth s 5))) (gap (- (or2 (second s) 0) (or2 (second prev) 0))))
+                         (if (if (< (* 2 (fifth s)) before) (if (<= 5000 written) (not (if (<= (car prev) cut-at) (< cut-at (car s)) #f)) #f) #f)
+                             (list (assoc out (car s) (list written (fifth s) before gap
+                                                            (if (< (nth prev 6) (nth s 6)) "after the system prompt change"
+                                                                (if (not (= (third prev) (third s))) "after a model switch"
+                                                                    (if (< 300000 gap) (cat "expired after " (cat (fmt-duration gap) " idle")) "earlier context changed")))))
+                                   s)
+                             (list out s)))
+                       (list out (if (< 0 (+ (fourth s) (fifth s) (nth s 5))) s prev)))))
+               (list (dict) nil) steps)))))
+(defabove (fn (c entry)
+  (let ((b (get-or (cache-busts c) (entry-id entry) nil)))
+    (if (nil? b) ""
+        (str (list "<div data-cache-rebuilt=\"" (entry-id entry) "\" class=\"cache-rebuilt\"><span>⛁ cache rebuilt · " (kilo (car b)) " written · " (kilo (second b)) " of " (kilo (third b)) " read · " (e (fifth b)) "</span></div>"))))))
+(defcss ".cache-rebuilt{display:flex;align-items:center;gap:12px;font-family:var(--font-mono,monospace);font-size:11px;color:color-mix(in oklab,var(--color-warning,#d97706) 80%,transparent)}
+.cache-rebuilt::before,.cache-rebuilt::after{content:'';height:1px;flex:1;background:color-mix(in oklab,var(--color-warning,#d97706) 25%,transparent)}
+.cache-rebuilt>span{max-width:85%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}")

@@ -34,7 +34,9 @@
       (let ((l (net/listen port))) (if l l (listen-from (+ port 1) last))))))
 
 (def load-static (fn ()
-  (def *static* (dict "/ui.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/ui.css")))
+  (def *static* (dict "/ref.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/ref.css")))
+                       "/diffs.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/diffs.css")))
+                      "/ui.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/ui.css")))
                       "/ui.js" (list "text/javascript; charset=utf-8" (fs/read (path-join *clone* "web/ui.js")))
                       "/favicon.svg" (list "image/svg+xml" (favicon))
                       "/ext.js" (list "text/javascript; charset=utf-8" (text/join *client-js* "\n"))
@@ -113,7 +115,7 @@
 
 (def drop-conn (fn (h)
   (let ((page (get (get *conns* h) 'page)))
-    (if page (def *pages* (dissoc *pages* page)) nil)
+    (if page (begin (def *pages* (dissoc *pages* page)) (fire 'pages page)) nil)
     (def *conns* (dissoc *conns* h))
     (net/close h))))
 
@@ -171,7 +173,7 @@
   (let ((method (get request 'method)) (path (get request 'path)))
     (if (not (admitted? request)) (json-response 403 (dict "error" "Forbidden"))
     (if (has-key? *static* path) (let ((s (get *static* path))) (response 200 (car s) (second s) "Cache-Control: max-age=3600\r\n"))
-    (if (= path "/") (or2 (query-page request) (html-response (render-page (page-from-query (start-page request) (get request 'query)))))
+    (if (= path "/") (or2 (query-page request) (html-response (page-html request)))
     (if (= path "/events") (open-stream h request)
     (if (= path "/api/state") (json-response 200 (state-summary))
     (if (if (= method "GET") (has-key? *ext-routes* path) #f) ((get *ext-routes* path) request)
@@ -196,14 +198,17 @@
   (let ((c (text->int (get-or q "conversation" ""))) (s (get-or q "surface" nil)))
     (fields page (list 'view (if (if c (conv-exists? c) #f) c (or2 (get page 'view) *standing*))
                        'surface (if s s (if c "agent" (or2 (get page 'surface) "agent")))
-                       'panel (or2 (get page 'panel) "todos")
+                       'item (get-or q "item" nil)
+                       'panel (or2 (get-or q "panel" nil) (or2 (get page 'panel) "todos"))
                        'target (or2 (get page 'target) "normal")
                        'dialog (if (has-key? page 'dialog) (get page 'dialog) (default-dialog)))))))
 
 (def open-stream (fn (h request)
   (def *next-page* (+ *next-page* 1))
   (let ((id *next-page*))
-    (let ((page (fields (page-from-query (start-page request) (get request 'query)) (list 'id id 'conn h 'sent (dict) 'blocks nil 'mainkey nil 'version -1))))
+    (let ((page (fields (page-from-query (start-page request) (get request 'query))
+                        (list 'id id 'conn h 'sent (dict) 'blocks nil 'mainkey nil 'version -1
+                              'login (header request "tailscale-user-login") 'uname (header request "tailscale-user-name")))))
       (def *pages* (assoc *pages* id page))
       (def *conns* (assoc *conns* h (assoc (get *conns* h) 'page id)))
       (net/send h (sse-head))
@@ -211,6 +216,7 @@
       ; The page was just rendered for GET /; remember it as sent so the
       ; first push carries only what changed since.
       (def *pages* (assoc *pages* id (fields (second (full-patches page)) (list 'version *commits* 'lv (live-version)))))
+      (fire 'pages id)
       'stream))))
 
 (def set-page (fn (page key value)
@@ -223,6 +229,16 @@
 ; fields for the person asking; otherwise the defaults.
 (def *start-page-fns* nil)
 (def defstartpage (fn (f) (def *start-page-fns* (append *start-page-fns* (list (owned f))))))
+;; GET / reuses a render while nothing it shows can have moved: the same
+;; query and start page, journal, settings, commits and live text, within
+;; the same second (the token rate and relative times change no faster).
+(def *page-cache* (list nil ""))
+(def page-html (fn (request)
+  (let ((page (fields (page-from-query (start-page request) (get request 'query))
+                      (list 'login (header request "tailscale-user-login") 'uname (header request "tailscale-user-name")))))
+    (let ((key (list page *seq* *settings-gen* *commits* (live-version) (/ (clock/epoch-ms) 1000))))
+      (if (= (car *page-cache*) key) (second *page-cache*)
+          (let ((html (render-page page))) (def *page-cache* (list key html)) html))))))
 (def start-page (fn (request)
   (let ((fs (live-fns *start-page-fns*)))
     (if (empty? fs) (dict)
@@ -286,7 +302,8 @@
                                        'statusbar (render-statusbar) "statusbar")
                                'panel (render-panel page) "panel")
                        'dialog (render-dialog page) "dialog")))
-      (title-patch (main-patches acc))))))
+      (let ((acc (region acc 'overlays (render-overlays page) "overlays")))
+      (title-patch (main-patches acc)))))))
 
 (def title-patch (fn (acc)
   (let ((title (page-title (second acc))))
@@ -294,7 +311,11 @@
         (list (cons (patch "title" "" title) (car acc))
               (assoc (second acc) 'sent (assoc (get (second acc) 'sent) 'title title)))))))
 
-(def mainkey (fn (page) (list (get page 'surface) (get page 'view) (get page 'target))))
+;; what the Review surface shows besides the diff itself
+(def review-key (fn (page) (list (get page 'comments) (get page 'review-writing) (get page 'review-note) (get page 'review-noting) (get page 'review-to) (get page 'review-sent) (choice "review-layout" "split"))))
+;; a rewind re-folds the transcript, so it renders the main view again
+(def mainkey (fn (page) (list (get page 'surface) (get page 'view) (get page 'target) (get page 'item)
+                              (let ((v (get page 'view))) (if (if (= (type-of v) 'int) (conv-exists? v) #f) (conv-field v 'rewound) nil)))))
 
 (def main-patches (fn (acc)
   (let ((page (second acc)))
@@ -305,7 +326,8 @@
                                    'blocks (if (= (get page 'surface) "agent") (map-list (fn (b) (list (car b) (second b))) (conv-blocks c)) nil)
                                    'open (if (= (get page 'surface) "agent") (fold (fn (m b) (if (block-open? c b) (assoc m (car b) (block-html c b)) m)) (dict) (conv-blocks c)) (dict))
                                    'sent (fields (get page 'sent) (list 'live (if (= (get page 'surface) "agent") (render-live c) nil)
-                                                                        'head nil 'composer nil 'headers (if (= (get page 'surface) "agent") (render-conv-headers c) nil) 'surface-html html))))))
+                                                                        'head nil 'composer nil 'headers (if (= (get page 'surface) "agent") (render-conv-headers c) nil) 'surface-html html
+                                                                        'review-key (if (= (get page 'surface) "review") (review-key page) nil)))))))
         (if (= (get page 'surface) "agent")
             (let ((c (get page 'view)))
               (transcript-patches (region (region (region (region acc 'head (render-head c) "conv-head")
@@ -313,7 +335,13 @@
                                                   'composer (render-composer c page) "composer-wrap")
                                           'live (render-live c) "live")
                                   c))
-            (if (= (get page 'surface) "review") acc
+            (if (= (get page 'surface) "review")
+                ; git runs only when what the page shows of the review changed
+                (let ((key (review-key page)))
+                  (if (= key (get (get page 'sent) 'review-key)) acc
+                      (let ((html (render-main page)))
+                        (list (cons (patch "replace" "main" html) (car acc))
+                              (assoc page 'sent (fields (get page 'sent) (list 'review-key key 'surface-html html)))))))
                 (let ((html (render-main page)))
                   (if (= html (get (get page 'sent) 'surface-html)) acc
                       (list (cons (patch "replace" "main" html) (car acc))
@@ -350,8 +378,12 @@
 (def page-conv (fn (body page) (or2 (arg-int body "conversation") (or2 (get page 'view) *standing*))))
 
 (def onboarding-prompt (fn ()
-  (str (list "[onboarding] The user just opened Ultimate in " (basename *project*)
-             ". Read the how-ultimate-works skill and walk them through it."))))
+  (let ((model (conv-model *standing*)))
+    (str (list "[onboarding] The user just opened Ultimate in " (basename *project*)
+               ". Read the how-ultimate-works skill and walk them through it.\n"
+               "Project: " (basename *project*) "\nPath: " *project* "\n"
+               "Model: " (if (= model "") "default" model) " (context window " (context-window model) " tokens)\n"
+               "Git repository: " (if (fs/exists? (path-join *project* ".git")) "yes" "no"))))))
 
 (def start-onboarding (fn ()
   (choose! "onboarded" #t)
@@ -381,25 +413,40 @@
                              (if t (input *standing* (say (list (if (= (get t 'owner) 'user) "Help me with to-do #" "Work on to-do #") (get t 'id) ": " (get t 'text)))) nil))
   (if (= name "automation-run") (let ((a (find-first (fn (a) (= (get a "name") (arg body "name"))) (automations)))) (if a (fire! a (clock/epoch-ms)) nil))
   (if (= name "automation-toggle") (let ((key (cat "automation-off:" (arg body "name")))) (choose! key (not (choice key #f))))
-  (if (= name "review-line") (set-page page 'comments (append (or2 (get page 'comments) nil) (list (list (arg body "file") (arg-int body "line") (or2 (text/trim (text-of (or2 (arg body "text") ""))) "(no text)")))))
-  (if (= name "review-discard") (set-page page 'comments nil)
-  (if (= name "review-send") (begin (input (or2 (arg-int body "to") *standing*)
-                                           (str (list "Review comments:\n" (unlines (map-list (fn (cm) (say (list "- " (car cm) ":" (second cm) " — " (third cm)))) (get page 'comments))))))
-                                    (set-page page 'comments nil))
+  (if (= name "review-write") (if (if (arg body "file") (arg-int body "start") #f)
+                                  (set-page page 'review-writing (list (arg body "file") (arg-int body "start") (max2 (arg-int body "start") (or2 (arg-int body "end") (arg-int body "start"))) (if (= (arg body "side") "old") "old" "new") (arg body "id")))
+                                  nil)
+  (if (= name "review-cancel") (set-page page 'review-writing nil)
+  (if (= name "review-line") (review-save! body page)
+  (if (= name "review-edit") (let ((cm (find-first (fn (cm) (= (get cm 'id) (arg body "id"))) (or2 (get page 'comments) nil))))
+                               (if cm (set-page page 'review-writing (list (get cm 'file) (get cm 'start) (get cm 'end) (get cm 'side) (get cm 'id))) nil))
+  (if (= name "review-delete") (set-page page 'comments (filter (fn (cm) (not (= (get cm 'id) (arg body "id")))) (or2 (get page 'comments) nil)))
+  (if (= name "review-note") (set-page page 'review-note (text/trim (text-of (or2 (arg body "text") ""))))
+  (if (= name "review-noting") (set-page page 'review-noting #t)
+  (if (= name "review-to") (set-page page 'review-to (arg-int body "to"))
+  (if (= name "review-discard") (begin (set-page page 'comments nil) (set-page page 'review-note nil) (set-page page 'review-noting nil))
+  (if (= name "review-send") (review-send! body page)
+  (if (= name "review-sent-close") (set-page page 'review-sent nil)
       (if (has-key? *ext-actions* name) ((get *ext-actions* name) body page)
-      (json-response 404 (dict "error" (cat "Unknown action " name)))))))))))))))))))))))))))
+      (json-response 404 (dict "error" (cat "Unknown action " name)))))))))))))))))))))))))))))))))))
 
 ; A card's answers: for question i, "o<i>" (something else) wins over the
 ; chosen or typed "a<i>".
+;; One question's answer from the card's form: a multi joins its checked
+;; options and anything typed; otherwise the typed text wins over the pick.
+(def card-answer (fn (body i q)
+  (let ((other (text/trim (text-of (or2 (arg body (say (list "o" i))) "")))))
+    (if (= (get q 'kind) "multi")
+        (let ((picked (filter (fn (x) (not (= x ""))) (map-list (fn (j) (text-of (or2 (arg body (say (list "m" i "-" j))) ""))) (range 0 (count (get q 'options)))))))
+          (let ((all (if (= other "") picked (append picked (list other))))) (if (empty? all) nil (text/join all ", "))))
+        (if (= other "") (let ((a (arg body (say (list "a" i))))) (if (= (text-of (or2 a "")) "") nil a)) other)))))
 (def answer-card (fn (body)
   (let ((c (arg-int body "conversation")) (call (arg body "call")))
     (let ((op (get *inflight* c)))
       (if (if op (= (car (get op 'call)) call) #f)
           (let ((qs (ask-questions (cdr (second (get op 'call))))))
             (answer! call qs
-                     (map-list (fn (i) (let ((other (text/trim (text-of (or2 (arg body (say (list "o" i))) "")))))
-                                         (if (= other "") (let ((a (arg body (say (list "a" i))))) (if (= (text-of (or2 a "")) "") nil a)) other)))
-                               (range 0 (count qs)))
+                     (map-list (fn (i) (card-answer body i (nth qs i))) (range 0 (count qs)))
                      (text/trim (text-of (or2 (arg body "note") "")))))
           nil)))))
 

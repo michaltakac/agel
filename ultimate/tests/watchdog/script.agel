@@ -1,0 +1,13 @@
+; Replies for tests/watchdog.sh (the scripted provider). "@error-then:R"
+; fails once with a temporary provider error, then gives R; "@error-always"
+; always fails so; "@login-error" fails as a broken login.
+(ultimate
+  "@error-then:Answered after the watchdog continued."
+  "```call\n(subagent background \"scout\" \"Read a.txt.\")\n```"
+  "Started."
+  "Noted the scout's failure."
+  "@login-error"
+  "Noted.")
+(scout
+  "```call\n(read \"a.txt\")\n```"
+  "@error-always")

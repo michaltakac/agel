@@ -1,0 +1,12 @@
+; Scripted replies for row-menu.sh: @ultimate starts an isolated branch
+; that leaves one uncommitted file in its checkout.
+(ultimate
+  "Branching.\n```call\n(branch \"Write b.txt and stop.\" \"Feature B\" #t)\n```"
+  "Started the branch."
+  "Noted the branch report.")
+(coordinator
+  "Scouting first.\n```call\n(subagent \"scout\" \"Look at a.txt.\")\n```"
+  "Writing.\n```call\n(bash \"echo b > b.txt\")\n```"
+  "Wrote b.txt; not committed.")
+(scout
+  "a.txt says hi.")

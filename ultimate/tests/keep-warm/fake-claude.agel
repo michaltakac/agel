@@ -1,0 +1,60 @@
+; The stand-in Claude Code's native side (stream-json in and out, Ultimate's
+; tools as an "sdk" MCP server): it asks Ultimate for the tools over the
+; control protocol, then plays turns from a counter. Turn 1 calls a slow
+; shell step; turn 2 calls two tools, the second only after the first is
+; answered (as Claude Code sends MCP calls one at a time); turn 3 answers,
+; split across two messages. With --no-session-persistence it is a ping.
+(def log (env/get "KEEP_WARM_LOG"))
+(def note! (fn (suffix text) (fs/append-sync (cat log suffix) text)))
+(def out! (fn (v) (io/print (cat (json-emit v) "\n"))))
+(def ping? (fn (args) (member? "--no-session-persistence" args)))
+(def mcp! (fn (rid method params)
+  (out! (dict "type" "control_request" "request_id" rid
+              "request" (dict "subtype" "mcp_message" "server_name" "ultimate"
+                              "message" (dict "jsonrpc" "2.0" "id" rid "method" method "params" params))))))
+(def usage (fn (read) (dict "input_tokens" 5 "output_tokens" 9 "cache_read_input_tokens" read "cache_creation_input_tokens" 40)))
+(def assistant! (fn (content read)
+  (out! (dict "type" "assistant" "message" (dict "role" "assistant" "content" content "usage" (usage read))))))
+(def use (fn (id command) (dict "type" "tool_use" "id" (cat "toolu_" id) "name" "mcp__ultimate__bash" "input" (dict "command" command))))
+(def stop! (fn () (out! (dict "type" "stream_event" "event" (dict "type" "message_delta" "delta" (dict "stop_reason" "tool_use"))))))
+(def call! (fn (id command)
+  (mcp! (cat "call-" id) "tools/call" (dict "name" "bash" "arguments" (dict "command" command) "_meta" (dict "claudecode/toolUseId" (cat "toolu_" id))))))
+(def turn-number (fn ()
+  (let ((n (+ 1 (or2 (text->int (text/trim (or2 (fs/read (cat log ".n")) "0"))) 0))))
+    (fs/write (cat log ".n") (int->text n))
+    (note! ".calls" (cat "turn " (cat (int->text n) "\n")))
+    n)))
+(def turn! (fn (n)
+  (if (= n 1) (begin (assistant! (list (dict "type" "text" "text" "Waiting on a slow step.") (use "a1" "sleep 7; echo slept")) 1000) (stop!) (call! "a1" "sleep 7; echo slept"))
+  (if (= n 2) (begin (assistant! (list (use "b2" "echo again")) 2000) (call! "b2" "echo again") (assistant! (list (use "b3" "echo third")) 2000) (stop!))
+      (begin (assistant! (list (dict "type" "text" "text" "Done.")) 3000)
+             (assistant! (list (dict "type" "thinking" "thinking" "")) 3000)
+             (out! (dict "type" "result" "subtype" "success" "is_error" #f "result" "" "usage" (usage 3000) "total_cost_usd" 0)))))))
+(def serve (fn (args)
+  (let ((line (io/read-line)))
+    (if (nil? line) 0
+        (let ((m (with-handler (* p) nil (json-parse line))))
+          (let ((kind (if (= (type-of m) 'map) (get-or m "type" "") "")))
+            (if (= kind "control_request") (begin (note! ".control" (cat line "\n"))
+                                                  (out! (dict "type" "control_response" "response" (dict "subtype" "success" "request_id" (get m "request_id") "response" (dict)))))
+            (if (= kind "control_response")
+                (let ((r (get m "response")) (rid (get-or (get m "response") "request_id" "")))
+                  (note! ".mcp" (cat line "\n"))
+                  (if (= rid "call-a1") (turn! (turn-number))
+                  (if (= rid "call-b2") (call! "b3" "echo third")
+                  (if (= rid "call-b3") (turn! (turn-number)) nil))))
+            (if (= kind "user")
+                (begin
+                  (fs/write (cat (cat log ".stdin.") (if (ping? args) "ping" (int->text (+ 1 (or2 (text->int (text/trim (or2 (fs/read (cat log ".n")) "0"))) 0))))) line)
+                  (if (ping? args)
+                      (begin (note! ".calls" "ping\n")
+                             (out! (dict "type" "result" "is_error" #f "result" "ok" "total_cost_usd" 0
+                                         "usage" (dict "input_tokens" 3 "output_tokens" 1 "cache_read_input_tokens" 4200 "cache_creation_input_tokens" 12))))
+                      (turn! (turn-number))))
+                nil))))
+          (serve args))))))
+(def main (fn (args)
+  (out! (dict "type" "system" "subtype" "init"))
+  (mcp! "init" "initialize" (dict "protocolVersion" "2025-11-25"))
+  (mcp! "list" "tools/list" (dict))
+  (serve args)))

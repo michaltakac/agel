@@ -71,8 +71,13 @@
 (def origin-of (fn (url) (let ((rest (second (split-once url "://")))) (cat (car (split-once url "://")) (cat "://" (car (split-once rest "/")))))))
 
 ; ---- sending
-(def push! (fn (title body tag path)
-  (def *push-latest* (dict "title" title "body" body "tag" (or2 tag "ultimate") "path" (or2 path "/")))
+;; tags of notifications whose question was answered: the service worker
+;; closes them on its next push, and any open page closes them at once
+(def *push-closed* nil)
+(def push-close! (fn (tag) (def *push-closed* (take (cons tag (remove-value tag *push-closed*)) 50))))
+(def push! (fn (title body tag path) (push-with! title body tag path (dict))))
+(def push-with! (fn (title body tag path extra)
+  (def *push-latest* (fold (fn (m k) (assoc m k (get extra k))) (dict "title" title "body" body "tag" (or2 tag "ultimate") "path" (or2 path "/")) (map-keys extra)))
   (let ((now (clock/ms)))
     (if (any? (fn (id) (if (has-key? *pages* id) (< (- now (get *push-seen* id)) 15000) #f)) (map-keys *push-seen*)) nil
         (each push-one (push-subs))))))
@@ -93,12 +98,42 @@
   (let ((parts (entry-parts record)))
     (if (if parts (= (second parts) 'assistant) #f)
         (let ((ask (find-first (fn (call) (= (call-name call) "ask")) (second (third parts)))))
-          (if ask (push! (cat "#" (cat (int->text (car parts)) (cat " · " (or2 (conv-field (car parts) 'title) "Ultimate"))))
-                         (clip (text-of (or2 (second (second ask)) "A question is waiting.")) 180) (str (list "ask-" (car parts))) (str (list "/?conversation=" (car parts))))
+          (if ask
+              (let ((qs (with-handler (* p) nil (ask-questions (cdr (second ask))))) (call (car ask)))
+                (push-with! (cat "#" (cat (int->text (car parts)) (cat " · " (or2 (conv-field (car parts) 'title) "Ultimate"))))
+                            (clip (text-of (or2 (second (second ask)) "A question is waiting.")) 180) (str (list "ask-" call)) (str (list "/?surface=inbox&item=q:" call))
+                            (dict "conversation" (car parts) "call" call "reply" #t
+                                  "approve" (if (empty? qs) #f (all? (fn (q) (some? (get q 'pick))) qs)))))
               nil))
         (if (if parts (if (= (second parts) 'system) (= (car parts) *standing*) #f) #f)
             (let ((t (text-of (car (third parts))))) (if (starts-with? t "The model failed") (push! "@ultimate's run failed" (clip t 180) "failed" "/") nil))
             nil)))))
+
+;; a landing, as the original's workspaces.landed notification
+(on 'commit (fn (record)
+  (if (if (= (car record) 'landing) (= (third record) 'landed) #f)
+      (let ((c (get (get (st 'subs) (second record)) 'conv)))
+        (push! (cat "#" (cat (int->text c) (cat " landed · " (or2 (conv-field c 'title) "Ultimate"))))
+               (clip (text-of (nth record 3)) 180) (str (list "landed-" c)) (str (list "/?conversation=" c))))
+      nil)))
+(on 'commit (fn (record) (if (= (car record) 'answer) (push-close! (str (list "ask-" (second record)))) nil)))
+
+;; Reply and Approve from a notification: the question must still be open.
+;; Reply's text answers a single question, or is the note to several;
+;; Approve takes every question's recommended option.
+(defpostroute "/api/push-answer" (fn (request)
+  (let ((body (with-handler (* p) (dict) (let ((b (json-parse (get request 'body)))) (if (= (type-of b) 'map) b (dict))))))
+    (let ((c (get-or body "conversation" 0)) (call (get-or body "call" "")))
+      (let ((op (get *inflight* c)))
+        (if (not (if op (= (car (get op 'call)) call) #f)) (json-response 409 (dict "error" "That question is no longer open."))
+            (let ((qs (ask-questions (cdr (second (get op 'call))))) (text (text/trim (text-of (get-or body "text" "")))))
+              (if (get-or body "approve" #f)
+                  (if (all? (fn (q) (some? (get q 'pick))) qs)
+                      (begin (answer! call qs (map-list (fn (q) (nth (get q 'options) (get q 'pick))) qs) "") (json-response 200 (dict "ok" #t)))
+                      (json-response 409 (dict "error" "Not every question has a recommended answer.")))
+                  (if (= text "") (json-response 400 (dict "error" "Type a reply."))
+                      (begin (if (= (count qs) 1) (answer! call qs (list text) "") (answer! call qs (map-list (fn (q) nil) qs) text))
+                             (json-response 200 (dict "ok" #t))))))))))))
 
 ; ---- the browser side
 ; Push services are https; plain http only to this machine (tests).
@@ -114,17 +149,28 @@
 (defaction "push-visible" (fn (body page)
   (if (get-or body "visible" #f) (def *push-seen* (assoc *push-seen* (get page 'id) (clock/ms))) (def *push-seen* (dissoc *push-seen* (get page 'id))))))
 (defroute "/api/push-key" (fn (request) (response 200 "text/plain" (with-handler (* p) "" (vapid-public)) nil)))
-(defroute "/api/push-latest" (fn (request) (response 200 "application/json" (json-emit (or2 *push-latest* (dict "title" "Ultimate" "body" "" "path" "/"))) nil)))
+(defroute "/api/push-latest" (fn (request) (response 200 "application/json" (json-emit (assoc (or2 *push-latest* (dict "title" "Ultimate" "body" "" "path" "/")) "closed" *push-closed*)) nil)))
 (defroute "/sw.js" (fn (request) (response 200 "application/javascript" "
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('push', (e) => e.waitUntil((async () => {
   let m = { title: 'Ultimate', body: '', path: '/', tag: 'ultimate' };
   try { m = await (await fetch('/api/push-latest', { cache: 'no-store' })).json(); } catch (_) {}
-  await self.registration.showNotification(m.title, { body: m.body, tag: m.tag, icon: '/favicon.svg', data: { path: m.path } });
+  for (const t of (m.closed || [])) for (const n of await self.registration.getNotifications({ tag: t })) n.close();
+  const actions = [];
+  if (m.reply) actions.push({ action: 'reply', type: 'text', title: 'Reply', placeholder: 'Reply to Ultimate' });
+  if (m.approve) actions.push({ action: 'approve', title: 'Approve' });
+  await self.registration.showNotification(m.title, { body: m.body, tag: m.tag, icon: '/favicon.svg', actions,
+    data: { path: m.path, conversation: m.conversation, call: m.call } });
 })()));
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
+  const d = e.notification.data || {};
+  if ((e.action === 'reply' && e.reply) || e.action === 'approve') {
+    e.waitUntil(fetch('/api/push-answer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversation: d.conversation, call: d.call, text: e.reply || '', approve: e.action === 'approve' }) }).catch(() => {}));
+    return;
+  }
   e.waitUntil((async () => {
     const path = (e.notification.data && e.notification.data.path) || '/';
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -158,3 +204,7 @@ self.addEventListener('notificationclick', (e) => {
   (let ((n (count (or2 (push-subs) nil))))
     (str (list "<button type=\"button\" class=\"chip\" data-run=\"action:pushOn\" title=\"Turn on push notifications for this browser\">"
                (if (< 0 n) (say (list "notify · " n)) "notify") "</button>")))))
+(defclient "(() => { if (!navigator.serviceWorker) return;
+  const check = () => navigator.serviceWorker.getRegistration().then((r) => { if (!r || !r.active) return;
+    return fetch('/api/push-latest', { cache: 'no-store' }).then((x) => x.json()).then((m) => Promise.all((m.closed || []).map((t) => r.getNotifications({ tag: t }).then((ns) => ns.forEach((n) => n.close()))))); }).catch(() => {});
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); }); check(); })();")

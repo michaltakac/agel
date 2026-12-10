@@ -1,0 +1,10 @@
+; Replies for tests/plan.sh (the scripted provider).
+(ultimate
+  "```call\n(plan create title \"Greet\" body \"Request: greet\\nAcceptance:\\n1. greets\")\n(plan create title \"Greet by name\" body \"Request: greet people by name\\nScope in: hello.sh\\nAcceptance criteria:\\n1. hello.sh greets NAME\\n2. it defaults to world\\nRisks: none\")\n(plan add epic \"E1\" title \"Change hello.sh\" description \"Read NAME, default to world.\" role \"worker\")\n(plan add epic \"E1\" title \"Review\" description \"Review the range.\" role \"reviewer\" deps (\"E1.9\"))\n(plan update key \"E1\" met (3))\n(plan update key \"E1.1\" status \"doing\")\n(plan update key \"E1.1\" body \"x\")\n(subagent background \"helper\" \"Change hello.sh.\")\n```"
+  "```call\n(plan update key \"E1.1\" child 3 status \"in_progress\")\n(plan note key \"E1.1\" text \"Started on it.\")\n(plan update key \"E1\" met (1) status \"in_progress\" verdict \"Halfway.\")\n```"
+  "Planned."
+  "Noted."
+  "Noted.")
+(helper
+  "```call\n(plan show key \"E1\")\n(plan update key \"E1.1\" status \"done\")\n```"
+  "Shown.")

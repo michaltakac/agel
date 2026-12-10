@@ -11,6 +11,7 @@
 ; https://api.typesafe.ai/v1. A 401, 402 or 403 pauses calls for that key
 ; for 15 minutes, kept in the journal by the key's hash, never the key.
 (defextension "classify" "Ask TypeSafe's Jev quick typed questions (TYPESAFE_API_KEY); excerpts leave the machine." #f)
+(defsecret "TYPESAFE_API_KEY" "TypeSafe API key for Jev typed judgments" "https://console.typesafe.ai/keys")
 
 (def jev-model "jev-1.14.0")
 (def typesafe-url (fn () (cat (get-or *settings* "typesafeBaseUrl" "https://api.typesafe.ai/v1") "/systemone")))

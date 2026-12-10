@@ -1,10 +1,167 @@
-; pause: a soft pause of the whole instance. Work in flight (a shell
-; command, a model call) finishes; nothing new starts until Play.
-(defextension "pause" "Pause the whole instance and continue it with Play." #t)
+; pause: a soft pause of the whole instance, as the original's. Work in
+; flight (a shell command, a model call) finishes; nothing new starts until
+; Play. A provider's rate limit pauses by itself: the run that hit it is
+; held and retries where it stopped on Play, or by itself after a delay
+; (Play by itself, 30 min unless changed; never after a Pause you pressed).
+(defextension "pause" "Pause the whole instance and continue it with Play; hold runs at a rate limit." #t)
 
 (def paused? (fn () (if (ext-on? "pause") (choice "paused" #f) #f)))
-(defaction "pause" (fn (body page) (choose! "paused" (not (paused?))) (toast! (if (paused?) "Paused: nothing new starts until Play." "Playing."))))
-(defstatus (fn () (if (paused?) "<span class=\"warn-text\"><a href=\"#\" data-post=\"/api/pause\">⏸ paused · play</a></span>" "")))
+
+;; The pause's details: "since" (epoch ms), "manual" (the user pressed
+;; Pause), "limit" (provider model error at conversation) and "runs" (the
+;; conversations that had a run going when it paused).
+(defrecord 'pause-set (fn (args) (put-in 'pause (car args) (second args))))
+(defrecord 'pause-clear (fn (args) (set-st 'pause (dict))))
+(def pause-of (fn (key) (get-or (map-of 'pause) key nil)))
+(def pause-set! (fn (key value) (commit (list 'pause-set key value))))
+(def pause-limit (fn () (if (paused?) (pause-of "limit") nil)))
+
+(def default-autoplay 30)
+(def autoplay-minutes (fn () (let ((v (choice "pause-autoplay" default-autoplay))) (if (= v "off") nil v))))
+(def autoplay-at (fn ()
+  (if (paused?) (if (pause-limit) (if (pause-of "manual") nil (if (autoplay-minutes) (if (pause-of "since") (+ (pause-of "since") (* (autoplay-minutes) (minute-ms))) nil) nil)) nil) nil)))
+;; ULTIMATE_PAUSE_MINUTE_MS shortens a minute for the tests (the original's
+;; tests pass the time in).
+(def minute-ms (fn () (or2 (text->int (or2 (env/get "ULTIMATE_PAUSE_MINUTE_MS") "")) 60000)))
+
+;; The provider's error says so: a 429, "rate limit" or "too many requests".
+(def rate-limited? (fn (msg)
+  (let ((m (text-of msg)))
+    (if (status-429? m 0) #t
+        (any? (fn (w) (contains? m w)) (list "rate limit" "Rate limit" "rate_limit" "rate-limit" "Rate Limit" "ratelimit" "too many requests" "Too Many Requests" "Too many requests"))))))
+(def status-429? (fn (m from)
+  (let ((at (text/find m "429" from)))
+    (if (nil? at) #f
+        (if (if (< 0 at) (not (alnum-byte? (text-byte m (- at 1)))) #t)
+            (if (< (+ at 3) (size m)) (if (alnum-byte? (text-byte m (+ at 3))) (status-429? m (+ at 1)) #t) #t)
+            (status-429? m (+ at 1)))))))
+(def alnum-byte? (fn (b) (if (digit? b) #t (let ((l (lower-byte b))) (if (< 96 l) (< l 123) #f)))))
+
+;; What still runs: each conversation's model response or tool, and since when.
+(def running-tasks (fn ()
+  (map-list (fn (c) (let ((op (get *inflight* c))) (list c (if (= (get op 'kind) 'model) "model response" (or2 (get op 'name) (symbol->text (get op 'kind)))) (get op 'started))))
+            (map-keys *inflight*))))
+(def run-ids (fn () (filter (fn (c) (if (in-flight? c) #t (has-work? c))) (conv-ids))))
+
+(def pause! (fn (limit)
+  (if (paused?)
+      (begin (if limit (if (pause-of "limit") nil (pause-set! "limit" limit)) (pause-set! "manual" #t)))
+      (begin (commit (list 'pause-clear))
+             (pause-set! "since" (clock/epoch-ms))
+             (pause-set! "runs" (run-ids))
+             (if limit (pause-set! "limit" limit) (pause-set! "manual" #t))
+             (choose! "paused" #t)))))
+
+;; Play: each run that was going when it paused gets a note of how long it
+;; waited (the model reads it), then the hold lifts and held runs retry.
+(def play! (fn (auto)
+  (let ((since (pause-of "since")) (limit (pause-of "limit")) (now (clock/epoch-ms)))
+    (if since
+        (let ((span (cat (duration-text (/ (- now since) 1000)) (if limit (say (list " (" (car limit) " rate limited " (second limit) ")")) ""))))
+          (each (fn (c)
+                  (if (conv-exists? c)
+                      (add-entry c 'system (list (if (has-work? c)
+                                                     (say (list "Paused for " span "; the run continued after " (if auto "Ultimate played by itself" "Play") "."))
+                                                     (say (list "Paused for " span " after this run's last answer.")))))
+                      nil))
+                (or2 (pause-of "runs") nil)))
+        nil)
+    (commit (list 'pause-clear))
+    (choose! "paused" #f))))
+
+(def pause-for-limit! (fn (c problem)
+  (let ((limit (list (conv-provider c) (conv-model c) (text-of (get problem 'message)) (clock/epoch-ms) c)))
+    (let ((first (nil? (pause-limit))))
+      (pause! limit)
+      (if first (add-entry *standing* 'pause (list "limit" limit)) nil)))))
+
+;; Only the web server holds a run: the line modes have nobody to press Play.
+(defmodelfailure (fn (c problem)
+  (if *listener* (if (ext-on? "pause") (if (rate-limited? (get problem 'message)) (begin (pause-for-limit! c problem) #t) #f) #f) #f)))
+
+;; Play by itself: once per limit, after the delay, never after a manual Pause.
+(on 'tick (fn (now)
+  (let ((at (autoplay-at)))
+    (if (if at (< at now) #f)
+        (let ((since (pause-of "since")))
+          (add-entry *standing* 'system (list (say (list "Ultimate played by itself " (duration-text (/ (- now since) 1000)) " after the rate limit paused it (Play by itself after " (autoplay-minutes) " min)."))))
+          (play! #t))
+        nil))))
+
+(defaction "pause" (fn (body page)
+  (if (paused?) (play! #f) (pause! nil))
+  (toast! (if (paused?) "Paused: nothing new starts until Play." "Playing."))))
+(defaction "pause-autoplay" (fn (body page)
+  (let ((on (arg body "on")) (m (arg-int body "minutes")))
+    (if (if on (if m (if (< 0 m) (< m 1441) #f) #f) #f) (choose! "pause-autoplay" m)
+        (if on (toast! "Minutes must be a whole number from 1 to 1440.") (choose! "pause-autoplay" "off"))))))
+
+(def pause-chip-class "-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70")
+(def task-count (fn (n) (say (list n " task" (if (= n 1) "" "s")))))
+(def ago-secs (fn (ms) (duration-text (/ (- (clock/epoch-ms) ms) 1000))))
+(def play-link "<a href=\"#\" data-post=\"/api/pause\" data-pause-play title=\"Continue all paused work (⌘⇧P)\" class=\"-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent text-brand hover:text-brand\">")
+
+; Always on the status line, as the original's: a quiet Pause; while work
+; still runs after Pause, "Pausing… N tasks running"; at a rate limit "Rate
+; limited · provider"; then "Paused · safe" with Play next to it.
+(defstatus (fn ()
+  (if (not (ext-on? "pause")) ""
+      (let ((n (count (map-keys *inflight*))) (limit (pause-limit)))
+        (if (paused?)
+            (str (list "<button type=\"button\" data-popover-trigger=\"pause\" data-post=\"/api/dialog\" data-arg-name=\"pause\" data-pause=\"" (if (< 0 n) "pausing" "paused") "\" aria-label=\"Pause or continue all work\" title=\"Pause or continue all work\" class=\"" pause-chip-class " text-amber-700 dark:text-amber-300\">"
+                       (if (< 0 n) (str (list (icon "hourglass" "size-3") "Pausing…<span class=\"max-md:hidden\"> " (task-count n) " running</span>"))
+                           (if limit (str (list (icon "pause" "size-3") "Rate limited<span class=\"max-md:hidden\"> · " (e (car limit)) "</span>"))
+                               (str (list (icon "pause" "size-3") "Paused<span class=\"max-md:hidden\"> · safe</span>"))))
+                       "</button>" play-link (icon "play" "size-3") "Play</a>"))
+            (str (list "<button type=\"button\" data-popover-trigger=\"pause\" data-post=\"/api/dialog\" data-arg-name=\"pause\" data-pause=\"running\" aria-label=\"Pause or continue all work\" title=\"Pause or continue all work\" class=\"" pause-chip-class "\">" (icon "pause" "size-3") "<span class=\"max-md:hidden\">Pause</span></button>")))))))
+
+(def autoplay-form (fn ()
+  (let ((m (autoplay-minutes)))
+    (str (list "<form data-form=\"/api/pause-autoplay\" data-autosubmit data-pause-autoplay class=\"space-y-1 border-t border-border/50 pt-2 text-muted-foreground\"><div class=\"flex items-center gap-2\">"
+               "<label class=\"flex items-center gap-2\"><input type=\"checkbox\" name=\"on\" value=\"1\"" (if m " checked" "") "> Play by itself after</label>"
+               "<input type=\"number\" name=\"minutes\" aria-label=\"Auto-play delay in minutes\" min=\"1\" max=\"1440\" step=\"1\" value=\"" (or2 m default-autoplay) "\" class=\"w-12 rounded-sm border border-input bg-transparent px-1 text-right\"><span>min</span></div>"
+               "<div class=\"text-muted-foreground/70\">Only after a rate limit, once per limit. A Pause you press waits for you.</div></form>")))))
+
+(defdialog "pause" (fn (page)
+  (let ((tasks (running-tasks)) (now (clock/ms)) (limit (pause-limit)) (since (pause-of "since")) (at (autoplay-at)))
+    (str (list "<div class=\"overlay popover-layer\" data-popover=\"pause\"><div class=\"popover-card w-[24rem] max-w-[calc(100vw-1rem)] rounded-lg border border-border bg-popover p-0 font-mono text-popover-foreground shadow-lg\">"
+               "<div class=\"border-b border-border/70 px-3 py-2 section-label\">" (if limit "Rate limited" "Pause") "</div>"
+               "<div class=\"space-y-2 px-3 py-2 text-[11.5px] leading-[1.55]\">"
+               (if limit
+                   (str (list "<div class=\"space-y-1\" data-pause-limit-detail><div><span class=\"text-amber-700 dark:text-amber-300\">" (e (car limit)) "</span> rate limited <span class=\"text-muted-foreground\">" (e (second limit)) "</span>"
+                              (if since (str (list "<span class=\"text-muted-foreground\"> · " (ago-secs since) " ago</span>")) "") "</div>"
+                              "<div class=\"break-words text-muted-foreground\"" (attr "title" (third limit)) ">“" (e (clip (third limit) 300)) "”</div>"
+                              "<div class=\"text-muted-foreground\">" (if at (say (list "No reset time given: plays by itself in " (duration-text (/ (max2 0 (- at (clock/epoch-ms))) 1000)) ", or press Play.")) "No reset time given: nothing retries until Play.")
+                              " A model you switch meanwhile applies on Play.</div></div>"))
+                   "")
+               (if (not (paused?)) "<div class=\"text-muted-foreground\">Pause stops new work: running tasks finish, nothing new starts, messages queue until Play. Nothing is killed.</div>"
+                   (if (not (empty? tasks))
+                       (str (list "<div><span class=\"text-amber-700 dark:text-amber-300\">Pausing…</span> waiting for " (task-count (count tasks)) " to finish; nothing new starts.</div>"
+                                  "<ul class=\"space-y-1\">"
+                                  (str (map-list (fn (t) (str (list "<li class=\"flex min-w-0 items-center gap-2\"><a class=\"min-w-0 flex-1 truncate hover:underline\"" (nav-attrs (car t)) ">#" (car t) " " (e (conv-title (car t))) "</a><span class=\"truncate text-foreground/85\">" (e (second t)) "</span><span class=\"ml-auto tabular-nums text-muted-foreground\">" (/ (- now (third t)) 1000) "s</span></li>"))) tasks))
+                                  "</ul>"))
+                       (if limit "<div><span class=\"text-amber-700 dark:text-amber-300\">Paused · safe</span>: held runs continue where they stopped on Play.</div>"
+                           (str (list "<div><span class=\"text-amber-700 dark:text-amber-300\">Paused · safe</span>: nothing runs. " (if since (str (list "<span class=\"text-muted-foreground\">for " (ago-secs since) "</span>")) "") "</div>")))))
+               (autoplay-form)
+               "</div><div class=\"flex justify-end border-t border-border/70 px-3 py-1.5\"><button type=\"button\" data-post=\"/api/pause\" data-pause-toggle aria-label=\"" (if (paused?) "Play: continue paused work" "Pause: stop starting new work") "\" class=\"inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 font-sans text-[12px] font-medium shadow-xs hover:bg-accent hover:text-accent-foreground\">"
+               (if (paused?) (str (list (icon "play" "size-3") "Play")) (str (list (icon "pause" "size-3") "Pause"))) "</button></div></div></div>")))))
+
+;; The rate-limit card in @ultimate's transcript, as the original's.
+(defrole 'pause (fn (c entry)
+  (let ((p (entry-payload entry)))
+    (if (not (= (car p) "limit")) ""
+        (let ((limit (second p)))
+          (let ((holding (if (pause-limit) (= (fourth (pause-limit)) (fourth limit)) #f)))
+            (str (list "<div class=\"entry\"" (attr "id" (say (list "b" (entry-id entry)))) "><section data-pause-limit class=\"rounded-md border border-l-2 border-border border-l-amber-500/60 bg-card px-3 py-2 font-mono text-[11.5px]" (if holding " ring-1 ring-amber-500/30" "") "\">"
+                       "<div class=\"flex items-center gap-2 text-muted-foreground\"><span class=\"text-foreground\">" (e (car limit)) "</span><span>rate limited · Ultimate paused</span><span class=\"ml-auto truncate\">" (e (second limit)) "</span></div>"
+                       "<p class=\"mt-1 whitespace-pre-wrap text-amber-700 dark:text-amber-300\"" (attr "title" (third limit)) ">" (e (clip (third limit) 600)) "</p>"
+                       "<div class=\"mt-2 flex items-center gap-3 text-muted-foreground\"><a class=\"hover:underline\"" (nav-attrs (fifth limit)) ">Open rate-limited run #" (fifth limit) "</a>"
+                       (if holding
+                           (str (list "<span>" (if (autoplay-at) (say (list "Plays by itself " (autoplay-minutes) " min after the limit, or press Play")) "Nothing retries until Play") "</span>"
+                                      "<button type=\"button\" data-post=\"/api/pause\" aria-label=\"Play after rate limit\" class=\"ml-auto inline-flex h-6 items-center gap-1 rounded-md border border-border px-2 font-sans text-[12px] hover:bg-accent\">" (icon "play" "size-3") "Play</button>"))
+                           "<span>played</span>")
+                       "</div></section></div>"))))))))
+
 (defcommand "Ultimate" "Pause or play everything" "post:/api/pause" "⌘ ⇧ P")
 (defkey "mod+shift+p" "post:/api/pause")
 (defhold paused?)

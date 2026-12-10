@@ -18,7 +18,7 @@
         (if (= (get r 'code) 0)
             (json-response 200 (dict "path" (cat ".ultimate/attachments/" name)))
             (json-response 500 (dict "error" (get r 'err)))))))))
-(defcomposer (fn (c page) "<button type=\"button\" class=\"icon-btn\" title=\"Attach a file\" data-action=\"attach\">📎</button>"))
+(defcomposer (fn (c page) (str (list "<button type=\"button\" title=\"Attach files: images inline, others up to 8 MB\" aria-label=\"Attach files\" data-action=\"attach\" class=\"flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:size-9\">" (icon "paperclip" "size-3.5") "</button>"))))
 (defclient "(() => {
   async function send(file) {
     const data = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.readAsDataURL(file); });

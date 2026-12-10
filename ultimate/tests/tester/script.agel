@@ -1,0 +1,11 @@
+; Replies for tests/tester.sh (the scripted provider).
+(ultimate
+  "```call\n(test \"echo hi\")\n(test \"npm test && echo done\")\n(bash \"sh tests/unit-test.sh\")\n(test \"sh tests/unit-test.sh\")\n(test \"sh tests/unit-test.sh\")\n```"
+  "Started."
+  "Got the result."
+  "```call\n(test \"sh tests/unit-test.sh\" #t)\n```"
+  "Reused it."
+  "```call\n(test \"sh tests/fail-test.sh\" #t)\n```"
+  "Waited."
+  "```call\n(bash \"sh tests/unit-test.sh\" \"testReason: checking the raw output\")\n```"
+  "Ran it in bash.")

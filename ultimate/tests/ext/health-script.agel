@@ -1,0 +1,7 @@
+; Scripted replies for health.sh: an auth failure, a success, a capacity
+; and a request failure (neither counts), then three transient failures.
+(ultimate
+  "@fail:1:401 authentication_error: invalid x-api-key|Back after the login."
+  "@fail:1:529 overloaded_error: Overloaded|Fine after the limit."
+  "@fail:1:400 invalid_request_error: thinking is not supported by this model|Fine after the refusal."
+  "@fail:3:connection reset by peer|Fine after the outage.")
