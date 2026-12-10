@@ -199,7 +199,7 @@ Large gaps first:
 
 ## keep-warm
 
-- **small**: Keep-warm pings are not held while Ultimate is paused, including a rate-limit pause.
+- **closed** (small): Keep-warm pings are not held while Ultimate is paused, including a rate-limit pause. Now warm-hold holds every Claude Code ping ("Held: Ultimate is paused" in the popover) and the anthropic 4-minute ping stops while paused, by Pause or a rate limit, as tests/keep-warm-pause.sh checks on both hosts; the test reads the hold from the popover rather than observing a ping that would otherwise have fired, and the anthropic path is untested.
   - README: "Sends nothing while Ultimate is paused (`PauseApi`, which a rate limit also sets)"
   - Port: extensions/keep-warm.agel:64-77 warm-hold checks session, error, timing, concluded, running and provider, but never paused?. The tick and waiting hooks at lines 119-120 and the anthropic tick have no pause check. A search for 'paused' outside pause.agel shows only status.agel and classify.agel.
 

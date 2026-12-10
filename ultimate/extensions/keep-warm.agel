@@ -16,7 +16,7 @@
 ;   its hour is cold, and nothing is sent to rebuild it.
 ; - Only while it matters: your latest input is under 8 hours old, or some
 ;   conversation is working (so the waiting ones will resume). Never for a
-;   concluded conversation, one whose model request is running, or one
+;   concluded conversation, none while Ultimate is paused (also by a rate limit), one whose model request is running, or one
 ;   whose system prompt, model or folder changed since (a new session).
 ; - The ping resumes the session without keeping anything
 ;   (--resume <id> --no-session-persistence) and asks for "ok": the
@@ -57,6 +57,8 @@
 (def anyone-working? (fn () (any? busy? (conv-ids))))
 (def warm-open? (fn (c) (not (member? (conv-field c 'status) (list 'concluded 'landed 'stopped)))))
 
+; paused (by the user or a rate limit): no pings until Play, as pause.agel's paused?
+(def warm-paused? (fn () (if (ext-on? "pause") (choice "paused" #f) #f)))
 (def *warm-pinging* (dict))   ; conversation -> #t while its ping runs
 (def *warm-checked* 0)
 
@@ -67,13 +69,14 @@
     (if (get-or sess "warmError" nil) "the last ping failed; waiting for the next real answer"
     (if (< (- now at) (warm-after)) "not due yet"
     (if (not (< (- now at) (warm-cold))) "the cache is cold"
+    (if (warm-paused?) "Ultimate is paused"
     (if (not (warm-open? c)) "concluded"
     (if (model-running? c) "its model request is running"
     (if (has-key? *warm-pinging* c) "a ping is running"
     (if (if (< (- now (warm-input-at)) (warm-input-window)) #f (not (anyone-working?))) "no input for 8 hours and nothing is working"
     (if (not (= (conv-provider c) "claude-code")) "not on claude-code"
     (if (not (session-usable? sess (session-key c (system-prompt c)))) "the system prompt or model changed (a new session)"
-        nil)))))))))))))
+        nil))))))))))))))
 
 (def warm-native? (fn (sess) (get-or sess "native" #f)))
 (def warm-text "[system]\nThis is a cache warm-up, not a turn: reply with ok and nothing else.\n")
@@ -122,7 +125,7 @@
 ; ---- anthropic (5-minute cache)
 (def *warmed* 0)
 (on 'tick (fn (now)
-  (if (if (= *provider* "anthropic") (not (busy? *standing*)) #f)
+  (if (if (= *provider* "anthropic") (if (busy? *standing*) #f (not (warm-paused?))) #f)
       (let ((idle (- now (last-activity))))
         (if (if (< 240000 idle) (if (< idle 3600000) (< 240000 (- now *warmed*)) #f) #f)
             (let ((auth (anthropic-auth)))
