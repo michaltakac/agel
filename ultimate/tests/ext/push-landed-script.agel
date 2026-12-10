@@ -1,0 +1,10 @@
+; Scripted replies for push-landed.sh: @ultimate starts an isolated branch
+; whose coordinator commits a file and submits it for landing.
+(ultimate
+  "Branching.\n```call\n(branch \"Add b.txt and submit.\" \"Feature B\" #t)\n```"
+  "Started the branch."
+  "Noted the landing.")
+(coordinator
+  "```call\n(bash \"echo b > b.txt && git add -A && git commit -qm 'Add b' && git log --oneline -1\")\n```"
+  "```call\n(workspace \"submit\" \"None\")\n```"
+  "Submitted b.txt for landing.")

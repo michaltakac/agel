@@ -109,6 +109,13 @@
             (let ((t (text-of (car (third parts))))) (if (starts-with? t "The model failed") (push! "@ultimate's run failed" (clip t 180) "failed" "/") nil))
             nil)))))
 
+;; a landing, as the original's workspaces.landed notification
+(on 'commit (fn (record)
+  (if (if (= (car record) 'landing) (= (third record) 'landed) #f)
+      (let ((c (get (get (st 'subs) (second record)) 'conv)))
+        (push! (cat "#" (cat (int->text c) (cat " landed · " (or2 (conv-field c 'title) "Ultimate"))))
+               (clip (text-of (nth record 3)) 180) (str (list "landed-" c)) (str (list "/?conversation=" c))))
+      nil)))
 (on 'commit (fn (record) (if (= (car record) 'answer) (push-close! (str (list "ask-" (second record)))) nil)))
 
 ;; Reply and Approve from a notification: the question must still be open.
