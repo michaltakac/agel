@@ -1,0 +1,253 @@
+; Ultimate in Agel — the built-ins the UI is made of.
+;
+; Each is a few record kinds (journaled, so they survive restarts and core
+; swaps), a tool when the agent drives it, and actions the web UI calls:
+;
+;   choices      provider, model, onboarding: what Get ready sets
+;   questions    (ask ...): cards the user answers; the call waits for them
+;   to-dos       (todo ...): the user's and the agents' list
+;   plans        (plan ...): a conversation's tasks, shown above the composer
+;   queue, stop  follow-ups sent while a run is busy; Stop ends a run
+;   automations  prompts fired on a schedule or after a pause
+;   side chat    a tangent beside a conversation that reports back
+
+(def map-of (fn (key) (or2 (st key) (dict))))
+(def put-in (fn (key k v) (set-st key (assoc (map-of key) k v))))
+
+; ---- choices
+
+(defrecord 'choose (fn (args) (put-in 'choices (car args) (second args))))
+(def choice (fn (key default) (get-or (map-of 'choices) key default)))
+(def choose! (fn (key value) (if (= (choice key nil) value) nil (commit (list 'choose key value)))))
+
+; Command-line options win; then what the UI chose; then settings.
+(def effective-provider (fn () (or2 (option "--provider") (choice "provider" (get-or *settings* "provider" "scripted")))))
+(def effective-model (fn () (or2 (option "--model") (choice "model" (get-or *settings* "model" "")))))
+(def apply-choices (fn ()
+  (def *provider* (effective-provider))
+  (def *model* (effective-model))))
+
+; The model catalogue: each provider adds a group (provider label models
+; status), where models answers ((id label) ...) and status answers
+; (logged-in? text). A model's value is "provider/id" ("" is the
+; instance's provider and model). Extensions add groups with defmodels.
+(def claude-code-status (fn ()
+  (if (= *claude-auth* 'unknown)
+      (let ((r (run-cli (list "claude" "auth" "status" "--json") nil nil 10000)))
+        (let ((j (if (= (get r 'code) 0) (json-or-nil (get r 'out)) nil)))
+          (def *claude-auth* (if (if j (get-or j "loggedIn" #f) #f)
+                                 (list #t (str (list "Logged in" (let ((m (get-or j "authMethod" ""))) (if (= m "claude.ai") " with your Claude subscription" (if (= m "") "" (cat " · " m)))))))
+                                 (list #f (if (= (get r 'code) 127) "Claude Code is not installed" "Not logged in: run claude auth login, or Log in here"))))))
+      nil)
+  *claude-auth*))
+(def *claude-auth* 'unknown)
+(defmodels "claude-code" "Claude subscription · through Claude Code"
+  (fn () (list (list "opus" "Claude Opus · most capable") (list "sonnet" "Claude Sonnet · balanced")
+               (list "haiku" "Claude Haiku · fast, cheap") (list "fable" "Claude Fable") (list "" "Claude Code's default")))
+  claude-code-status)
+; Flat options: (value label). Models of the instance's own provider keep
+; their bare id, so earlier choices ("sonnet") still mean the same.
+(def model-value (fn (provider id) (if (= provider *provider*) id (cat provider (cat "/" id)))))
+(def model-options (fn ()
+  (flatten1 (map-list (fn (g) (map-list (fn (m) (list (model-value (car g) (car m)) (second m))) ((third g)))) *model-groups*))))
+(def model-group (fn (provider) (find-first (fn (g) (= (car g) provider)) *model-groups*)))
+
+; ---- questions
+;
+; (ask "Make sense?" ("Got it" "Tell me more" "Skip the rest") 0)
+; (ask "What is this project about?")
+; (ask (("Which database?" ("Postgres" "SQLite")) ("Anything else?")))
+; The call stays open until the user answers on the card; the answer is
+; this call's result. It is replay-safe: after a restart the card is open
+; again, and an answer given before the restart is already in the journal.
+
+(defrecord 'answer (fn (args) (put-in 'answers (car args) (second args))))
+(def answer-of (fn (call) (get (map-of 'answers) call)))
+
+(def question (fn (form)
+  (let ((q (car form)) (options (second form)) (pick (third form)))
+    (if (not (= (type-of q) 'string)) (signal 'tool/arguments "each question needs its text first")
+        (dict 'q q 'options (if (= (type-of options) 'list) (map-list text-of options) nil)
+              'pick (if (= (type-of pick) 'int) pick nil))))))
+
+(def ask-questions (fn (args)
+  (if (= (type-of (car args)) 'list) (map-list question (car args)) (list (question args)))))
+
+(deftool "ask" #t "- (ask question [options pick]) or (ask ((question options) ...)): ask the user on a card and wait for the answer, which comes back as this call's result. options is a list of short choices (the user can always write something else); pick is the index you recommend."
+  (fn (ctx args)
+    (ask-questions args)
+    (let ((call (get ctx 'call)))
+      (pending (dict 'handle nil 'poll (fn () (let ((a (answer-of call))) (if (nil? a) nil (ok a)))))))))
+
+; Open questions everywhere: (conv call questions), oldest first.
+(def open-questions (fn ()
+  (filter some?
+          (map-list (fn (c)
+                      (let ((op (get *inflight* c)))
+                        (if (if op (= (get op 'name) "ask") #f)
+                            (list c (car (get op 'call)) (ask-questions (cdr (second (get op 'call)))))
+                            nil)))
+                    (sort-by (fn (x) x) (map-keys *inflight*))))))
+
+(def waiting-on-user (fn (c) (any? (fn (q) (= (car q) c)) (open-questions))))
+
+; The user's answers as the tool result: one line per question, then the note.
+(def answer! (fn (call questions answers note)
+  (commit (list 'answer call
+                (str (list (let ((who (input-sender-line))) (if who (cat who "\n") ""))
+                           (text/join (map-list (fn (i) (say (list (+ i 1) ". " (get (nth questions i) 'q) " → " (or2 (nth answers i) "(no answer)"))))
+                                                (range 0 (count questions)))
+                                      "\n")
+                           (if (= (or2 note "") "") "" (cat "\nNote: " note))))))))
+
+(def dismiss! (fn (call) (commit (list 'answer call (let ((who (input-sender-line))) (str (list (if who (cat who "\n") "") "The user dismissed the card without answering.")))))))
+
+; ---- to-dos
+
+(defrecord 'todo (fn (args) (put-in 'todos (car args) (dict 'id (car args) 'owner (second args) 'text (third args) 'done #f))))
+(defrecord 'todo-done (fn (args)
+  (let ((t (get (map-of 'todos) (car args)))) (if t (put-in 'todos (car args) (assoc t 'done (second args))) nil))))
+
+(def todo-add! (fn (owner text)
+  (let ((id (+ 1 (count (map-keys (map-of 'todos))))))
+    (commit (list 'todo id owner text))
+    id)))
+(def todos (fn () (map-list (fn (k) (get (map-of 'todos) k)) (sort-by (fn (x) x) (map-keys (map-of 'todos))))))
+
+(deftool "todo" #f "- (todo add text) / (todo done id) / (todo list): the shared to-do list the user sees in the To-dos panel."
+  (fn (ctx args)
+    (let ((verb (text-of (car args))))
+      (if (= verb "add") (ok (say (list "Added to-do #" (todo-add! (get ctx 'conv) (arg-text args 1 "todo")))))
+      (if (= verb "done") (begin (commit (list 'todo-done (second args) #t)) (ok (say (list "To-do #" (second args) " done"))))
+          (ok (let ((ts (todos)))
+                (if (empty? ts) "(no to-dos)"
+                    (unlines (map-list (fn (t) (say (list "#" (get t 'id) " [" (if (get t 'done) "x" " ") "] " (get t 'text)
+                                                          (if (= (get t 'owner) 'user) " (the user's)" ""))))
+                                       ts))))))))))
+
+; ---- plans
+
+(defrecord 'plan (fn (args) (set-conv (car args) 'plan (list (second args) (third args)))))
+
+(deftool "plan" #f "- (plan title ((key task status) ...)): set this conversation's plan; status is todo, doing or done. The user sees it as a pill above the composer."
+  (fn (ctx args)
+    (let ((tasks (map-list (fn (t) (list (text-of (car t)) (text-of (second t)) (text-of (or2 (third t) "todo")))) (second args))))
+      (commit (list 'plan (get ctx 'conv) (arg-text args 0 "plan") tasks))
+      (ok (say (list "Plan set: " (count (filter (fn (t) (= (third t) "done")) tasks)) "/" (count tasks) " done"))))))
+
+; ---- the follow-up queue and Stop
+
+; A queued follow-up is its text, or (text sender-line) when a person sent it.
+(defrecord 'queue-input (fn (args) (update-conv (car args) 'queued (fn (q) (append q (list (if (third args) (list (second args) (third args)) (second args))))))))
+(defrecord 'dequeue (fn (args) (update-conv (car args) 'queued cdr)))
+
+(def busy? (fn (c) (if (in-flight? c) #t (has-work? c))))
+
+; A message while the run is busy steers it (the model reads it at its next
+; turn); a follow-up waits until the run ends.
+(def submit! (fn (c text mode)
+  (if (if (= mode "followUp") (busy? c) #f)
+      (commit (let ((who (input-sender-line))) (if who (list 'queue-input c text who) (list 'queue-input c text))))
+      (input c text))))
+
+(def deliver-queued (fn ()
+  (each (fn (c) (if (if (empty? (conv-field c 'queued)) #f (not (busy? c)))
+                    (let ((q (car (conv-field c 'queued))))
+                      (commit (list 'dequeue c))
+                      (if (= (type-of q) 'list)
+                          (begin (def *forced-sender* (second q)) (input c (car q)) (def *forced-sender* nil))
+                          (input c q)))
+                    nil))
+        (conv-ids))))
+
+(def stop! (fn (c)
+  (let ((op (get *inflight* c)))
+    (if (some? op)
+        (begin
+          (def *inflight* (dissoc *inflight* c))
+          ; 'keep: the handle is a long-lived process the op only watches (ACP)
+          (if (if (get op 'handle) (not (get op 'keep)) #f) (proc/close (get op 'handle)) nil)
+          (fire 'stop c)
+          (def *live* (dissoc *live* c))
+          (if (= (get op 'kind) 'tool)
+              (finish-tool c (get op 'call) (get op 'name) (fail "[aborted: the user stopped the run]") (get op 'us))
+              nil))
+        nil)
+    (each (fn (call) (add-entry c 'tool (list (car call) (call-name call) "[aborted: the user stopped the run]" #t))) (unanswered c))
+    (if (conv-field c 'ready) (commit (list 'ready c #f)) nil)
+    (if (some? op) (add-entry c 'system (list "aborted")) nil))))
+
+; ---- automations
+;
+; settings "automations": [{"name", "every" | "afterIdle" (minutes),
+; "to" ("@ultimate" or an id), "prompt"}]. Two ship armed, as in the
+; original: a memory review ("dream") after a pause, and one before the
+; transcript reaches its budget.
+
+(defrecord 'fired (fn (args) (put-in 'fired (car args) (second args))))
+
+(def default-automations (fn ()
+  (list (dict "name" "Dream after a pause" "afterIdle" 30 "to" "@ultimate"
+              "prompt" "Dream: follow the dream skill (skills/dream/SKILL.md; read it first). Review what happened since your last dream and keep the project memory current. Answer with one line saying what changed.")
+        (dict "name" "Dream before compaction" "beforeBudget" 90 "to" "@ultimate"
+              "prompt" "Dream before compaction: your transcript is near its budget, after which early entries leave the prompt. Save what matters from them into the project memory with (remember ...). Answer with one line."))))
+
+(def automations (fn () (append (default-automations) (get-or *settings* "automations" nil))))
+(def automation-on? (fn (a) (not (choice (cat "automation-off:" (get a "name")) #f))))
+(def automation-target (fn (a) (let ((to (get-or a "to" "@ultimate"))) (if (= to "@ultimate") *standing* to))))
+
+(def last-activity (fn ()
+  (fold (fn (m id) (max2 m (or2 (entry-time id) 0))) 0 (range (max2 1 (- (st 'next-entry) 50)) (st 'next-entry)))))
+
+; (defautohold (fn (automation) held?)): an extension holds automations (dream
+; holds its own while its ask is open or a chapter is prepared).
+(def *automation-holds* nil)
+(def defautohold (fn (f) (def *automation-holds* (append *automation-holds* (list (owned f))))))
+(def automation-held? (fn (a) (any? (fn (f) (with-handler (* p) #f (f a))) (live-fns *automation-holds*))))
+(def automation-due? (fn (a now)
+  (let ((fired (get-or (map-of 'fired) (get a "name") 0)) (c (automation-target a)))
+    (if (if (busy? c) #t (automation-held? a)) #f
+        (if (has-key? a "every") (< (* (get a "every") 60000) (- now fired))
+            (if (has-key? a "afterIdle")
+                (let ((idle-since (last-activity)))
+                  (if (< fired idle-since) (< (* (get a "afterIdle") 60000) (- now idle-since)) #f))
+                (if (has-key? a "beforeBudget")
+                    (let ((budget (get-or *settings* "transcriptBytes" 400000)))
+                      (if (< (* budget (get a "beforeBudget")) (* 100 (live-bytes c))) (< fired (- now 3600000)) #f))
+                    #f)))))))
+
+(def fire! (fn (a now)
+  (commit (list 'fired (get a "name") now))
+  (input (automation-target a) (str (list "[automation: " (get a "name") "]\n" (get a "prompt"))))))
+
+(def tick-automations (fn (now)
+  (each (fn (a) (if (if (automation-on? a) (automation-due? a now) #f) (fire! a now) nil)) (automations))))
+
+; ---- side chat
+;
+; A side chat talks through a tangent next to a conversation without
+; taking it over. It starts from the conversation's recent transcript, and
+; "Send back" leaves its last answer as a note in the conversation.
+
+(def side-of (fn (c) (get (map-of 'sides) c)))
+(defrecord 'side (fn (args) (put-in 'sides (car args) (second args))))
+
+(def open-side! (fn (c)
+  (or2 (side-of c)
+       (let ((s (new-conv 'side "ultimate" (cat "Side chat · " (conv-field c 'title)) c c nil (conv-cwd c))))
+         (commit (list 'side c s))
+         s))))
+
+(def side-submit! (fn (c text)
+  (let ((s (open-side! c)))
+    (input s (if (empty? (conv-field s 'entries))
+                 (str (list "<conversation id=\"" c "\">\n" (let ((t (fourth (rendered c)))) (text-slice t (char-start t (max2 0 (- (size t) 20000))) (size t)))
+                            "\n</conversation>\n\nThis is a side chat beside conversation #" c
+                            ". Talk the tangent through with the user; do not take over its work.\n\n" text))
+                 text)))))
+
+(def side-send-back! (fn (c)
+  (let ((s (side-of c)))
+    (if (nil? s) nil
+        (let ((answer (final-answer s)))
+          (if (nil? answer) nil (add-entry c 'note (list s (cat "From the side chat: " answer)))))))))

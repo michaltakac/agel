@@ -1,0 +1,275 @@
+; subscriptions: run models on the subscriptions you already pay for, as
+; the original does through Pi's logins:
+;   - Claude (Pro, Max, Team) through Claude Code's own login (claude-code);
+;   - ChatGPT (Plus, Pro) through the Codex backend (codex);
+;   - GitHub Copilot (copilot).
+; Logins are Pi's: ~/.pi/agent/auth.json (or $PI_CODING_AGENT_DIR), so a
+; login made in Pi works here and the other way round. A ChatGPT login made
+; with the Codex CLI (~/.codex/auth.json) is used when Pi has none; it is
+; read, never written. Logging in here uses each provider's device-code
+; flow: the dialog shows a code and the page to enter it on.
+;
+; settings (for tests and proxies): codexBaseUrl, openaiAuthUrl,
+; copilotBaseUrl, githubUrl, githubApiUrl.
+(defextension "subscriptions" "Claude, ChatGPT and GitHub Copilot subscriptions as providers, with logins shared with Pi." #t)
+
+(def setting-or (fn (k d) (get-or *settings* k d)))
+(def home-dir (fn () (or2 (env/get "HOME") "/tmp")))
+(def pi-dir (fn () (or2 (env/get "PI_CODING_AGENT_DIR") (path-join (home-dir) ".pi/agent"))))
+(def pi-auth-file (fn () (path-join (pi-dir) "auth.json")))
+(def read-json-file (fn (f) (if (fs/exists? f) (or2 (json-or-nil (with-handler (* p) "" (fs/read f))) (dict)) (dict))))
+(def pi-auth (fn () (read-json-file (pi-auth-file))))
+(def pi-cred (fn (provider) (let ((c (get-or (pi-auth) provider nil))) (if (if c (= (get-or c "type" "") "oauth") #f) c nil))))
+(def save-pi-cred (fn (provider cred)
+  (fs/mkdir (pi-dir))
+  (fs/write (pi-auth-file) (json-emit (if (nil? cred) (dissoc (pi-auth) provider) (assoc (pi-auth) provider cred))))
+  (proc/run (list "chmod" "600" (pi-auth-file)) nil nil 3000)
+  (def *claude-auth* 'unknown)))
+(def now-ms (fn () (clock/epoch-ms)))
+
+; ---- ChatGPT through Codex
+
+(def codex-client "app_EMoamEEZ73f0CkXaXp7hrann")
+(def openai-auth-url (fn () (setting-or "openaiAuthUrl" "https://auth.openai.com")))
+(def codex-account (fn (access)
+  (let ((claims (jwt-claims access)))
+    (if claims (get-or (get-or claims "https://api.openai.com/auth" (dict)) "chatgpt_account_id" nil) nil))))
+(def codex-cli-cred (fn ()
+  (let ((j (read-json-file (path-join (home-dir) ".codex/auth.json"))))
+    (let ((t (get-or j "tokens" nil)))
+      (if (if t (some? (get-or t "access_token" nil)) #f)
+          (let ((claims (jwt-claims (get t "access_token"))))
+            (dict "type" "oauth" "access" (get t "access_token") "refresh" (get-or t "refresh_token" "")
+                  "accountId" (or2 (get-or t "account_id" nil) (codex-account (get t "access_token")))
+                  "expires" (* 1000 (if claims (get-or claims "exp" 0) 0)) "source" "codex-cli"))
+          nil)))))
+(def codex-token-response (fn (status body)
+  (let ((j (json-or-nil body)))
+    (if (if (= status 200) (if j (some? (get-or j "access_token" nil)) #f) #f)
+        (dict "type" "oauth" "access" (get j "access_token") "refresh" (get-or j "refresh_token" "")
+              "expires" (+ (now-ms) (* 1000 (get-or j "expires_in" 3600))) "accountId" (codex-account (get j "access_token")))
+        (signal 'model/failed (cat "The ChatGPT login was refused: " (clip body 300)))))))
+; A usable credential, refreshed when it is about to expire. One read from
+; the Codex CLI is not refreshed here: refreshing rotates its token and
+; would log the Codex CLI out.
+(def codex-cred (fn ()
+  (let ((c (or2 (pi-cred "openai-codex") (codex-cli-cred))))
+    (if (nil? c) (signal 'model/failed "No ChatGPT login: open Logins (⌘K → Log in) and log in to ChatGPT.")
+        (if (< (+ (now-ms) 60000) (get-or c "expires" 0)) c
+            (if (= (get-or c "source" "") "codex-cli")
+                (signal 'model/failed "The Codex CLI's ChatGPT login has expired: run codex once to renew it, or log in to ChatGPT here.")
+                (let ((r (curl-now "POST" (cat (openai-auth-url) "/oauth/token") (list "Content-Type: application/x-www-form-urlencoded")
+                                   (str (list "grant_type=refresh_token&client_id=" codex-client "&refresh_token=" (url-encode (get c "refresh")))))))
+                  (let ((fresh (codex-token-response (car r) (second r))))
+                    (save-pi-cred "openai-codex" fresh)
+                    fresh))))))))
+(def codex-status (fn ()
+  (let ((p (pi-cred "openai-codex")) (cli (codex-cli-cred)))
+    (if p (list #t "Logged in with ChatGPT (shared with Pi)")
+        (if cli (list #t "Logged in with ChatGPT (the Codex CLI's login)") (list #f "Not logged in"))))))
+
+(def codex-body (fn (c system prompt)
+  (let ((effort (conv-effort c)))
+    (json-emit (fields (dict "model" (let ((m (conv-model c))) (if (= m "") "gpt-6.1-sol" m)) "store" #f "stream" #t
+                             "instructions" system
+                             "input" (list (dict "type" "message" "role" "user" "content" (list (dict "type" "input_text" "text" prompt))))
+                             "text" (dict "verbosity" "low") "prompt_cache_key" (cat "ultimate-" (int->text c)))
+                       (if (= effort "") nil (list "reasoning" (dict "effort" (if (= effort "max") "xhigh" effort) "summary" "auto"))))))))
+(def codex-event (fn (s ev)
+  (let ((type (get-or ev "type" "")))
+    (if (= type "response.output_text.delta") (assoc s 'text (cat (get s 'text) (text-of (get-or ev "delta" ""))))
+    (if (= type "response.completed")
+        (let ((u (get-or (get-or ev "response" (dict)) "usage" (dict))))
+          (let ((cached (get-or (get-or u "input_tokens_details" (dict)) "cached_tokens" 0)))
+            (assoc s 'usage (dict "usage" (dict "input_tokens" (- (get-or u "input_tokens" 0) cached) "output_tokens" (get-or u "output_tokens" 0)
+                                                "cache_read_input_tokens" cached "cache_creation_input_tokens" 0)
+                                  "total_cost_usd" "0"))))
+    (if (if (= type "response.failed") #t (= type "error"))
+        (assoc s 'error (cat "ChatGPT: " (text-of (or2 (get-or (get-or (get-or ev "response" (dict)) "error" (dict)) "message" nil) (get-or ev "message" "the request failed")))))
+        s))))))
+(defprovider "codex" (fn (c system prompt start)
+  (let ((cred (codex-cred)))
+    (sse-op c (curl-argv "POST" (cat (setting-or "codexBaseUrl" "https://chatgpt.com/backend-api") "/codex/responses")
+                         (list (cat "Authorization: Bearer " (get cred "access")) (cat "chatgpt-account-id: " (or2 (get-or cred "accountId" nil) ""))
+                               "OpenAI-Beta: responses=experimental" "originator: pi" "accept: text/event-stream" "content-type: application/json")
+                         "x")
+            (codex-body c system prompt) codex-event
+            (fn (s raw status)
+              (if (if (= (get s 'text) "") (not (= status 200)) #f)
+                  (signal 'model/failed (provider-error "ChatGPT" status raw))
+                  (get s 'text)))
+            start))))
+; A provider's error body made readable: its message, and when a usage
+; limit resets. A limit reading also goes to the limits extension.
+(def provider-error (fn (name status raw)
+  (let ((j (json-or-nil (second (curl-result (text/trim raw))))))
+    (let ((err (if j (get-or j "error" nil) nil)))
+      (if (= (type-of err) 'map)
+          (let ((secs (get-or err "resets_in_seconds" nil)))
+            (fire 'limit-hit (list name err))
+            (str (list name ": " (text-of (get-or err "message" "error")) (if (= (get-or err "type" "") "usage_limit_reached") (str (list " (" (get-or err "plan_type" "") " plan)")) "")
+                       (if (= (type-of secs) 'int) (str (list "; it resets in " (duration-text secs))) "") ".")))
+          (str (list name " answered " status ": " (clip raw 600))))))))
+(defmodels "codex" "ChatGPT subscription · through Codex"
+  (fn () (list (list "gpt-6.1-sol" "GPT-6.1 Sol") (list "gpt-6.1-terra" "GPT-6.1 Terra") (list "gpt-6-sol" "GPT-6 Sol")
+               (list "gpt-6-luna" "GPT-6 Luna · fast") (list "gpt-6-astra" "GPT-6 Astra") (list "gpt-5.6-sol" "GPT-5.6 Sol")
+               (list "gpt-5.6-terra" "GPT-5.6 Terra") (list "gpt-5.6-luna" "GPT-5.6 Luna")))
+  codex-status)
+
+; ---- GitHub Copilot
+
+(def copilot-client "Iv1.b507a08c87ecfe98")
+(def copilot-headers (list "User-Agent: GitHubCopilotChat/0.35.0" "Editor-Version: vscode/1.107.0"
+                           "Editor-Plugin-Version: copilot-chat/0.35.0" "Copilot-Integration-Id: vscode-chat"))
+(def github-url (fn () (setting-or "githubUrl" "https://github.com")))
+(def github-api-url (fn () (setting-or "githubApiUrl" "https://api.github.com")))
+(def copilot-exchange (fn (gh)
+  (let ((r (curl-now "GET" (cat (github-api-url) "/copilot_internal/v2/token") (cons (cat "Authorization: token " gh) copilot-headers) nil)))
+    (let ((j (json-or-nil (second r))))
+      (if (if (= (car r) 200) (if j (some? (get-or j "token" nil)) #f) #f)
+          (dict "type" "oauth" "refresh" gh "access" (get j "token") "expires" (- (* 1000 (get-or j "expires_at" 0)) 300000))
+          (signal 'model/failed (cat "GitHub Copilot refused the login: " (clip (second r) 300))))))))
+(def copilot-cred (fn ()
+  (let ((c (pi-cred "github-copilot")))
+    (if (nil? c) (signal 'model/failed "No GitHub Copilot login: open Logins (⌘K → Log in) and log in to GitHub Copilot.")
+        (if (< (+ (now-ms) 60000) (get-or c "expires" 0)) c
+            (let ((fresh (copilot-exchange (get c "refresh")))) (save-pi-cred "github-copilot" fresh) fresh))))))
+(def copilot-base (fn (token)
+  (or2 (get-or *settings* "copilotBaseUrl" nil)
+       (let ((at (text/find token "proxy-ep=" 0)))
+         (if (nil? at) "https://api.individual.githubcopilot.com"
+             (let ((host (car (text/split (text-slice token (+ at 9) (size token)) ";"))))
+               (cat "https://" (if (starts-with? host "proxy.") (cat "api." (text-slice host 6 (size host))) host))))))))
+(def copilot-event (fn (s ev)
+  (let ((ch (get-or ev "choices" nil)) (u (get-or ev "usage" nil)))
+    (let ((s2 (if (empty? ch) s
+                  (let ((d (get-or (car ch) "delta" (dict))))
+                    (let ((t (get-or d "content" nil))) (if (= (type-of t) 'string) (assoc s 'text (cat (get s 'text) t)) s))))))
+      (if (= (type-of u) 'map)
+          (let ((cached (get-or (get-or u "prompt_tokens_details" (dict)) "cached_tokens" 0)))
+            (assoc s2 'usage (dict "usage" (dict "input_tokens" (- (get-or u "prompt_tokens" 0) cached) "output_tokens" (get-or u "completion_tokens" 0)
+                                                 "cache_read_input_tokens" cached "cache_creation_input_tokens" 0)
+                                   "total_cost_usd" "0")))
+          (if (= (type-of (get-or ev "error" nil)) 'map) (assoc s2 'error (cat "GitHub Copilot: " (text-of (get-or (get ev "error") "message" "error")))) s2))))))
+(defprovider "copilot" (fn (c system prompt start)
+  (let ((cred (copilot-cred)))
+    (sse-op c (curl-argv "POST" (cat (copilot-base (get cred "access")) "/chat/completions")
+                         (append (list (cat "Authorization: Bearer " (get cred "access")) "Content-Type: application/json"
+                                       "Openai-Intent: conversation-edits" "X-Initiator: user")
+                                 copilot-headers)
+                         "x")
+            (json-emit (dict "model" (let ((m (conv-model c))) (if (= m "") "claude-sonnet-5.5" m)) "stream" #t
+                             "stream_options" (dict "include_usage" #t)
+                             "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" prompt))))
+            copilot-event
+            (fn (s raw status)
+              (if (if (= (get s 'text) "") (not (= status 200)) #f)
+                  (signal 'model/failed (provider-error "GitHub Copilot" status raw))
+                  (get s 'text)))
+            start))))
+(defmodels "copilot" "GitHub Copilot subscription"
+  (fn () (list (list "claude-opus-5.5" "Claude Opus 5.5") (list "claude-sonnet-5.5" "Claude Sonnet 5.5") (list "claude-haiku-5.5" "Claude Haiku 5.5")
+               (list "claude-fable-5.2" "Claude Fable 5.2") (list "gpt-6.2-sol" "GPT-6.2 Sol") (list "gpt-6.1-sol" "GPT-6.1 Sol")
+               (list "gpt-6-luna" "GPT-6 Luna") (list "gpt-5.3-codex" "GPT-5.3 Codex")))
+  (fn () (if (pi-cred "github-copilot") (list #t "Logged in with GitHub (shared with Pi)") (list #f "Not logged in"))))
+
+; ---- logins: one flow per provider at a time, advanced on each tick
+
+(def *logins* (dict))  ; provider -> {state code url message next interval ...}
+(def login-set (fn (p kvs) (def *logins* (assoc *logins* p (fields (get-or *logins* p (dict)) kvs)))))
+(def login-done (fn (p message) (login-set p (list 'state 'done 'message message)) (def *claude-auth* 'unknown) (toast! message)))
+(def login-failed (fn (p message) (login-set p (list 'state 'failed 'message message))))
+
+(def start-login (fn (p)
+  (if (= p "claude-code")
+      (begin (login-set p (list 'state 'waiting 'code nil 'url nil 'message "Claude Code is opening your browser to log in…" 'out ""))
+             (with-handler (* problem) (login-failed p "Claude Code is not installed: install it from claude.com/code, then log in again.")
+               (start-job (list "claude" "auth" "login") *project* nil
+                          (fn (out err code)
+                            (if (= code 0) (login-done p "Logged in to Claude") (login-failed p (cat "claude auth login failed: " (clip (cat out err) 400))))))))
+  (if (= p "codex")
+      (let ((r (curl-now "POST" (cat (openai-auth-url) "/api/accounts/deviceauth/usercode") (list "Content-Type: application/json")
+                         (json-emit (dict "client_id" codex-client)))))
+        (let ((j (json-or-nil (second r))))
+          (if (if j (some? (get-or j "user_code" nil)) #f)
+              (login-set p (list 'state 'waiting 'code (get j "user_code") 'device (get j "device_auth_id")
+                                 'url (cat (openai-auth-url) "/codex/device") 'interval (* 1000 (max2 1 (or2 (text->int (text-of (get-or j "interval" "5"))) 5)))
+                                 'next (+ (now-ms) 1000) 'message "Open the page, sign in to ChatGPT and enter the code."))
+              (login-failed p (cat "ChatGPT did not start a login: " (clip (second r) 300))))))
+  (if (= p "copilot")
+      (let ((r (curl-now "POST" (cat (github-url) "/login/device/code") (list "Accept: application/json" "Content-Type: application/x-www-form-urlencoded")
+                         (cat "scope=read:user&client_id=" copilot-client))))
+        (let ((j (json-or-nil (second r))))
+          (if (if j (some? (get-or j "user_code" nil)) #f)
+              (login-set p (list 'state 'waiting 'code (get j "user_code") 'device (get j "device_code")
+                                 'url (get-or j "verification_uri" "https://github.com/login/device") 'interval (* 1000 (max2 1 (get-or j "interval" 5)))
+                                 'next (+ (now-ms) 1000) 'message "Open the page, sign in to GitHub and enter the code."))
+              (login-failed p (cat "GitHub did not start a login: " (clip (second r) 300))))))
+      nil)))))
+
+(def poll-login (fn (p)
+  (let ((l (get *logins* p)))
+    (if (if (= (get l 'state) 'waiting) (if (some? (get l 'next)) (< (get l 'next) (now-ms)) #f) #f)
+        (begin
+          (login-set p (list 'next (+ (now-ms) (get l 'interval))))
+          (with-handler (* problem) (login-failed p (get problem 'message))
+            (if (= p "codex")
+                (let ((r (curl-now "POST" (cat (openai-auth-url) "/api/accounts/deviceauth/token") (list "Content-Type: application/json")
+                                   (json-emit (dict "device_auth_id" (get l 'device) "user_code" (get l 'code))))))
+                  (let ((j (json-or-nil (second r))))
+                    (if (if (= (car r) 200) (if j (some? (get-or j "authorization_code" nil)) #f) #f)
+                        (let ((t (curl-now "POST" (cat (openai-auth-url) "/oauth/token") (list "Content-Type: application/x-www-form-urlencoded")
+                                           (str (list "grant_type=authorization_code&client_id=" codex-client "&code=" (url-encode (get j "authorization_code"))
+                                                      "&code_verifier=" (url-encode (get j "code_verifier"))
+                                                      "&redirect_uri=" (url-encode (cat (openai-auth-url) "/deviceauth/callback")))))))
+                          (save-pi-cred "openai-codex" (codex-token-response (car t) (second t)))
+                          (login-done p "Logged in to ChatGPT"))
+                        nil)))
+                (let ((r (curl-now "POST" (cat (github-url) "/login/oauth/access_token") (list "Accept: application/json" "Content-Type: application/x-www-form-urlencoded")
+                                   (str (list "client_id=" copilot-client "&device_code=" (get l 'device) "&grant_type=urn:ietf:params:oauth:grant-type:device_code")))))
+                  (let ((j (json-or-nil (second r))))
+                    (if (if j (some? (get-or j "access_token" nil)) #f)
+                        (begin (save-pi-cred "github-copilot" (copilot-exchange (get j "access_token"))) (login-done p "Logged in to GitHub Copilot"))
+                        (let ((err (if j (get-or j "error" "") "")))
+                          (if (member? err (list "" "authorization_pending" "slow_down")) nil
+                              (login-failed p (cat "GitHub refused the login: " err))))))))))
+        nil))))
+(on 'tick (fn (now) (each poll-login (filter (fn (p) (not (= p "claude-code"))) (map-keys *logins*)))))
+
+; Only logins kept in Pi's file are logged out here; Claude Code's and the
+; Codex CLI's belong to those tools (log out there).
+(def pi-key (fn (p) (if (= p "codex") "openai-codex" (if (= p "copilot") "github-copilot" nil))))
+(def pi-owned? (fn (p) (if (pi-key p) (some? (pi-cred (pi-key p))) #f)))
+(def logout! (fn (p)
+  (if (pi-owned? p) (save-pi-cred (pi-key p) nil) nil)
+  (def *logins* (dissoc *logins* p))))
+
+; ---- the Logins dialog
+
+(def login-row (fn (g)
+  (let ((p (car g)) (st ((fourth g))) (l (get-or *logins* (car g) nil)))
+    (str (list "<div class=\"row login-row\"><span class=\"" (if (car st) "ok" "warn") "\">" (if (car st) "✓" "·") "</span>"
+               "<span class=\"t\">" (e (second g)) "<small>" (e (second st)) "</small>"
+               (if (if l (= (get l 'state) 'waiting) #f)
+                   (str (list "<small class=\"login-flow\">" (e (get l 'message))
+                              (if (get l 'code) (str (list " Code: <b class=\"login-code\">" (e (get l 'code)) "</b>")) "")
+                              (if (get l 'url) (str (list " <a target=\"_blank\" rel=\"noopener\"" (attr "href" (get l 'url)) ">" (e (get l 'url)) "</a>")) "")
+                              "</small>"))
+                   (if (if l (= (get l 'state) 'failed) #f) (str (list "<small class=\"warn-text\">" (e (get l 'message)) "</small>")) ""))
+               "</span>"
+               (if (member? p (list "claude-code" "codex" "copilot"))
+                   (if (car st)
+                       (if (pi-owned? p)
+                       (str (list "<button type=\"button\" class=\"btn\" data-post=\"/api/logout\"" (attr "data-arg-provider" p) ">Log out</button>"))
+                       "")
+                       (str (list "<button type=\"button\" class=\"btn primary\" data-post=\"/api/login\"" (attr "data-arg-provider" p) ">Log in</button>")))
+                   "")
+               "</div>")))))
+(defdialog "logins" (fn (page)
+  (dialog-frame "dialog" "Logins" "Your subscriptions and keys. Logins are shared with Pi (~/.pi/agent/auth.json)."
+                (str (list "<input type=\"hidden\" name=\"name\" value=\"\"><div class=\"steps-box\">" (str (map-list login-row *model-groups*)) "</div>"))
+                "Done")))
+(defaction "login" (fn (body page) (start-login (arg body "provider")) (set-page page 'dialog "logins")))
+(defaction "logout" (fn (body page) (logout! (arg body "provider")) (set-page page 'dialog "logins")))
+(defcommand "Models" "Log in…" "post:/api/dialog?name=logins" "")
+(defcss ".login-row .t small{display:block} .login-code{font-family:var(--font-mono);letter-spacing:.1em;color:var(--foreground)} .login-flow a{color:var(--brand)}")

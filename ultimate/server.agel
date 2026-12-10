@@ -1,0 +1,417 @@
+; Ultimate in Agel — the web server: one event loop for the browser, the
+; models and the tools.
+;
+;   ultimate web [--port N] [--no-open] [options]
+;
+; The loop waits on everything at once (io/wait): the listening socket,
+; every browser connection, and every model or shell process in flight.
+; Each turn it accepts connections, answers complete requests, collects
+; finished operations, starts the next steps of conversations with work,
+; fires due automations, and pushes changed regions to every open page
+; over its event stream. A page is one event stream; its state (which
+; conversation or surface it shows, its panel, its dialog) lives here.
+; The port is the first free one from 4747, as in the original, unless
+; --port, ULTIMATE_PORT or the settings' "port" fixes it.
+
+(def *listener* nil)
+(def *url* nil)
+(def *conns* (dict))      ; connection -> {buf page}
+(def *pages* (dict))      ; page id -> page
+(def *next-page* 0)
+(def *static* (dict))
+(def *web-stats* (dict 'requests 0 'request-us 0 'pushes 0 'push-us 0 'push-bytes 0 'loops 0))
+
+(def bump (fn (key n) (def *web-stats* (assoc *web-stats* key (+ (get *web-stats* key) n)))))
+
+; ---- start
+
+(def explicit-port (fn ()
+  (let ((p (or2 (option "--port") (env/get "ULTIMATE_PORT"))))
+    (if p (text->int p) (get-or *settings* "port" nil)))))
+
+(def listen-from (fn (port last)
+  (if (< last port) nil
+      (let ((l (net/listen port))) (if l l (listen-from (+ port 1) last))))))
+
+(def load-static (fn ()
+  (def *static* (dict "/ui.css" (list "text/css; charset=utf-8" (fs/read (path-join *clone* "web/ui.css")))
+                      "/ui.js" (list "text/javascript; charset=utf-8" (fs/read (path-join *clone* "web/ui.js")))
+                      "/favicon.svg" (list "image/svg+xml" (favicon))
+                      "/ext.js" (list "text/javascript; charset=utf-8" (text/join *client-js* "\n"))
+                      "/ext.css" (list "text/css; charset=utf-8" (text/join *client-css* "\n"))))))
+
+(def open-window (fn (url)
+  (if (if (option "--no-open") #t (= (env/get "ULTIMATE_NO_OPEN") "1")) nil
+      (let ((app (cat "--app=" url)))
+        (if (fs/exists? "/Applications/Google Chrome.app")
+            (proc/run (list "open" "-na" "Google Chrome" "--args" app) nil nil 10000)
+            (proc/run (list "sh" "-c" (str (list "xdg-open " url " 2>/dev/null || open " url " 2>/dev/null"))) nil nil 10000))))))
+
+(def serve-web (fn ()
+  (def *stamp* #t)
+  (def *concurrency* (get-or *settings* "concurrency" 6))
+  (load-static)
+  (let ((fixed (explicit-port)))
+    (let ((l (if fixed (net/listen fixed) (listen-from 4747 4847))))
+      (if (nil? l)
+          (begin (io/eprint (if fixed (say (list "Port " fixed " is in use; free it or start with --port N.\n")) "No free port from 4747 to 4847.\n")) 1)
+          (begin
+            (def *listener* l)
+            (def *url* (say (list "http://127.0.0.1:" (net/port l))))
+            (io/print (say (list "Ultimate: " *url* "\n")))
+            (fs/write (path-join *home* "storage.lock") *url*)   ; restore refuses while this answers
+            (fire 'boot *url*)
+            (open-window (say (list "http://ultimate.localhost:" (net/port l))))
+            (web-loop 0 (clock/ms))))))))
+
+; ---- the loop
+
+(def startable-ids (fn () (sort-by (fn (x) x) (filter startable? (conv-ids)))))
+
+; Start one step for each conversation that can take one, within the
+; concurrency limit. A step that finishes at once (a read, an edit, a
+; scripted reply) commits now; one that waits is in flight.
+(def run-some (fn ()
+  (if (held?) nil (run-some-now))))
+; Extensions may hold new work (pause): (defhold (fn () bool)).
+(def held? (fn () (any? (fn (f) (with-handler (* problem) #f (f))) (live-fns *holds*))))
+(def run-some-now (fn ()
+  (if (not (empty? (st 'queue))) (land (car (st 'queue))) nil)
+  (each (fn (c) (if (if (startable? c) (< (busy-slots) *concurrency*) #f) (step c) nil)) (startable-ids))))
+
+(def web-loop (fn (last-tick last-beat)
+  (if (if (st 'swap) #t *restart-requested*) (begin (close-everything) 75)
+      (let ((handles (cons *listener* (append (map-keys *conns*) (append (inflight-handles) (job-handles)))))
+            ; a job's exit status can trail its last output: look again soon
+            (timeout (if (if (held?) #t (if (empty? (startable-ids)) (empty? (st 'queue)) #f)) (if (empty? *jobs*) 1000 20) 0)))
+        (let ((ready (io/wait handles timeout)) (now (clock/ms)))
+          (bump 'loops 1)
+          (accept-all)
+          (each read-conn (filter (fn (h) (has-key? *conns* h)) ready))
+          (poll-inflight)
+          (if (empty? *jobs*) nil (poll-jobs))
+          (if (empty? (map-keys *held*)) nil (poll-held))
+          (deliver-queued)
+          (run-some)
+          (let ((tick (if *tick-soon* (begin (def *tick-soon* #f) #t) (< 900 (- now last-tick)))))
+            (if tick (begin (tick-automations (clock/epoch-ms)) (fire 'tick (clock/epoch-ms))) nil)
+            (push-updates tick)
+            (if (< 15000 (- now last-beat)) (heartbeat) nil)
+            (web-loop (if tick now last-tick) (if (< 15000 (- now last-beat)) now last-beat))))))))
+
+(def close-everything (fn ()
+  (with-handler (* p) nil (fs/remove (path-join *home* "storage.lock")))
+  (each (fn (h) (net/close h)) (map-keys *conns*))
+  (net/close *listener*)))
+
+; ---- connections and requests
+
+(def accept-all (fn ()
+  (let ((h (net/accept *listener*)))
+    (if (nil? h) nil
+        (begin (def *conns* (assoc *conns* h (dict 'buf "" 'page nil))) (accept-all))))))
+
+(def drop-conn (fn (h)
+  (let ((page (get (get *conns* h) 'page)))
+    (if page (def *pages* (dissoc *pages* page)) nil)
+    (def *conns* (dissoc *conns* h))
+    (net/close h))))
+
+(def read-conn (fn (h)
+  (let ((text (net/recv h)))
+    (if (nil? text) (drop-conn h)
+        (let ((c (get *conns* h)))
+          (if (get c 'page) nil
+              (begin (def *conns* (assoc *conns* h (assoc c 'buf (cat (get c 'buf) text))))
+                     (serve-requests h))))))))
+
+(def serve-requests (fn (h)
+  (let ((c (get *conns* h)))
+    (let ((taken (http-take (get c 'buf))))
+      (if (nil? taken) nil
+          (begin
+            (def *conns* (assoc *conns* h (assoc c 'buf (second taken))))
+            (let ((start (clock/us)))
+              (let ((answer (with-handler (* problem) (begin (io/eprint (say (list "web: " (get (car taken) 'method) " " (get (car taken) 'path) " failed: " (agel/print problem) "\n")))
+                                                  (text-response 500 (say (list (get problem 'kind) ": " (get problem 'message)))))
+                              (route h (car taken)))))
+                (bump 'requests 1)
+                (bump 'request-us (- (clock/us) start))
+                (if (= answer 'stream) nil
+                (if (= (type-of answer) 'map)
+                    ; held: answered later, when its poll gives the response
+                    (def *held* (assoc *held* h (assoc answer 'close (= (lower-ascii (or2 (header (car taken) "connection") "")) "close"))))
+                    (if (if (net/send h answer) (not (= (lower-ascii (or2 (header (car taken) "connection") "")) "close")) #f)
+                        (serve-requests h)
+                        (drop-conn h))))))))))))
+
+; Held responses: a route answers (dict 'poll f) to reply later; f answers
+; nil until the response text is ready (an MCP call waiting on a tool).
+(def *held* (dict))
+(def poll-held (fn ()
+  (each (fn (h)
+          (let ((x (get *held* h)))
+            (let ((answer (with-handler (* problem) (text-response 500 (get problem 'message)) ((get x 'poll)))))
+              (if (nil? answer) nil
+                  (begin (def *held* (dissoc *held* h))
+                         (if (if (net/send h answer) (not (get x 'close)) #f) (serve-requests h) (drop-conn h)))))))
+        (map-keys *held*))))
+; POST routes extensions add (MCP endpoints and the like): path -> (fn (request) answer).
+(def *ext-post-routes* (dict))
+; (defquerypage key f): "/?key=…" is f's whole page (ShowMe's walkthrough), not the app.
+(def *query-pages* nil)
+(def defquerypage (fn (key f) (def *query-pages* (append *query-pages* (list (list key *current-ext* f))))))
+(def query-page (fn (request)
+  (let ((q (get-or request 'query (dict))))
+    (let ((hit (find-first (fn (x) (if (has-key? q (car x)) (ext-on? (second x)) #f)) *query-pages*)))
+      (if hit ((third hit) request) nil)))))
+(def defpostroute (fn (path f) (def *ext-post-routes* (assoc *ext-post-routes* path f))))
+
+(def route (fn (h request)
+  (let ((method (get request 'method)) (path (get request 'path)))
+    (if (not (admitted? request)) (json-response 403 (dict "error" "Forbidden"))
+    (if (has-key? *static* path) (let ((s (get *static* path))) (response 200 (car s) (second s) "Cache-Control: max-age=3600\r\n"))
+    (if (= path "/") (or2 (query-page request) (html-response (render-page (page-from-query (start-page request) (get request 'query)))))
+    (if (= path "/events") (open-stream h request)
+    (if (= path "/api/state") (json-response 200 (state-summary))
+    (if (if (= method "GET") (has-key? *ext-routes* path) #f) ((get *ext-routes* path) request)
+    (if (if (= method "POST") (has-key? *ext-post-routes* path) #f) ((get *ext-post-routes* path) request)
+    (if (if (= method "POST") (starts-with? path "/api/") #f)
+        (let ((body (if (= (get request 'body) "") (dict) (json-parse (get request 'body)))))
+          (if (not (= (type-of body) 'map)) (json-response 400 (dict "error" "The body must be a JSON object"))
+          (let ((page (get *pages* (text->int (text-of (get-or body "stream" "0"))))))
+            (def *request* (fields request (list 'tz (get-or body "tz" nil))))
+            (let ((result (with-handler (* problem) (begin (def *request* nil) (signal (get problem 'kind) (get problem 'message)))
+                                        (action (text-after path "/api/") body (or2 page (dict))))))
+              (def *request* nil)
+              (if (if (= (type-of result) 'string) (starts-with? result "HTTP/") #f) result (response 204 "text/plain" "" nil))))))
+        (text-response 404 "Unknown endpoint"))))))))))))
+
+; ---- pages
+
+(def default-dialog (fn ()
+  (if (choice "ready-done" #f) "" (if (option "--provider") "" "getready"))))
+
+(def page-from-query (fn (page q)
+  (let ((c (text->int (get-or q "conversation" ""))) (s (get-or q "surface" nil)))
+    (fields page (list 'view (if (if c (conv-exists? c) #f) c (or2 (get page 'view) *standing*))
+                       'surface (if s s (if c "agent" (or2 (get page 'surface) "agent")))
+                       'panel (or2 (get page 'panel) "todos")
+                       'target (or2 (get page 'target) "normal")
+                       'dialog (if (has-key? page 'dialog) (get page 'dialog) (default-dialog)))))))
+
+(def open-stream (fn (h request)
+  (def *next-page* (+ *next-page* 1))
+  (let ((id *next-page*))
+    (let ((page (fields (page-from-query (start-page request) (get request 'query)) (list 'id id 'conn h 'sent (dict) 'blocks nil 'mainkey nil 'version -1))))
+      (def *pages* (assoc *pages* id page))
+      (def *conns* (assoc *conns* h (assoc (get *conns* h) 'page id)))
+      (net/send h (sse-head))
+      (net/send h (sse-event "hello" (int->text id)))
+      ; The page was just rendered for GET /; remember it as sent so the
+      ; first push carries only what changed since.
+      (def *pages* (assoc *pages* id (fields (second (full-patches page)) (list 'version *commits* 'lv (live-version)))))
+      'stream))))
+
+(def set-page (fn (page key value)
+  (let ((id (get page 'id)))
+    (if (has-key? *pages* id)
+        (begin (def *pages* (assoc *pages* id (assoc (assoc (get *pages* id) key value) 'version -1)))
+               (if (member? key (list 'view 'surface 'panel 'target)) (fire 'navigate (get *pages* id)) nil))
+        nil))))
+; Where a new page starts: extensions (viewers) may answer navigation
+; fields for the person asking; otherwise the defaults.
+(def *start-page-fns* nil)
+(def defstartpage (fn (f) (def *start-page-fns* (append *start-page-fns* (list (owned f))))))
+(def start-page (fn (request)
+  (let ((fs (live-fns *start-page-fns*)))
+    (if (empty? fs) (dict)
+        (begin (def *request* request) (let ((p (with-handler (* problem) (dict) ((car fs))))) (def *request* nil) (or2 p (dict))))))))
+
+(def heartbeat (fn ()
+  (each (fn (id) (let ((p (get *pages* id))) (if (net/send (get p 'conn) (sse-event "heartbeat" "{}")) nil (drop-conn (get p 'conn)))))
+        (map-keys *pages*))))
+
+; ---- pushing changes
+;
+; A page remembers the HTML it last got for each region and the blocks of
+; its transcript; a push sends only what differs. The committed state
+; changes only on commits, so a page whose version matches *commits* only
+; needs its live region (streamed text, running tools, timers).
+
+(def live-version (fn ()
+  (+ (fold (fn (acc c) (+ acc (size (get *live* c)))) 0 (map-keys *live*))
+     (fold (fn (acc k) (+ acc (size (get *tool-live* k)))) 0 (map-keys *tool-live*))
+     (count (map-keys *inflight*)) *repaints*)))
+
+; One page's failed render is logged and skipped; it never stops the server.
+(def push-updates (fn (tick)
+  (each (fn (id) (with-handler (* problem) (io/eprint (say (list "web: pushing page " id " failed: " (agel/print problem) "\n")))
+                   (push-page id tick)))
+        (map-keys *pages*))))
+
+(def patch (fn (mode target html) (sse-event "patch" (str (list mode " " target "\n" html)))))
+
+(def push-page (fn (id tick)
+  (let ((page (get *pages* id)) (start (clock/us)))
+    (let ((full (if tick #t (not (= (get page 'version) *commits*))))
+          (lv (live-version)))
+      (if (if full #f (= lv (get page 'lv))) nil
+          (let ((out (if full (full-patches page) (live-patches page))))
+            (let ((text (str (car out))) (page2 (fields (second out) (list 'version *commits* 'lv lv))))
+              (def *pages* (assoc *pages* id page2))
+              (if (= text "") nil
+                  (begin (bump 'pushes 1) (bump 'push-bytes (size text))
+                         (if (net/send (get page 'conn) text) nil (drop-conn (get page 'conn)))))
+              (bump 'push-us (- (clock/us) start)))))))))
+
+; Region diffing: (patches page) where page records what it last sent.
+(def region (fn (acc key html target)
+  (let ((page (second acc)))
+    (if (= (get (get page 'sent) key) html) acc
+        (list (cons (patch "replace" target html) (car acc))
+              (assoc page 'sent (assoc (get page 'sent) key html)))))))
+
+(def live-patches (fn (page)
+  (let ((acc (list nil page)))
+    (if (if (= (get page 'surface) "agent") (some? (get page 'view)) #f)
+        (let ((c (get page 'view)))
+          (title-patch (transcript-patches (region acc 'live (render-live c) "live") c)))
+        acc))))
+
+(def full-patches (fn (page)
+  (let ((acc (list nil page)))
+    (let ((acc (region (region (region (region (region acc 'topbar (render-topbar page) "topbar")
+                                               'sidebar (render-sidebar page) "sidebar")
+                                       'statusbar (render-statusbar) "statusbar")
+                               'panel (render-panel page) "panel")
+                       'dialog (render-dialog page) "dialog")))
+      (title-patch (main-patches acc))))))
+
+(def title-patch (fn (acc)
+  (let ((title (page-title (second acc))))
+    (if (= (get (get (second acc) 'sent) 'title) title) acc
+        (list (cons (patch "title" "" title) (car acc))
+              (assoc (second acc) 'sent (assoc (get (second acc) 'sent) 'title title)))))))
+
+(def mainkey (fn (page) (list (get page 'surface) (get page 'view) (get page 'target))))
+
+(def main-patches (fn (acc)
+  (let ((page (second acc)))
+    (if (not (= (get page 'mainkey) (mainkey page)))
+        (let ((html (render-main page)) (c (get page 'view)))
+          (list (cons (patch "replace" "main" html) (car acc))
+                (fields page (list 'mainkey (mainkey page)
+                                   'blocks (if (= (get page 'surface) "agent") (map-list (fn (b) (list (car b) (second b))) (conv-blocks c)) nil)
+                                   'open (if (= (get page 'surface) "agent") (fold (fn (m b) (if (block-open? c b) (assoc m (car b) (block-html c b)) m)) (dict) (conv-blocks c)) (dict))
+                                   'sent (fields (get page 'sent) (list 'live (if (= (get page 'surface) "agent") (render-live c) nil)
+                                                                        'head nil 'composer nil 'headers (if (= (get page 'surface) "agent") (render-conv-headers c) nil) 'surface-html html))))))
+        (if (= (get page 'surface) "agent")
+            (let ((c (get page 'view)))
+              (transcript-patches (region (region (region (region acc 'head (render-head c) "conv-head")
+                                                          'headers (render-conv-headers c) "conv-headers")
+                                                  'composer (render-composer c page) "composer-wrap")
+                                          'live (render-live c) "live")
+                                  c))
+            (if (= (get page 'surface) "review") acc
+                (let ((html (render-main page)))
+                  (if (= html (get (get page 'sent) 'surface-html)) acc
+                      (list (cons (patch "replace" "main" html) (car acc))
+                            (assoc page 'sent (assoc (get page 'sent) 'surface-html html)))))))))))
+
+; New blocks are appended; a block whose last entry changed, or that has
+; an open call, is replaced.
+(def transcript-patches (fn (acc c)
+  (let ((page (second acc)) (blocks (conv-blocks c)))
+    (let ((before (fold (fn (m b) (assoc m (car b) (second b))) (dict) (get page 'blocks))))
+      ; An open block (a running tool, a question card) is compared by its
+      ; HTML, so a card the user is filling in is not replaced needlessly.
+      (let ((step (fold (fn (out b)
+                          (let ((ps (car out)) (open (second out)))
+                            (if (not (has-key? before (car b)))
+                                (let ((html (block-html c b)))
+                                  (list (cons (patch "append" "transcript" html) ps) (if (block-open? c b) (assoc open (car b) html) open)))
+                                (if (block-open? c b)
+                                    (let ((html (block-html c b)))
+                                      (if (= html (get (get page 'open) (car b))) (list ps (assoc open (car b) html))
+                                          (list (cons (patch "replace" (say (list "b" (car b))) html) ps) (assoc open (car b) html))))
+                                    (if (if (= (get before (car b)) (second b)) (not (has-key? (get-or page 'open (dict)) (car b))) #f) out
+                                        (list (cons (patch "replace" (say (list "b" (car b))) (block-html c b)) ps) open))))))
+                        (list nil (dict)) blocks)))
+        (let ((ps (car step)) (page (fields page (list 'open (second step) 'blocks (map-list (fn (b) (list (car b) (second b))) blocks)))))
+          (if (empty? ps) (list (car acc) page)
+              (list (append (if (empty? (get (second acc) 'blocks)) (list (patch "inner" "transcript" "")) nil) (append (car acc) (reverse ps)))
+                    page))))))))
+
+; ---- actions from the page
+
+(def arg (fn (body key) (get-or body key nil)))
+(def arg-int (fn (body key) (let ((v (get-or body key nil))) (if (= (type-of v) 'int) v (if v (text->int (text-of v)) nil)))))
+(def page-conv (fn (body page) (or2 (arg-int body "conversation") (or2 (get page 'view) *standing*))))
+
+(def onboarding-prompt (fn ()
+  (str (list "[onboarding] The user just opened Ultimate in " (basename *project*)
+             ". Read the how-ultimate-works skill and walk them through it."))))
+
+(def start-onboarding (fn ()
+  (choose! "onboarded" #t)
+  (input *standing* (onboarding-prompt))))
+
+(def action (fn (name body page)
+  (if (= name "view") (let ((id (get page 'id))) (if (has-key? *pages* id) (begin (def *pages* (assoc *pages* id (fields (page-from-query (get *pages* id) body) (list 'version -1)))) (fire 'navigate (get *pages* id))) nil))
+  (if (= name "submit") (let ((text (text/trim (text-of (arg body "text"))))) (if (= text "") nil (submit! (page-conv body page) text (arg body "mode"))))
+  (if (= name "stop") (stop! (page-conv body page))
+  (if (= name "answer") (answer-card body)
+  (if (= name "dismiss") (dismiss! (arg body "call"))
+  (if (= name "choose") (begin (choose! (arg body "key") (arg body "value")) (apply-choices))
+  (if (= name "onboard") (start-onboarding)
+  (if (= name "dialog") (set-page page 'dialog (or2 (arg body "name") ""))
+  (if (= name "getready") (let ((m (or2 (arg body "model") "")))
+                           (if (arg body "provider") (choose! "provider" (arg body "provider")) (choose! "provider" (model-provider m)))
+                           (choose! "model" (model-id m))
+                                 (choose! "ready-done" #t) (apply-choices) (set-page page 'dialog "")
+                                 (if (choice "onboarded" #f) nil (start-onboarding)))
+  (if (= name "panel") (set-page page 'panel (arg body "tab"))
+  (if (= name "target") (set-page page 'target (let ((t (arg body "target"))) (if (= t "toggle") (if (= (get page 'target) "side") "normal" "side") t)))
+  (if (= name "side") (let ((text (text/trim (text-of (arg body "text"))))) (if (= text "") nil (begin (side-submit! (page-conv body page) text) (set-page page 'panel "side"))))
+  (if (= name "side-back") (side-send-back! (page-conv body page))
+  (if (= name "todo-add") (let ((text (text/trim (text-of (arg body "text"))))) (if (= text "") nil (todo-add! 'user text)))
+  (if (= name "todo-done") (commit (list 'todo-done (arg-int body "id") (= (arg body "done") "yes")))
+  (if (= name "todo-work") (let ((t (get (map-of 'todos) (arg-int body "id"))))
+                             (if t (input *standing* (say (list (if (= (get t 'owner) 'user) "Help me with to-do #" "Work on to-do #") (get t 'id) ": " (get t 'text)))) nil))
+  (if (= name "automation-run") (let ((a (find-first (fn (a) (= (get a "name") (arg body "name"))) (automations)))) (if a (fire! a (clock/epoch-ms)) nil))
+  (if (= name "automation-toggle") (let ((key (cat "automation-off:" (arg body "name")))) (choose! key (not (choice key #f))))
+  (if (= name "review-line") (set-page page 'comments (append (or2 (get page 'comments) nil) (list (list (arg body "file") (arg-int body "line") (or2 (text/trim (text-of (or2 (arg body "text") ""))) "(no text)")))))
+  (if (= name "review-discard") (set-page page 'comments nil)
+  (if (= name "review-send") (begin (input (or2 (arg-int body "to") *standing*)
+                                           (str (list "Review comments:\n" (unlines (map-list (fn (cm) (say (list "- " (car cm) ":" (second cm) " — " (third cm)))) (get page 'comments))))))
+                                    (set-page page 'comments nil))
+      (if (has-key? *ext-actions* name) ((get *ext-actions* name) body page)
+      (json-response 404 (dict "error" (cat "Unknown action " name)))))))))))))))))))))))))))
+
+; A card's answers: for question i, "o<i>" (something else) wins over the
+; chosen or typed "a<i>".
+(def answer-card (fn (body)
+  (let ((c (arg-int body "conversation")) (call (arg body "call")))
+    (let ((op (get *inflight* c)))
+      (if (if op (= (car (get op 'call)) call) #f)
+          (let ((qs (ask-questions (cdr (second (get op 'call))))))
+            (answer! call qs
+                     (map-list (fn (i) (let ((other (text/trim (text-of (or2 (arg body (say (list "o" i))) "")))))
+                                         (if (= other "") (let ((a (arg body (say (list "a" i))))) (if (= (text-of (or2 a "")) "") nil a)) other)))
+                               (range 0 (count qs)))
+                     (text/trim (text-of (or2 (arg body "note") "")))))
+          nil)))))
+
+; ---- what tests and benchmarks read
+
+(def state-summary (fn ()
+  (dict "url" *url* "commits" *commits* "entries" (- (st 'next-entry) 1) "busy" (count (map-keys *inflight*))
+        "inflight" (map-list (fn (c) (dict "conversation" c "kind" (get (get *inflight* c) 'kind) "name" (get-or (get *inflight* c) 'name ""))) (map-keys *inflight*))
+        "questions" (count (open-questions)) "pages" (count (map-keys *pages*))
+        "conversations" (map-list (fn (c) (dict "id" c "kind" (conv-field c 'kind) "title" (conv-title c) "state" (conv-state c)
+                                                "entries" (count (conv-field c 'entries))))
+                                  (sort-by (fn (x) x) (conv-ids)))
+        "web" (dict "requests" (get *web-stats* 'requests) "requestUs" (get *web-stats* 'request-us)
+                    "pushes" (get *web-stats* 'pushes) "pushUs" (get *web-stats* 'push-us) "pushBytes" (get *web-stats* 'push-bytes)
+                    "loops" (get *web-stats* 'loops)))))

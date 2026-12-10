@@ -889,7 +889,7 @@ proc posix_spawn_file_actions_addchdir_np(actions: var Tposix_spawn_file_actions
     path: cstring): cint {.importc, header: "<spawn.h>".}
 
 proc spawnProcess(word: string, argv: seq[Value], cwd: Value, stdinPath, outPath, errPath: string,
-                  ownGroup: bool): Pid =
+                  ownGroup: bool, outFd: cint = -1, errFd: cint = -1): Pid =
   if argv.len == 0: raise condition("proc/argv", word & " needs a program")
   var strings: seq[string]
   for argument in argv: strings.add hostText(word, argument)
@@ -910,6 +910,8 @@ proc spawnProcess(word: string, argv: seq[Value], cwd: Value, stdinPath, outPath
   if errPath.len > 0:
     discard posix_spawn_file_actions_addopen(actions, 2, errPath.cstring,
       O_WRONLY or O_CREAT or O_TRUNC, 0o600)
+  if outFd >= 0: discard posix_spawn_file_actions_adddup2(actions, outFd, 1)
+  if errFd >= 0: discard posix_spawn_file_actions_adddup2(actions, errFd, 2)
   if cwd.kind != vkNil:
     discard posix_spawn_file_actions_addchdir_np(actions, hostText(word, cwd).cstring)
   if ownGroup:
@@ -968,6 +970,386 @@ proc procExec(args: seq[Value]): Value =
   var status: cint
   discard waitpid(pid, status, 0)
   exitCode(status)
+
+# ------------------------------------------------------------- events
+#
+# Sockets and background processes, all non-blocking, in one thread. A
+# stream's bytes wait in `raw` until a read takes the complete UTF-8 prefix.
+# `io/wait` polls the listed descriptors; while a listed process has not
+# been reaped it polls in short slices, so an exit is noticed promptly.
+
+type
+  HandleKind = enum hkListener, hkConn, hkProc
+  Stream = object
+    fd: cint
+    raw: string
+    eof: bool
+  Handle = ref object
+    case kind: HandleKind
+    of hkListener: listenFd: cint
+    of hkConn: conn: Stream
+    of hkProc:
+      pid: Pid
+      output, errors: Stream
+      reaped: bool
+      status: cint
+
+var handles = initTable[int64, Handle]()
+var lastHandle = 0'i64
+
+const replacement = "\xEF\xBF\xBD"
+const pumpLimit = 1 shl 20
+const netWaitMs = 5000
+
+proc register(handle: Handle): Value =
+  inc lastHandle
+  handles[lastHandle] = handle
+  int64Value(lastHandle)
+
+proc findHandle(word: string, value: Value, kinds: set[HandleKind]): Handle =
+  let id = hostInt(word, value)
+  result = handles.getOrDefault(id)
+  if result.isNil or result.kind notin kinds:
+    raise condition(word, word & ": no such handle " & $id)
+
+proc prepareFd(fd: cint) =
+  discard fcntl(fd, F_SETFD, FD_CLOEXEC)
+  discard fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) or O_NONBLOCK)
+
+proc prepareSocket(fd: cint) =
+  prepareFd(fd)
+  when declared(SO_NOSIGPIPE):
+    var one: cint = 1
+    discard setsockopt(SocketHandle(fd), SOL_SOCKET, SO_NOSIGPIPE, addr one, SockLen(sizeof(one)))
+
+proc remainingMs(deadline: MonoTime): int =
+  int((deadline - getMonoTime()).inMilliseconds)
+
+# The lead byte's sequence width and the allowed range of its second byte,
+# as Rust's UTF-8 validation has them; width 0 is never valid.
+proc utf8Lead(c: uint8): (int, uint8, uint8) =
+  case c
+  of 0xC2'u8..0xDF'u8: (2, 0x80'u8, 0xBF'u8)
+  of 0xE0'u8: (3, 0xA0'u8, 0xBF'u8)
+  of 0xE1'u8..0xEC'u8, 0xEE'u8, 0xEF'u8: (3, 0x80'u8, 0xBF'u8)
+  of 0xED'u8: (3, 0x80'u8, 0x9F'u8)
+  of 0xF0'u8: (4, 0x90'u8, 0xBF'u8)
+  of 0xF1'u8..0xF3'u8: (4, 0x80'u8, 0xBF'u8)
+  of 0xF4'u8: (4, 0x80'u8, 0x8F'u8)
+  else: (0, 0'u8, 0'u8)
+
+proc continues(raw: string, at, index: int, low, high: uint8): bool =
+  let b = raw[at + index].uint8
+  if index == 1: b >= low and b <= high else: b >= 0x80'u8 and b <= 0xBF'u8
+
+# Where a trailing sequence that is valid so far but incomplete begins;
+# raw.len when there is none.
+proc cutPoint(raw: string): int =
+  for k in countdown(raw.len - 1, max(0, raw.len - 3)):
+    let c = raw[k].uint8
+    if c >= 0x80'u8 and c <= 0xBF'u8: continue
+    let (width, low, high) = utf8Lead(c)
+    if width == 0 or raw.len - k >= width: return raw.len
+    for index in 1 ..< raw.len - k:
+      if not continues(raw, k, index, low, high): return raw.len
+    return k
+  raw.len
+
+# Decodes as String::from_utf8_lossy: each maximal invalid subpart becomes
+# one U+FFFD.
+proc lossy(raw: string): string =
+  result = newStringOfCap(raw.len)
+  var i = 0
+  while i < raw.len:
+    let c = raw[i].uint8
+    if c < 0x80'u8:
+      result.add raw[i]
+      inc i
+      continue
+    let (width, low, high) = utf8Lead(c)
+    if width == 0:
+      result.add replacement
+      inc i
+      continue
+    var j = 1
+    while j < width and i + j < raw.len and continues(raw, i, j, low, high): inc j
+    if j == width: result.add raw[i ..< i + width]
+    else: result.add replacement
+    i += j
+
+proc hasText(stream: Stream): bool =
+  stream.raw.len > 0 and (stream.eof or cutPoint(stream.raw) > 0)
+
+proc takeText(stream: var Stream): string =
+  let cut = if stream.eof: stream.raw.len else: cutPoint(stream.raw)
+  result = lossy(stream.raw[0 ..< cut])
+  stream.raw = stream.raw[cut .. ^1]
+
+proc pump(stream: var Stream, closeAtEnd: bool) =
+  if stream.eof or stream.fd < 0: return
+  var buffer: array[65536, char]
+  var total = 0
+  while total < pumpLimit:
+    let n = read(stream.fd, addr buffer[0], buffer.len)
+    if n > 0:
+      let start = stream.raw.len
+      stream.raw.setLen(start + n)
+      copyMem(addr stream.raw[start], addr buffer[0], n)
+      total += n
+    elif n < 0 and errno == EINTR: continue
+    elif n < 0 and (errno == EAGAIN or errno == EWOULDBLOCK): return
+    else:
+      stream.eof = true
+      if closeAtEnd:
+        discard close(stream.fd)
+        stream.fd = -1
+      return
+
+proc reap(handle: Handle) =
+  if handle.reaped: return
+  var status: cint
+  let waited = waitpid(handle.pid, status, WNOHANG)
+  if waited == handle.pid:
+    handle.reaped = true
+    handle.status = status
+  elif waited < 0 and errno == ECHILD:
+    handle.reaped = true
+
+proc pumpHandle(handle: Handle) =
+  case handle.kind
+  of hkListener: discard
+  of hkConn: pump(handle.conn, false)
+  of hkProc:
+    pump(handle.output, true)
+    pump(handle.errors, true)
+    reap(handle)
+
+proc procFinished(handle: Handle): bool =
+  handle.reaped and handle.output.eof and handle.errors.eof
+
+proc isReady(handle: Handle): bool =
+  case handle.kind
+  of hkListener:
+    var fds = TPollfd(fd: handle.listenFd, events: POLLIN)
+    poll(addr fds, 1, 0) > 0 and (fds.revents and POLLIN) != 0
+  of hkConn: handle.conn.eof or hasText(handle.conn)
+  of hkProc: hasText(handle.output) or hasText(handle.errors) or procFinished(handle)
+
+proc killGroup(handle: Handle) =
+  if not procFinished(handle): discard kill(-handle.pid, SIGKILL)
+
+proc closeStream(stream: var Stream) =
+  if stream.fd >= 0:
+    discard close(stream.fd)
+    stream.fd = -1
+
+proc netListen(args: seq[Value]): Value =
+  hostArity("net/listen", args, 1)
+  let port = hostInt("net/listen", args[0])
+  if port < 0 or port > 65535: raise condition("net/listen", "net/listen: bad port " & $port)
+  let fd = cint(socket(AF_INET, SOCK_STREAM, 0))
+  if fd < 0: raise condition("net/listen", "net/listen: " & $strerror(errno))
+  var one: cint = 1
+  discard setsockopt(SocketHandle(fd), SOL_SOCKET, SO_REUSEADDR, addr one, SockLen(sizeof(one)))
+  var address: Sockaddr_in
+  zeroMem(addr address, sizeof(address))
+  address.sin_family = TSa_Family(AF_INET)
+  address.sin_port = htons(uint16(port))
+  address.sin_addr.s_addr = inet_addr("127.0.0.1")
+  if bindSocket(SocketHandle(fd), cast[ptr SockAddr](addr address), SockLen(sizeof(address))) != 0:
+    let error = errno
+    discard close(fd)
+    if error == EADDRINUSE: return nilValue
+    raise condition("net/listen", "net/listen: " & $strerror(error))
+  if listen(SocketHandle(fd), 128) != 0:
+    let error = errno
+    discard close(fd)
+    raise condition("net/listen", "net/listen: " & $strerror(error))
+  prepareFd(fd)
+  register(Handle(kind: hkListener, listenFd: fd))
+
+proc netPort(args: seq[Value]): Value =
+  hostArity("net/port", args, 1)
+  let handle = findHandle("net/port", args[0], {hkListener, hkConn})
+  let fd = if handle.kind == hkListener: handle.listenFd else: handle.conn.fd
+  var address: Sockaddr_in
+  var length = SockLen(sizeof(address))
+  if getsockname(SocketHandle(fd), cast[ptr SockAddr](addr address), addr length) != 0:
+    raise condition("net/port", "net/port: " & $strerror(errno))
+  int64Value(int64(ntohs(address.sin_port)))
+
+proc netAccept(args: seq[Value]): Value =
+  hostArity("net/accept", args, 1)
+  let handle = findHandle("net/accept", args[0], {hkListener})
+  while true:
+    let fd = cint(accept(SocketHandle(handle.listenFd), nil, nil))
+    if fd >= 0:
+      prepareSocket(fd)
+      return register(Handle(kind: hkConn, conn: Stream(fd: fd)))
+    if errno == EINTR or errno == ECONNABORTED: continue
+    if errno == EAGAIN or errno == EWOULDBLOCK: return nilValue
+    raise condition("net/accept", "net/accept: " & $strerror(errno))
+
+proc connectOne(info: ptr AddrInfo, deadline: MonoTime): cint =
+  let fd = cint(socket(info.ai_family, info.ai_socktype, info.ai_protocol))
+  if fd < 0: return -1
+  prepareSocket(fd)
+  if connect(SocketHandle(fd), info.ai_addr, info.ai_addrlen) == 0: return fd
+  if errno == EINPROGRESS or errno == EINTR:
+    var fds = TPollfd(fd: fd, events: POLLOUT)
+    while true:
+      let wait = remainingMs(deadline)
+      if wait <= 0: break
+      let polled = poll(addr fds, 1, cint(wait))
+      if polled < 0 and errno == EINTR: continue
+      if polled > 0:
+        var error: cint
+        var length = SockLen(sizeof(error))
+        if getsockopt(SocketHandle(fd), SOL_SOCKET, SO_ERROR, addr error, addr length) == 0 and
+           error == 0:
+          return fd
+      break
+  discard close(fd)
+  -1
+
+proc netConnect(args: seq[Value]): Value =
+  hostArity("net/connect", args, 2)
+  let host = hostText("net/connect", args[0])
+  let port = hostInt("net/connect", args[1])
+  if port < 0 or port > 65535: raise condition("net/connect", "net/connect: bad port " & $port)
+  var hints: AddrInfo
+  zeroMem(addr hints, sizeof(hints))
+  hints.ai_family = AF_UNSPEC
+  hints.ai_socktype = SOCK_STREAM
+  var found: ptr AddrInfo
+  if getaddrinfo(host.cstring, cstring($port), addr hints, found) != 0: return nilValue
+  defer: freeaddrinfo(found)
+  let deadline = getMonoTime() + initDuration(milliseconds = netWaitMs)
+  var info = found
+  while info != nil:
+    let fd = connectOne(info, deadline)
+    if fd >= 0: return register(Handle(kind: hkConn, conn: Stream(fd: fd)))
+    info = info.ai_next
+  nilValue
+
+proc netRecv(args: seq[Value]): Value =
+  hostArity("net/recv", args, 1)
+  let handle = findHandle("net/recv", args[0], {hkConn})
+  pump(handle.conn, false)
+  if handle.conn.eof and handle.conn.raw.len == 0: return nilValue
+  strValue(takeText(handle.conn))
+
+proc netSend(args: seq[Value]): Value =
+  hostArity("net/send", args, 2)
+  let handle = findHandle("net/send", args[0], {hkConn})
+  let data = hostText("net/send", args[1])
+  let deadline = getMonoTime() + initDuration(milliseconds = netWaitMs)
+  var sent = 0
+  while sent < data.len:
+    let n = send(SocketHandle(handle.conn.fd), unsafeAddr data[sent], data.len - sent, MSG_NOSIGNAL)
+    if n > 0:
+      sent += n
+    elif n < 0 and errno == EINTR: discard
+    elif n < 0 and (errno == EAGAIN or errno == EWOULDBLOCK):
+      let wait = remainingMs(deadline)
+      if wait <= 0: return boolValue(false)
+      var fds = TPollfd(fd: handle.conn.fd, events: POLLOUT)
+      discard poll(addr fds, 1, cint(wait))
+    else: return boolValue(false)
+  boolValue(true)
+
+proc netClose(args: seq[Value]): Value =
+  hostArity("net/close", args, 1)
+  if args[0].kind == vkInt and not handles.hasKey(args[0].i): return nilValue  # closing twice is harmless
+  let handle = findHandle("net/close", args[0], {hkListener, hkConn})
+  if handle.kind == hkListener: discard close(handle.listenFd)
+  else: closeStream(handle.conn)
+  handles.del(args[0].i)
+  nilValue
+
+proc makePipe(word: string): array[2, cint] =
+  if pipe(result) != 0: raise condition(word, word & ": " & $strerror(errno))
+  for fd in result: discard fcntl(fd, F_SETFD, FD_CLOEXEC)
+
+proc procSpawn(args: seq[Value]): Value =
+  hostArity("proc/spawn", args, 3)
+  let argv = hostList("proc/spawn", args[0])
+  # Stdin goes through a file, as for proc/run: the child reads it at its own
+  # pace and a child that writes before it reads cannot deadlock us.
+  let inputPath = if args[2].kind == vkNil: "/dev/null" else: tempPath("in")
+  if args[2].kind != vkNil: writeFile(inputPath, hostText("proc/spawn", args[2]))
+  defer:
+    if args[2].kind != vkNil: discard tryRemoveFile(inputPath)
+  let output = makePipe("proc/spawn")
+  let errors = makePipe("proc/spawn")
+  var pid: Pid
+  try:
+    pid = spawnProcess("proc/spawn", argv, args[1], inputPath, "", "", true, output[1], errors[1])
+  finally:
+    discard close(output[1])
+    discard close(errors[1])
+  prepareFd(output[0])
+  prepareFd(errors[0])
+  register(Handle(kind: hkProc, pid: pid, output: Stream(fd: output[0]), errors: Stream(fd: errors[0])))
+
+proc procRead(args: seq[Value]): Value =
+  hostArity("proc/read", args, 1)
+  let handle = findHandle("proc/read", args[0], {hkProc})
+  pumpHandle(handle)
+  hostMap([("out", strValue(takeText(handle.output))), ("err", strValue(takeText(handle.errors)))])
+
+proc procStatus(args: seq[Value]): Value =
+  hostArity("proc/status", args, 1)
+  let handle = findHandle("proc/status", args[0], {hkProc})
+  pumpHandle(handle)
+  if not procFinished(handle): return nilValue
+  if WIFEXITED(handle.status): int64Value(int64(WEXITSTATUS(handle.status))) else: int64Value(-1)
+
+proc procKill(args: seq[Value]): Value =
+  hostArity("proc/kill", args, 1)
+  killGroup(findHandle("proc/kill", args[0], {hkProc}))
+  nilValue
+
+proc procClose(args: seq[Value]): Value =
+  hostArity("proc/close", args, 1)
+  if args[0].kind == vkInt and not handles.hasKey(args[0].i): return nilValue  # closing twice is harmless
+  let handle = findHandle("proc/close", args[0], {hkProc})
+  killGroup(handle)
+  if not handle.reaped:
+    var status: cint
+    discard waitpid(handle.pid, status, 0)
+    handle.reaped = true
+  closeStream(handle.output)
+  closeStream(handle.errors)
+  handles.del(args[0].i)
+  nilValue
+
+proc ioWait(args: seq[Value]): Value =
+  hostArity("io/wait", args, 2)
+  let items = hostList("io/wait", args[0])
+  var waiting: seq[Handle]
+  for item in items: waiting.add findHandle("io/wait", item, {hkListener, hkConn, hkProc})
+  let timeout = if args[1].kind == vkNil: -1'i64 else: hostInt("io/wait", args[1])
+  let deadline = getMonoTime() + initDuration(milliseconds = max(timeout, 0))
+  while true:
+    var ready: seq[Value]
+    for index, handle in waiting:
+      pumpHandle(handle)
+      if isReady(handle): ready.add items[index]
+    if ready.len > 0: return listOf(ready)
+    var wait = if timeout < 0: -1 else: remainingMs(deadline)
+    if timeout >= 0 and wait <= 0: return nilValue
+    var fds: seq[TPollfd]
+    for handle in waiting:
+      case handle.kind
+      of hkListener: fds.add TPollfd(fd: handle.listenFd, events: POLLIN)
+      of hkConn:
+        if not handle.conn.eof: fds.add TPollfd(fd: handle.conn.fd, events: POLLIN)
+      of hkProc:
+        for fd in [handle.output.fd, handle.errors.fd]:
+          if fd >= 0: fds.add TPollfd(fd: fd, events: POLLIN)
+        if not handle.reaped: wait = if wait < 0: 20 else: min(wait, 20)
+    discard poll(if fds.len > 0: addr fds[0] else: nil, Tnfds(fds.len), cint(wait))
 
 proc datum(expression: Expr): Value =
   case expression.kind
@@ -1096,6 +1478,19 @@ proc defineHost() =
     int64Value(getFileSize(path)))
   hostWord("proc/run", procRun)
   hostWord("proc/exec", procExec)
+  hostWord("net/listen", netListen)
+  hostWord("net/port", netPort)
+  hostWord("net/accept", netAccept)
+  hostWord("net/connect", netConnect)
+  hostWord("net/recv", netRecv)
+  hostWord("net/send", netSend)
+  hostWord("net/close", netClose)
+  hostWord("proc/spawn", procSpawn)
+  hostWord("proc/read", procRead)
+  hostWord("proc/status", procStatus)
+  hostWord("proc/kill", procKill)
+  hostWord("proc/close", procClose)
+  hostWord("io/wait", ioWait)
   hostWord("clock/ms", proc (args: seq[Value]): Value =
     hostArity("clock/ms", args, 0)
     int64Value((getMonoTime() - hostStart).inMilliseconds))

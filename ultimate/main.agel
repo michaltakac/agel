@@ -1,5 +1,6 @@
 ; Ultimate in Agel — the entry point.
 ;
+;   web [--port N] [--no-open] [options]   the browser UI (server.agel)
 ;   serve [options]        talk to @ultimate on standard input
 ;   run [options] --input TEXT...   send inputs, run until idle, exit
 ;   replay [options]       open the journal, report its size and timing
@@ -18,13 +19,13 @@
 (def parse-options (fn (args opts)
   (if (empty? args) opts
       (let ((flag (car args)))
-        (if (member? flag '("--trust" "--stats" "--quiet"))
+        (if (member? flag '("--trust" "--stats" "--quiet" "--no-open" "--yes" "--dry-run"))
             (parse-options (cdr args) (assoc opts flag #t))
             (if (= flag "--input")
                 (parse-options (drop args 2) (assoc opts "--input" (append (get-or opts "--input" nil) (list (second args)))))
                 (if (starts-with? flag "--")
                     (parse-options (drop args 2) (assoc opts flag (second args)))
-                    (parse-options (cdr args) (assoc opts 'command flag)))))))))
+                    (parse-options (cdr args) (if (get-or opts 'command nil) (assoc opts 'args (append (get-or opts 'args nil) (list flag))) (assoc opts 'command flag))))))))))
 
 (def option (fn (name) (get *options* name)))
 
@@ -49,13 +50,14 @@
     (def *user-dir* (or2 (option "--user-dir") (let ((home (env/get "HOME"))) (if home (cat home "/.ultimate") nil))))
     (def *trusted* (or2 (option "--trust") #f))
     (load-layers)
-    (def *provider* (or2 (option "--provider") (get-or *settings* "provider" "scripted")))
-    (def *model* (or2 (option "--model") (get-or *settings* "model" "")))
     (if (option "--script") (load-script (option "--script")) (def *script* (dict)))
-    (def *replayed* (journal-open (path-join *home* "journal.agel")))
+    (adopt-pending-chapter!)
+    (def *replayed* (journal-open (chapter-journal (active-chapter))))
+    (apply-choices)
     (def *boot-us* (- (clock/us) start))
     (if (option "--quiet") nil (def *on-commit* show-record))
     (ensure-forest)
+    (fire 'opened (active-chapter))   ; a new chapter applies its seed here
     (if (st 'swap) (swap-done) nil)
     (settle-interrupted))))
 
@@ -98,7 +100,7 @@
           (io/print "commands: /tree /show N /memory /tally /stats /to N text /conclude N /resume N /restart /quit\n"))))))))))))))
 
 (def serve-loop (fn ()
-  (if (st 'swap) 75
+  (if (if (st 'swap) #t *restart-requested*) 75
       (begin
         (io/print "> ")
         (let ((line (io/read-line)))
@@ -158,12 +160,19 @@
   (def *options* (parse-options args (dict)))
   (let ((mode (or2 (option 'command) "serve")))
     (if (= mode "self-test") (self-test)
+    (if (= mode "restore")
+        (begin
+          (def *project* (absolute (or2 (option "--project") ".")))
+          (def *home* (absolute (or2 (option "--home") (default-home))))
+          (def *user-dir* (or2 (option "--user-dir") (let ((home (env/get "HOME"))) (if home (cat home "/.ultimate") nil))))
+          (finish (cloud-restore (get-or *options* 'args nil))))
         (begin
           (boot)
           (if (= mode "replay")
               (begin (io/print (say (list "replayed " *replayed* " records in " (/ *boot-us* 1000) " ms\n"))) (finish 0))
+              (if (= mode "web") (finish (serve-web))
               (if (= mode "run")
                   (begin
                     (if (= (run-all) 'swap) (finish 75)
                         (finish (run-inputs (get-or *options* "--input" nil) 0))))
-                  (begin (run-all) (finish (serve-loop))))))))))
+                  (begin (run-all) (finish (serve-loop))))))))))))

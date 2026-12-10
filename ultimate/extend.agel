@@ -1,0 +1,381 @@
+; Ultimate in Agel — how extensions plug in.
+;
+; An extension is a file in the manifest that registers what it adds:
+;
+;   (defextension name description on-by-default)   listed in the Extensions panel
+;   (deftool ...) (defrecord ...)                    tools and journal records (tools.agel, store.agel)
+;   (defpanel key label (fn (page) html))            a tab in the right panel
+;   (defsurface name (fn (page) html))               a surface in the top bar
+;   (defcommand group label run keys)                a palette command; run is "action:x", "post:/api/x?k=v" or "nav:?q"
+;   (defkey "mod+shift+x" run)                       a keyboard shortcut
+;   (defstatus (fn () html))                         an item in the status bar ("" for none)
+;   (defcomposer (fn (c page) html))                 a button in the composer's bar
+;   (defentry (fn (c entry) html))                   a button on an assistant message
+;   (defaction name (fn (body page) result))         POST /api/<name>; a result starting "HTTP/" is the response
+;   (defroute path (fn (request) response))          GET path
+;   (defprompt (fn (c) text))                        text added to a conversation's system prompt
+;   (defclient js) (defcss css)                      served in /ext.js and /ext.css with the page
+;   (on event (fn (arg) ...))                        'boot, 'tick (epoch ms, about once a second in web),
+;                                                    'turn-end (conversation), 'input (conversation),
+;                                                    'commit (record)
+;
+; Handlers run inside the server loop: they must not block (start a
+; process with proc/spawn and poll it from 'tick instead).
+
+(def *extensions* nil)
+; What the registrations after it belong to, until the next defextension.
+(def *current-ext* nil)
+(def defextension (fn (name description on)
+  (def *current-ext* name)
+  (def *extensions* (append (filter (fn (x) (not (= (car x) name))) *extensions*) (list (list name description on))))))
+; Turned on or off from the Extensions panel (a choice), else its default.
+(def ext-on? (fn (name)
+  (if (nil? name) #t
+  (let ((x (find-first (fn (x) (= (car x) name)) *extensions*)))
+    (let ((chosen (choice (cat "ext:" name) nil)))
+      (if (some? chosen) chosen
+          (let ((listed (fn (k) (let ((ex (get-or (if (= (type-of *settings*) 'map) *settings* (dict)) "extensions" nil)))
+                                  (if (= (type-of ex) 'map) (member? name (or2 (get-or ex k nil) nil)) #f)))))
+            (if (listed "enable") #t (if (listed "disable") #f (if x (third x) #t))))))))))
+; Registrations carry their extension; one turned off drops out.
+(def owned (fn (f) (list *current-ext* f)))
+(def live-fns (fn (entries) (map-list second (filter (fn (x) (ext-on? (car x))) entries))))
+
+(def *panel-tabs* nil)
+(def defpanel (fn (key label render)
+  (def *panel-tabs* (append (filter (fn (t) (not (= (car t) key))) *panel-tabs*) (list (list key label render *current-ext*))))))
+(def live-panels (fn () (filter (fn (t) (ext-on? (fourth t))) *panel-tabs*)))
+
+(def *ext-surfaces* nil)
+(def defsurface (fn (name render)
+  (def *ext-surfaces* (append (filter (fn (t) (not (= (car t) name))) *ext-surfaces*) (list (list name render *current-ext*))))))
+(def live-surfaces (fn () (filter (fn (t) (ext-on? (third t))) *ext-surfaces*)))
+
+(def *ext-commands* nil)
+(def defcommand (fn (group label run keys)
+  (def *ext-commands* (append *ext-commands* (list (list group label run keys))))
+  (def *palette-html* nil)))
+
+(def *ext-keys* (dict))
+(def defkey (fn (key run) (def *ext-keys* (assoc *ext-keys* key run)) (def *keymap-json* nil)))
+
+(def *status-items* nil)
+(def defstatus (fn (render) (def *status-items* (append *status-items* (list (owned render))))))
+
+(def *composer-buttons* nil)
+(def defcomposer (fn (render) (def *composer-buttons* (append *composer-buttons* (list (owned render))))))
+
+(def *entry-buttons* nil)
+(def defentry (fn (render) (def *entry-buttons* (append *entry-buttons* (list (owned render))))))
+
+(def *ext-actions* (dict))
+(def defaction (fn (name f) (def *ext-actions* (assoc *ext-actions* name f))))
+
+(def *ext-routes* (dict))
+(def defroute (fn (path f) (def *ext-routes* (assoc *ext-routes* path f))))
+
+(def *prompt-parts* nil)
+(def defprompt (fn (render) (def *prompt-parts* (append *prompt-parts* (list (owned render))))))
+
+(def *client-js* nil)
+(def defclient (fn (js) (def *client-js* (append *client-js* (list js)))))
+(def *client-css* nil)
+(def defcss (fn (css) (def *client-css* (append *client-css* (list css)))))
+
+(def *hooks* (dict))
+(def on (fn (event f) (def *hooks* (assoc *hooks* event (append (get-or *hooks* event nil) (list (owned f)))))))
+; A failing handler is reported on standard error and does not stop the others.
+(def fire (fn (event arg)
+  (each (fn (f) (with-handler (* problem) (io/eprint (say (list "extension hook " event ": " (get problem 'message) "\n"))) (f arg)))
+        (live-fns (get-or *hooks* event nil)))))
+
+; Joined pieces, each rendered safely: one broken extension renders as nothing.
+(def ext-render (fn (fs args)
+  (str (map-list (fn (f) (with-handler (* problem) (begin (io/eprint (say (list "extension render: " (get problem 'kind) ": " (get problem 'message) "\n"))) "")
+                            (text-of (apply f args))))
+                  fs))))
+(def prompt-extras (fn (c) (ext-render (live-fns *prompt-parts*) (list c))))
+
+(def *ext-dialogs* nil)
+(def defdialog (fn (name render)
+  (def *ext-dialogs* (append (filter (fn (t) (not (= (car t) name))) *ext-dialogs*) (list (list name render))))))
+(def ext-dialog (fn (name page)
+  (let ((d (find-first (fn (t) (= (car t) name)) *ext-dialogs*)))
+    (if d (ext-render (list (second d)) (list page)) ""))))
+
+; Sends an event to every open page now; the browser side hears it with
+; Ultimate.on(name, f). Used for sounds, toasts and the like.
+(def broadcast (fn (name data)
+  (if (nil? *pages*) nil
+      (each (fn (id) (let ((page (get *pages* id)))
+                       (if page (net/send (get page 'conn) (patch "event" name (text-of data))) nil)))
+            (map-keys *pages*)))))
+(def toast! (fn (text) (if (nil? *pages*) nil (each (fn (id) (net/send (get (get *pages* id) 'conn) (patch "toast" "" text))) (map-keys *pages*)))))
+
+; A dialog's frame: a form posting to action, with a close button.
+(def dialog-frame (fn (action title subtitle body button)
+  (str (list "<div class=\"overlay\"><form class=\"dialog\" data-form=\"/api/" action "\"><button type=\"button\" class=\"close\" data-post=\"/api/dialog\" data-arg-name=\"\">✕</button>"
+             "<h2>" (e title) "</h2>" (if (= subtitle "") "" (str (list "<div class=\"muted\">" (e subtitle) "</div>")))
+             body
+             (if (= button "") "" (str (list "<div style=\"display:flex;justify-content:flex-end;margin-top:14px\"><button class=\"btn primary\">" (e button) "</button></div>")))
+             "</form></div>"))))
+(def select-html (fn (name options current)
+  (str (list "<select" (attr "name" name) ">"
+             (str (map-list (fn (o) (str (list "<option" (attr "value" (car o)) (if (= current (car o)) " selected" "") ">" (e (second o)) "</option>"))) options))
+             "</select>"))))
+
+; ---- helpers extensions share
+
+; A process run as an operation: (finish out err code) makes the result
+; once it exits. Output is kept whole (callers clip).
+(def proc-op (fn (argv cwd stdin finish)
+  (let ((h (proc/spawn argv cwd stdin)))
+    (pending (dict 'handle h 'poll (fn () (proc-op-poll h finish)))))))
+(def *proc-acc* (dict))
+(def proc-op-poll (fn (h finish)
+  (let ((chunk (proc/read h)) (acc (get-or *proc-acc* h (dict 'out "" 'err ""))))
+    (let ((acc2 (dict 'out (cat (get acc 'out) (get chunk 'out)) 'err (cat (get acc 'err) (get chunk 'err)))))
+      (let ((code (proc/status h)))
+        (if (nil? code) (begin (def *proc-acc* (assoc *proc-acc* h acc2)) nil)
+            (let ((rest (proc/read h)))
+              (def *proc-acc* (dissoc *proc-acc* h))
+              (proc/close h)
+              (finish (cat (get acc2 'out) (get rest 'out)) (cat (get acc2 'err) (get rest 'err)) code))))))))
+
+; Background processes owned by an extension rather than a tool call:
+; polled from the loop's tick; (done out err code) runs once at the end.
+(def *jobs* nil)
+(def start-job (fn (argv cwd stdin done)
+  (let ((h (proc/spawn argv cwd stdin)))
+    (def *jobs* (cons (dict 'h h 'out "" 'err "" 'done done) *jobs*))
+    h)))
+; A done callback may start the next job (a backup's commit after its
+; upload): jobs started while polling join the ones still running.
+; (tick-soon!): run the 'tick hooks on the next pass of the loop instead of
+; within the second (ShowMe starts a recording without waiting).
+(def *tick-soon* #f)
+(def tick-soon! (fn () (def *tick-soon* #t)))
+(def poll-jobs (fn ()
+  (let ((current *jobs*))
+    (def *jobs* nil)
+    (let ((kept (filter some? (map-list poll-job current))))
+      (def *jobs* (append kept *jobs*))))))
+(def poll-job (fn (j)
+  (let ((chunk (proc/read (get j 'h))))
+    (let ((j2 (fields j (list 'out (cat (get j 'out) (get chunk 'out)) 'err (cat (get j 'err) (get chunk 'err))))))
+      (let ((code (proc/status (get j 'h))))
+        (if (nil? code) j2
+            (let ((rest (proc/read (get j 'h))))
+              (proc/close (get j 'h))
+              (with-handler (* problem) (io/eprint (say (list "job: " (get problem 'message) "\n")))
+                ((get j 'done) (cat (get j2 'out) (get rest 'out)) (cat (get j2 'err) (get rest 'err)) code))
+              nil)))))))
+(def job-handles (fn () (map-list (fn (j) (get j 'h)) *jobs*)))
+
+; HTTPS through curl (the hosts speak plain TCP only). headers is a list of
+; "Name: value" lines; body text or nil. The answer is the curl argv.
+(def curl-argv (fn (method url headers body)
+  (append (list "curl" "-sS" "-N" "--max-time" "600" "-X" method)
+          (append (flatten1 (map-list (fn (h) (list "-H" h)) headers))
+                  (append (if (nil? body) nil (list "--data-binary" "@-"))
+                          (list "-w" "\n%{http_code}" url))))))
+; Splits curl's output into (status-code body).
+(def curl-result (fn (out)
+  (let ((i (last-newline out (- (size out) 1))))
+    (if (nil? i) (list 0 out)
+        (list (or2 (text->int (text/trim (text-slice out (+ i 1) (size out)))) 0) (text-slice out 0 i))))))
+(def curl-installed? (fn () (= 0 (get (proc/run (list "sh" "-c" "command -v curl") nil nil 5000) 'code))))
+
+; A secret from the user directory's secrets (see extensions/secrets.agel)
+; or the environment.
+(def secret (fn (name)
+  (let ((v (get-or (read-secrets) name nil)))
+    (if (some? v) v (let ((x (env/get name))) (if (= x "") nil x))))))
+(def read-secrets (fn ()
+  (let ((p (path-join *user-dir* "secrets.json")))
+    (with-handler (* problem) (dict) (let ((m (json-parse (fs/read p)))) (if (= (type-of m) 'map) m (dict)))))))
+
+(def *holds* nil)
+(def defhold (fn (f) (def *holds* (append *holds* (list (owned f))))))
+
+; (grant "tool" '("ultimate" "coordinator")) or (grant "tool" 'all): an
+; extension's tool joins those agents' lists while the extension is on.
+(def *grants* nil)
+(def grant (fn (tool agents) (def *grants* (append *grants* (list (list tool agents *current-ext*))))))
+(def granted? (fn (tool agent)
+  (any? (fn (g) (if (= (car g) tool) (if (ext-on? (third g)) (if (= (second g) 'all) #t (member? agent (second g))) #f) #f)) *grants*)))
+
+(def *conv-headers* nil)
+(def defheader (fn (render) (def *conv-headers* (append *conv-headers* (list (owned render))))))
+
+; (defphase (fn (c) text-or-nil)): what a working conversation is doing,
+; shown in the sidebar instead of "working".
+(def *phases* nil)
+(def defphase (fn (f) (def *phases* (append *phases* (list (owned f))))))
+(def phase-of (fn (c) (find-first some? (map-list (fn (f) (with-handler (* problem) nil (f c))) (live-fns *phases*)))))
+; (defkeymap (fn (map) map)): rewrite the key map (shortcuts).
+(def *keymap-filters* nil)
+(def defkeymap (fn (f) (def *keymap-filters* (append *keymap-filters* (list (owned f)))) (def *keymap-json* nil)))
+; Extra tags in the page's head.
+(def *head-extra* nil)
+(def defhead (fn (html) (def *head-extra* (append *head-extra* (list html)))))
+
+; An entry record's (conv role payload), or nil for other records.
+(def entry-parts (fn (record)
+  (if (= (car record) 'entry) (list (second record) (third record) (drop record 3))
+      (if (= (car record) 'entry-at) (list (third record) (fourth record) (drop record 4)) nil))))
+
+; (defbefore (fn (c) op-or-nil)): before a conversation's next model turn,
+; an extension may run an operation of its own instead (compaction). The op
+; is a dict with 'handle, 'poll and 'done (called with (done r) or (failed p)).
+(def *befores* nil)
+(def defbefore (fn (f) (def *befores* (append *befores* (list (owned f))))))
+(def before-turn (fn (c) (find-first some? (map-list (fn (f) (with-handler (* problem) nil (f c))) (live-fns *befores*)))))
+
+; Quotes text for /bin/sh.
+(def sh-quote (fn (t) (cat "'" (cat (text/replace-all (text-of t) "'" "'\\''") "'"))))
+
+; Input that arrives on its own (a background run's result): queued as a
+; follow-up while the conversation is mid-turn, so it never lands between
+; a call and its result.
+(def deliver-later (fn (c text) (submit! c text "followUp")))
+
+; A model call streamed through curl as server-sent events. on-event gets
+; (state event) for each `data:` JSON and answers the new state; state 'text
+; is the reply so far (shown live), 'usage is merged into *last-usage* at
+; the end. finish gets (state raw-output status) and answers the reply text
+; or signals model/failed.
+(def *sse* (dict))
+(def sse-op (fn (c argv stdin on-event finish start)
+  (let ((h (proc/spawn argv nil stdin)))
+    (def *live* (assoc *live* c ""))
+    (def *sse* (assoc *sse* c (dict 'line "" 'raw "" 'text "" 'usage nil 'error nil)))
+    (pending (dict 'handle h 'poll (fn () (sse-poll c h on-event finish start)))))))
+(def sse-feed (fn (c text on-event)
+  (let ((s (get *sse* c)))
+    (let ((parts (text/split (cat (get s 'line) text) "\n")))
+      (def *sse* (assoc *sse* c (fields s (list 'line (last parts) 'raw (clip (cat (get s 'raw) text) 4000)))))
+      (each (fn (line)
+              (if (starts-with? line "data: ")
+                  (let ((ev (with-handler (* p) nil (json-parse (text-slice line 6 (size line))))))
+                    (if (= (type-of ev) 'map)
+                        (let ((s2 (on-event (get *sse* c) ev)))
+                          (def *sse* (assoc *sse* c s2))
+                          (def *live* (assoc *live* c (get s2 'text))))
+                        nil))
+                  nil))
+            (take parts (- (count parts) 1)))))))
+(def sse-poll (fn (c h on-event finish start)
+  (let ((chunk (proc/read h)) (code (proc/status h)))
+    (sse-feed c (get chunk 'out) on-event)
+    (if (nil? code) nil
+        (begin
+          (sse-feed c (cat (get (proc/read h) 'out) "\n") on-event)
+          (proc/close h)
+          (let ((s (get *sse* c)))
+            (def *live* (dissoc *live* c))
+            (def *sse* (dissoc *sse* c))
+            (def *model-us* (+ *model-us* (- (clock/us) start)))
+            (let ((status (car (curl-result (text/trim (get s 'raw))))))
+              (if (some? (get s 'error)) (signal 'model/failed (get s 'error))
+                  (let ((reply (finish s (get s 'raw) status)))
+                    (if (some? (get s 'usage)) (def *last-usage* (get s 'usage)) nil)
+                    (def *reply-bytes* (+ *reply-bytes* (size reply)))
+                    reply)))))))))
+
+; A synchronous curl call for logins and token refreshes: (status body).
+(def curl-now (fn (method url headers body)
+  (let ((r (proc/run (curl-argv method url headers body) nil body 30000)))
+    (curl-result (get r 'out)))))
+(def json-or-nil (fn (text) (with-handler (* p) nil (let ((v (json-parse text))) (if (= (type-of v) 'map) v nil)))))
+; base64url (a JWT part) to text, through the system's base64.
+(def b64url-decode (fn (s)
+  (let ((std (text/replace-all (text/replace-all s "-" "+") "_" "/")))
+    (let ((pad (- 4 (- (size std) (* 4 (/ (size std) 4))))))
+      (get (proc/run (list "base64" "-d") nil (cat std (if (= pad 4) "" (text-slice "===" 0 pad))) 5000) 'out)))))
+(def jwt-claims (fn (token)
+  (let ((parts (text/split token ".")))
+    (if (< (count parts) 2) nil (json-or-nil (b64url-decode (second parts)))))))
+
+; Percent-encoding for form bodies and query strings (RFC 3986 unreserved
+; bytes pass through).
+(def url-encode (fn (s) (str (url-encode-loop s 0 nil))))
+(def url-safe-byte? (fn (b) (if (< 47 b) (if (< b 58) #t (if (< 64 b) (if (< b 91) #t (if (< 96 b) (< b 123) #f)) #f)) (member? b (list 45 46 95 126)))))
+(def url-encode-loop (fn (s i acc)
+  (if (< (- (size s) 1) i) (reverse acc)
+      (let ((b (text-byte s i)))
+        (url-encode-loop s (+ i 1)
+                         (cons (if (url-safe-byte? b) (text-slice s i (+ i 1))
+                                   (str (list "%" (text-slice "0123456789ABCDEF" (/ b 16) (+ (/ b 16) 1))
+                                              (text-slice "0123456789ABCDEF" (- b (* 16 (/ b 16))) (+ (- b (* 16 (/ b 16))) 1)))))
+                               acc))))))
+
+; The model catalogue (see model-options in ext.agel).
+(def *model-groups* nil)
+(def defmodels (fn (provider label models status)
+  (def *model-groups* (sort-by (fn (g) (or2 (index-of (car g) *model-order*) 99))
+                               (append (filter (fn (g) (not (= (car g) provider))) *model-groups*) (list (list provider label models status)))))))
+(def *model-order* (list "claude-code" "codex" "copilot" "acp" "anthropic" "openai"))
+
+; State an extension keeps in memory (not in the journal) reaches open pages
+; when it calls (repaint!).
+(def *repaints* 0)
+(def repaint! (fn () (def *repaints* (+ *repaints* 1))))
+
+; Sections extensions add to the System surface: (defsystem title render),
+; render taking no arguments.
+(def *system-sections* nil)
+(def defsystem (fn (title render) (def *system-sections* (append *system-sections* (list (list *current-ext* title render))))))
+(def live-system-sections (fn () (map-list cdr (filter (fn (x) (ext-on? (car x))) *system-sections*))))
+
+; ---- who is acting
+;
+; *request* is the page's request while its action runs (nil otherwise, so
+; anything an agent or the app does has no person). A person is
+; {login name device local} from Tailscale's identity headers (tailscale
+; serve adds them) and the browser's user agent and time zone.
+(def *request* nil)
+(def ua-device (fn (ua)
+  (let ((u (or2 ua "")))
+    (str (list (if (contains? u "iPad") "tablet" (if (if (contains? u "Mobile") #t (contains? u "Android")) "phone" (if (contains? u "Tablet") "tablet" "desktop")))
+               " "
+               (if (contains? u "Edg/") "edge" (if (contains? u "Firefox") "firefox" (if (if (contains? u "Chrome") #t (contains? u "CriOS")) "chrome" (if (contains? u "Safari") "safari" "browser"))))
+               " on "
+               (if (contains? u "Android") "android" (if (if (contains? u "iPhone") #t (contains? u "iPad")) "ios" (if (contains? u "Mac OS") "macos" (if (contains? u "Windows") "windows" (if (contains? u "Linux") "linux" "unknown"))))))))))
+(def current-person (fn ()
+  (if (nil? *request*) nil
+      (let ((login (header *request* "tailscale-user-login")))
+        (dict "login" login "name" (header *request* "tailscale-user-name")
+              "device" (ua-device (header *request* "user-agent")) "tz" (get *request* 'tz))))))
+(def person-key (fn (p) (if (nil? p) "agent" (or2 (get p "login") "local"))))
+(def person-label (fn (p)
+  (if (nil? p) "an agent"
+      (if (get p "login")
+          (str (list (or2 (get p "name") (get p "login")) " <" (get p "login") ">"))
+          "this machine's browser"))))
+; The person's local time as text, e.g. "Wed 2 Dec 2026 21:53 Europe/Vienna".
+(def person-time (fn (p)
+  (let ((tz (if p (get p "tz") nil)))
+    (let ((zone (if (if tz (not (contains? tz "'")) #f) tz nil)))
+      (let ((r (proc/run (list "sh" "-c" (cat (if zone (cat "TZ='" (cat zone "' ")) "") "date '+%a %-d %b %Y %H:%M'")) nil nil 3000)))
+        (str (list (text/trim (get r 'out)) (if zone (cat " " zone) ""))))))))
+
+; The line that tells the model who wrote a user message (sender.agel):
+; (defsender (fn () line-or-nil)), asked while a page's action runs.
+(def *sender-fns* nil)
+(def *forced-sender* nil)
+(def defsender (fn (f) (def *sender-fns* (list (owned f)))))
+(def input-sender-line (fn ()
+  (if *forced-sender* *forced-sender*
+      (if (nil? *request*) nil (let ((fs (live-fns *sender-fns*))) (if (empty? fs) nil ((car fs))))))))
+
+; A duration in seconds as text: "12 min", "3 h 5 min", "4 days 14 h".
+(def duration-text (fn (secs)
+  (if (< secs 3600) (str (list (+ 1 (/ secs 60)) " min"))
+      (if (< secs 172800) (str (list (/ secs 3600) " h " (/ (- secs (* 3600 (/ secs 3600))) 60) " min"))
+          (str (list (/ secs 86400) " days " (/ (- secs (* 86400 (/ secs 86400))) 3600) " h"))))))
+
+; proc/run that answers code 127 when the program is not installed (the
+; hosts signal instead), so a missing CLI reads as "not installed".
+(def run-cli (fn (argv cwd stdin ms)
+  (with-handler (* p) (dict 'code 127 'out "" 'err (get p 'message)) (proc/run argv cwd stdin ms))))

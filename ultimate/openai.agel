@@ -1,0 +1,131 @@
+; Ultimate in Agel — a provider for OpenAI-compatible chat endpoints over
+; plain HTTP: local servers (llama.cpp, Ollama, LM Studio, vLLM) and the
+; scripted endpoint the benchmarks use (bench/model-endpoint.agel).
+; The host has no TLS, so hosted APIs need a local proxy.
+;
+;   settings.json: {"provider": "openai", "openai": {"baseUrl": "http://127.0.0.1:8080/v1",
+;                   "model": "qwen3", "apiKey": "..."}}
+;   or ULTIMATE_OPENAI_BASE_URL, ULTIMATE_OPENAI_MODEL, ULTIMATE_OPENAI_API_KEY
+;
+; The reply streams (server-sent events) into *live*, like claude-code's;
+; usage comes from the last chunk when the server sends it. Requests are
+; HTTP/1.0, so the server does not use chunked encoding (whose chunk
+; boundaries may split a UTF-8 character); dechunk remains for servers
+; that chunk anyway.
+
+(def openai-setting (fn (key env default)
+  (or2 (env/get env) (get-or (get-or *settings* "openai" (dict)) key default))))
+
+; "http://host:port/path" -> (host port path)
+(def parse-url (fn (url)
+  (let ((rest (if (starts-with? url "http://") (text-after url "http://") url)))
+    (let ((split (split-once rest "/")))
+      (let ((hostport (split-once (car split) ":")))
+        (list (car hostport) (or2 (text->int (or2 (second hostport) "80")) 80)
+              (cat "/" (or2 (second split) ""))))))))
+
+(def openai-body (fn (c system prompt)
+  (json-emit (dict "model" (let ((m (conv-model c))) (if (= m "") (openai-setting "model" "ULTIMATE_OPENAI_MODEL" "default") m))
+                   "stream" #t "stream_options" (dict "include_usage" #t)
+                   "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" prompt))))))
+
+(def openai-start (fn (c system prompt start)
+  (let ((base (openai-setting "baseUrl" "ULTIMATE_OPENAI_BASE_URL" "http://127.0.0.1:8080/v1")))
+    (let ((url (parse-url base)) (body (openai-body c system prompt)) (key (openai-setting "apiKey" "ULTIMATE_OPENAI_API_KEY" "")))
+      (let ((h (net/connect (car url) (second url))))
+        (if (nil? h) (signal 'model/failed (cat "Cannot reach the model endpoint at " base))
+            (begin
+              (net/send h (str (list "POST " (third url) (if (ends-with? (third url) "/") "" "/") "chat/completions HTTP/1.0\r\n"
+                                     "Host: " (car url) ":" (second url) "\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n"
+                                     (if (= key "") "" (str (list "Authorization: Bearer " key "\r\n")))
+                                     "Content-Length: " (size body) "\r\nConnection: close\r\n\r\n" body)))
+              (def *live* (assoc *live* c ""))
+              (def *stream* (assoc *stream* c (dict 'raw "" 'head nil 'body "" 'line "" 'usage nil 'done #f 'started (clock/ms))))
+              (pending (dict 'handle h 'poll (fn () (openai-poll c h start)))))))))))
+
+; The body after the head, de-chunked when the server uses chunked
+; transfer encoding; returns (decoded rest) where rest is an unfinished chunk.
+(def dechunk (fn (buf acc)
+  (let ((nl (text/find buf "\r\n" 0)))
+    (if (nil? nl) (list acc buf)
+        (let ((n (hex->int (car (split-once (text-slice buf 0 nl) ";")))))
+          (if (nil? n) (list acc "")
+              (if (= n 0) (list acc "")
+                  (let ((start (+ nl 2)))
+                    (if (< (size buf) (+ start n 2)) (list acc buf)
+                        (dechunk (text-slice buf (+ start n 2) (size buf)) (cat acc (text-slice buf start (+ start n)))))))))))))
+
+(def hex->int (fn (t) (hex-loop (text/trim t) 0 0)))
+(def hex-loop (fn (t i n)
+  (if (= i (size t)) (if (= i 0) nil n)
+      (let ((b (text-byte t i)))
+        (let ((d (if (if (< 47 b) (< b 58) #f) (- b 48) (if (if (< 96 b) (< b 103) #f) (- b 87) (if (if (< 64 b) (< b 71) #f) (- b 55) nil)))))
+          (if (nil? d) nil (hex-loop t (+ i 1) (+ (* n 16) d))))))))
+
+(def openai-event (fn (c data)
+  (if (= data "[DONE]") (stream-set c 'done #t)
+      (let ((event (with-handler (* problem) nil (json-parse data))))
+        (if (nil? event) nil
+            (begin
+              (if (get event "usage") (stream-set c 'usage (get event "usage")) nil)
+              (if (get event "error") (stream-set c 'error (text-of (get-or (get event "error") "message" "error"))) nil)
+              (let ((choice (car (or2 (get event "choices") nil))))
+                (let ((text (if choice (get (or2 (get choice "delta") (dict)) "content") nil)))
+                  (if (= (type-of text) 'string) (def *live* (assoc *live* c (cat (get-or *live* c "") text))) nil)))))))))
+
+(def openai-lines (fn (c text)
+  (let ((parts (text/split (cat (get (get *stream* c) 'line) text) "\n")))
+    (each (fn (line) (let ((l (text/trim line))) (if (starts-with? l "data:") (openai-event c (text/trim (text-after l "data:"))) nil)))
+          (take parts (- (count parts) 1)))
+    (stream-set c 'line (last parts)))))
+
+; Feed newly received text: split off the head once, then de-chunk.
+(def openai-feed (fn (c text)
+  (let ((s (get *stream* c)))
+    (if (nil? (get s 'head))
+        (let ((raw (cat (get s 'raw) text)))
+          (let ((end (text/find raw "\r\n\r\n" 0)))
+            (if (nil? end) (stream-set c 'raw raw)
+                (begin (stream-set c 'head (text-slice raw 0 end)) (stream-set c 'raw "")
+                       (openai-feed c (text-slice raw (+ end 4) (size raw)))))))
+        (if (contains? (lower-ascii (get s 'head)) "transfer-encoding: chunked")
+            (let ((out (dechunk (cat (get s 'raw) text) "")))
+              (stream-set c 'raw (second out))
+              (stream-set c 'body (cat (get s 'body) (car out)))
+              (openai-lines c (car out)))
+            (begin (stream-set c 'body (cat (get s 'body) text)) (openai-lines c text)))))))
+
+; A silent endpoint fails the turn after "timeoutSeconds" (default 600).
+(def openai-poll (fn (c h start)
+  (let ((text (net/recv h)))
+    (if (some? text)
+        (begin (openai-feed c text)
+               (if (get (get *stream* c) 'done) (openai-finish c h start)
+                   (if (< (* 1000 (get-or (get-or *settings* "openai" (dict)) "timeoutSeconds" 600)) (- (clock/ms) (get (get *stream* c) 'started)))
+                       (begin (net/close h) (def *live* (dissoc *live* c)) (def *stream* (dissoc *stream* c))
+                              (signal 'model/failed "The model endpoint did not answer in time"))
+                       nil)))
+        (openai-finish c h start)))))
+
+(def openai-finish (fn (c h start)
+  (net/close h)
+  (openai-lines c "\n")
+  (let ((s (get *stream* c)) (reply (get-or *live* c "")))
+    (def *live* (dissoc *live* c))
+    (def *stream* (dissoc *stream* c))
+    (def *model-us* (+ *model-us* (- (clock/us) start)))
+    (let ((status (or2 (second (text/split (first-line (or2 (get s 'head) "")) " ")) "")))
+      (if (not (= status "200"))
+          (signal 'model/failed (say (list "The endpoint answered " (if (= status "") "nothing" status) ": " (clip (get s 'body) 2000))))
+          (if (get s 'error) (signal 'model/failed (get s 'error))
+              (begin
+                (let ((u (get s 'usage)))
+                  (def *last-usage* (dict "usage" (dict "input_tokens" (if u (get-or u "prompt_tokens" 0) 0) "output_tokens" (if u (get-or u "completion_tokens" 0) 0))
+                                          "total_cost_usd" 0)))
+                (def *reply-bytes* (+ *reply-bytes* (size reply)))
+                reply)))))))
+
+; In the model catalogue: the endpoint's configured model.
+(defmodels "openai" "OpenAI-compatible endpoint · local"
+  (fn () (list (list "" (str (list "Endpoint default (" (openai-setting "baseUrl" "ULTIMATE_OPENAI_BASE_URL" "http://127.0.0.1:8080/v1") ")")))))
+  (fn () (list #t (openai-setting "baseUrl" "ULTIMATE_OPENAI_BASE_URL" "http://127.0.0.1:8080/v1"))))

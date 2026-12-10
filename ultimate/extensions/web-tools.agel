@@ -1,0 +1,44 @@
+; web: lets agents read web pages (`fetch`, through curl, no key) and search
+; the web (`search`, through the Parallel API; needs the PARALLEL_API_KEY
+; secret), as the original's "parallel" extension does.
+(defextension "web" "fetch reads a web page; search searches the web (Parallel API key)." #t)
+
+; HTML to readable text: drop scripts and styles, tags, collapse blank lines.
+(def strip-between (fn (t open close)
+  (let ((a (text/find t open 0)))
+    (if (nil? a) t
+        (let ((b (text/find t close a)))
+          (if (nil? b) (text-slice t 0 a) (strip-between (cat (text-slice t 0 a) (text-slice t (+ b (size close)) (size t))) open close)))))))
+(def html->text (fn (html)
+  (let ((t (strip-between (strip-between (strip-between html "<script" "</script>") "<style" "</style>") "<!--" "-->")))
+    (let ((t2 (strip-between (text/replace-all (text/replace-all (text/replace-all t "<br" "\n<br") "</p>" "\n</p>") "</h" "\n</h") "<" ">")))
+      (unlines (filter (fn (l) (not (= l ""))) (map-list text/trim (lines (text/replace-all (text/replace-all (text/replace-all t2 "&amp;" "&") "&lt;" "<") "&gt;" ">")))))))))
+
+(deftool "fetch" #t "- (fetch url): a web page as text (scripts, styles and tags removed), up to 40 KB."
+  (fn (ctx args)
+    (let ((url (arg-text args 0 "fetch")))
+      (if (not (if (starts-with? url "https://") #t (starts-with? url "http://"))) (fail "fetch takes an http or https URL.")
+          (proc-op (list "curl" "-sSL" "--max-time" "30" "-A" "Mozilla/5.0 (Ultimate)" "-w" "\n%{http_code} %{content_type}" url) nil nil
+                   (fn (out err code)
+                     (if (not (= code 0)) (fail (cat "curl: " (clip err 500)))
+                         (let ((i (last-newline out (- (size out) 1))))
+                           (let ((meta (text-slice out (+ i 1) (size out))) (body (text-slice out 0 i)))
+                             (let ((status (car (split-once meta " "))) (type (or2 (second (split-once meta " ")) "")))
+                               (list (str (list "[" status " " type "]\n" (clip (if (contains? type "html") (html->text body) body) 40000)))
+                                     (not (starts-with? status "2")))))))))))))
+
+(deftool "search" #t "- (search query): search the web; titles, URLs and excerpts of the top results."
+  (fn (ctx args)
+    (let ((key (secret "PARALLEL_API_KEY")) (q (arg-text args 0 "search")))
+      (if (nil? key) (fail "Web search needs a Parallel API key: add the PARALLEL_API_KEY secret (Secrets panel).")
+          (proc-op (curl-argv "POST" "https://api.parallel.ai/v1beta/search" (list (cat "x-api-key: " key) "content-type: application/json") "x")
+                   nil (json-emit (dict "objective" q "search_queries" (list q) "max_results" 8 "max_chars_per_result" 1500))
+                   (fn (out err code)
+                     (let ((r (curl-result out)))
+                       (if (not (= (car r) 200)) (fail (str (list "Parallel answered " (car r) ": " (clip (second r) 500))))
+                           (let ((results (get-or (json-parse (second r)) "results" nil)))
+                             (ok (unlines (map-list (fn (x) (str (list "- " (get-or x "title" "") "\n  " (get-or x "url" "") "\n  "
+                                                                       (clip (text/join (map-list text-of (get-or x "excerpts" nil)) " … ") 1500))))
+                                                    results))))))))))))
+(grant "fetch" 'all)
+(grant "search" 'all)

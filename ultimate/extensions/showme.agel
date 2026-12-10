@@ -1,0 +1,233 @@
+; showme: when a branch with a running preview (the instance tool) asks
+; the user a question, a fresh conversation tries the feature on that
+; preview as a new user and records a narrated walkthrough; the card gets
+; "Show me · N steps", which opens this host's walkthrough page.
+;
+; Off by default: "extensions": {"enable": ["showme"]}. Per question:
+;   1. a showme-brief conversation (no tools) rewrites the branch's intent
+;      and question into the user-facing problem and change, never word
+;      for word;
+;   2. a showme conversation (only browser and showme_save) gets that
+;      brief, the person's own inputs in the branch, earlier questions with
+;      their answers, and the preview URL; never the branch transcript;
+;   3. showme_save stores a candidate under a one-use token and names the
+;      browser call that replays it on /?showme=<c>:<call>&verify=<token>
+;      with the same player and runner a person gets; only a passing replay
+;      makes it ready. Problems (found: false, a report, or a run that ends
+;      unverified) go to the branch as a note, never to the person.
+; A step the person's replay breaks re-records the route (repair) from the
+; original input, the old route and the broken step.
+;
+; State is the branch's showme.scripts document: call id → record.
+(defextension "showme" "A narrated walkthrough of a branch's preview for its question card." #f)
+
+(def sm-doc (fn (c) (or2 (conv-field c 'showme.scripts) (dict))))
+(def sm-get (fn (c call) (get-or (sm-doc c) call nil)))
+(def *sm-active* (dict))    ; "c call" → (c call) while preparing, recording or repairing
+(def *sm-recorders* (dict)) ; recorder conversation → (c call)
+(defrecord 'showme (fn (args)
+  (let ((c (car args)) (call (second args)) (rec (third args)))
+    (set-conv c 'showme.scripts (assoc (sm-doc c) call rec))
+    (let ((k (str (list c " " call))) (st (get rec "state")))
+      (def *sm-active* (if (member? st (list "briefing" "recording" "verifying" "repairing")) (assoc *sm-active* k (list c call)) (dissoc *sm-active* k)))
+      (if (get-or rec "recorder" nil) (def *sm-recorders* (assoc *sm-recorders* (get rec "recorder") (list c call))) nil)))))
+(def sm-put! (fn (c call kvs) (commit (list 'showme c call (fields (or2 (sm-get c call) (dict)) kvs)))))
+(def sm-note! (fn (c text) (add-entry c 'note (list 0 (cat "ShowMe: " text)))))
+
+; ---- what the recorder may know
+(def entry-text (fn (e) (let ((p (entry-payload e))) (if (= (type-of (car p)) 'string) (car p) ""))))
+(def oldest-first (fn (c) (reverse (conv-field c 'entries))))
+(def person-inputs (fn (c)
+  (filter (fn (t) (if (= t "") #f (not (contains? t "<skill name=\""))))
+          (map-list entry-text (filter (fn (e) (= (entry-role e) 'user)) (oldest-first c))))))
+(def ask-calls (fn (e) (if (= (entry-role e) 'assistant) (filter (fn (call) (= (call-name call) "ask")) (calls-of e)) nil)))
+(def question-of (fn (call) (with-handler (* p) nil (ask-questions (cdr (second call))))))
+(def answered-questions (fn (c before)
+  (filter some?
+    (map-list (fn (call)
+                (let ((a (answer-of (car call))))
+                  (if (if (nil? a) #t (= (car call) before)) nil
+                      (dict "questions" (map-list (fn (q) (get q 'q)) (question-of call)) "answer" (text-of (if (= (type-of a) 'list) (or2 (third a) (car a)) a))))))
+              (flatten1 (map-list ask-calls (oldest-first c)))))))
+(def find-ask (fn (c call) (find-first (fn (x) (= (car x) call)) (flatten1 (map-list ask-calls (conv-field c 'entries))))))
+(def brief-input (fn (c call)
+  (let ((ask (find-ask c call)) (entry (find-first (fn (e) (any? (fn (x) (= (car x) call)) (ask-calls e))) (conv-field c 'entries))))
+    (json-emit (dict "intent" (or2 (car (person-inputs c)) (or2 (conv-field c 'title) ""))
+                     "question" (dict "text" (if entry (strip-calls (entry-text entry)) "")
+                                      "questions" (map-list (fn (q) (dict "text" (get q 'q) "options" (map-list (fn (o) (dict "label" o)) (or2 (get q 'options) nil))))
+                                                            (if ask (question-of ask) nil))))))))
+(def json-in (fn (t)
+  (let ((a (text/find t "{" 0)) (b (sm-find-last t "}")))
+    (if (if a b #f) (json-or-nil (text-slice t a (+ b 1))) nil))))
+(def sm-find-last (fn (t needle) (last-of-loop t needle 0 nil)))
+(def last-of-loop (fn (t needle from found)
+  (let ((i (text/find t needle from))) (if (nil? i) found (last-of-loop t needle (+ i 1) i)))))
+
+; ---- starting
+(def *sm-starts* nil)   ; (c call url), started on the next tick (not inside a commit)
+(on 'commit (fn (record)
+  (let ((parts (entry-parts record)))
+    (if (if parts (= (second parts) 'assistant) #f)
+        (let ((c (car parts)))
+          (if (member? (conv-field c 'agent) (list "showme" "showme-brief")) nil
+              (let ((preview (preview-of c)))
+                (if (nil? preview) nil
+                    (each (fn (call) (if (sm-get c (car call)) nil (begin (def *sm-starts* (append *sm-starts* (list (list c (car call) (second preview))))) (tick-soon!))))
+                          (filter (fn (call) (= (call-name call) "ask")) (second (third parts))))))))
+        nil))))
+(def sm-start-brief! (fn (c call url)
+  (let ((b (new-conv 'subagent "showme-brief" "ShowMe brief" nil c nil (conv-cwd c))))
+    (input b (brief-input c call))
+    (sm-put! c call (list "state" "briefing" "url" url "brief" b "steps" nil)))))
+(def sm-start-recorder! (fn (c call extra)
+  (let ((rec (sm-get c call)))
+    (let ((brief (or2 (json-in (or2 (final-answer (get rec "brief")) "")) (dict))))
+      (let ((input-map (fields (dict "brief" (text-of (get-or brief "brief" "")) "quotedInBrief" (get-or brief "quotedInBrief" nil)
+                                     "question" (text-of (get-or brief "question" "")) "userInputs" (person-inputs c)
+                                     "answeredQuestions" (answered-questions c call) "previewUrl" (get rec "url"))
+                               (flatten1 (map-list (fn (k) (list k (get extra k))) (map-keys extra))))))
+        (let ((r (new-conv 'subagent "showme" (str (list "ShowMe for #" c)) nil c nil (conv-cwd c))))
+          (input r (cat "Record a walkthrough of this feature on its preview.\n\n" (json-emit input-map)))
+          (sm-put! c call (list "state" (if (get-or extra "repair" nil) "repairing" "recording") "recorder" r "input" input-map))))))))
+(def sm-idle? (fn (c) (if (in-flight? c) #f (not (has-work? c)))))
+; a brief or recorder that just went idle moves on at once
+(on 'turn-end (fn (c) (if (empty? (map-keys *sm-active*)) nil (tick-soon!))))
+(on 'tick (fn (now)
+  (let ((starts *sm-starts*))
+    (def *sm-starts* nil)
+    (each (fn (s) (sm-start-brief! (car s) (second s) (third s))) starts))
+  (each (fn (k)
+          (let ((c (car (get *sm-active* k))) (call (second (get *sm-active* k))))
+            (let ((rec (sm-get c call)))
+              (if (= (get rec "state") "briefing")
+                  (if (sm-idle? (get rec "brief")) (sm-start-recorder! c call (dict)) nil)
+                  (if (if (get-or rec "recorder" nil) (sm-idle? (get rec "recorder")) #f)
+                      (begin (sm-put! c call (list "state" (if (get-or rec "steps" nil) "ready" "reported") "token" nil "candidate" nil
+                                                   "problem" "ShowMe ended without a verified route."))
+                             (sm-note! c (str (list "the walkthrough for your question could not be verified on the preview"
+                                                    (if (get-or rec "failed" nil) (cat ": " (get rec "failed")) ".")
+                                                    (if (get-or rec "steps" nil) " The person keeps the earlier route." "")))))
+                      nil)))))
+        (map-keys *sm-active*))))
+
+; ---- the recorder's save
+(def sm-step (fn (form)
+  (let ((xs (if (= (type-of form) 'list) (map-list (fn (x) (if (= (type-of x) 'string) x (agel/print x))) form) nil)))
+    (if (< (count xs) 3) (signal 'tool/arguments "each step is (say action label [key value]...)")
+        (let ((step (fields (dict "say" (car xs) "action" (second xs) "label" (third xs)) (drop xs 3))))
+          (if (not (member? (get step "action") (list "click" "fill" "press" "select" "send"))) (signal 'tool/arguments (cat "unknown action " (get step "action")))
+          (if (if (starts-with? (get step "label") "#") #t (if (contains? (get step "label") "[data-") #t (if (contains? (get step "label") "querySelector") #t (= (text-slice (get step "label") 0 (min2 1 (size (get step "label")))) "."))))
+              (signal 'tool/arguments (cat "a step names a control by its visible label, not a selector: " (get step "label")))
+              step)))))))
+(def new-token (fn () (text/trim (get (proc/run (list "openssl" "rand" "-hex" "12") nil nil 3000) 'out))))
+(deftool "showme_save" #f "- (showme_save step...) saves the walkthrough as a candidate; each step is (say action label [key value]...), action click|fill|press|select|send, keys kind, row, value, expect, is (visible|gone|checked|unchecked). Its answer names the browser call that verifies it. (showme_save \"stuck\" why) when you cannot use the feature; (showme_save \"report\" what step...) when something else does not work."
+  (fn (ctx args)
+    (let ((owner (get *sm-recorders* (get ctx 'conv))))
+      (if (nil? owner) (fail "This conversation is not recording a walkthrough.")
+          (let ((c (car owner)) (call (second owner)))
+            (if (= (car args) "stuck")
+                (begin (sm-put! c call (list "state" "reported" "problem" (text-of (or2 (second args) "")) "found" #f "token" nil))
+                       (sm-note! c (cat "it could not use the feature on the preview: " (text-of (or2 (second args) ""))))
+                       (ok "Reported to the branch. Stop here."))
+            (if (= (car args) "report")
+                (begin (sm-put! c call (list "state" "reported" "report" (text-of (or2 (second args) "")) "candidate" (map-list sm-step (drop args 2)) "token" nil))
+                       (sm-note! c (cat "while recording it found something that does not work: " (text-of (or2 (second args) ""))))
+                       (ok "Reported to the branch. Stop here."))
+                (let ((steps (map-list sm-step args)) (token (new-token)))
+                  (if (empty? steps) (fail "Save at least one step.")
+                      (begin
+                        (sm-put! c call (list "state" "verifying" "candidate" steps "token" token "failed" nil))
+                        (ok (str (list "Saved as a candidate. Verify it now with exactly this call:\n```call\n(browser \"/?showme=" c ":" call "&verify=" token
+                                       "\" (\"until\" \"document.body.dataset.showme === 'done'\" 120000) (\"eval\" \"document.body.dataset.showmeResult\") (\"noshot\"))\n```\n"
+                                       "If a step fails, fix the route on the preview, save again and verify again.")))))))))))))
+
+; ---- the player's reports
+(def sm-id (fn (id) (let ((p (split-once (text-of (or2 id "")) ":"))) (list (text->int (car p)) (second p)))))
+(def sm-body (fn (request) (or2 (json-or-nil (get request 'body)) (dict))))
+(defpostroute "/api/showme-verified" (fn (request)
+  (let ((b (sm-body request)))
+    (let ((c (car (sm-id (get-or b "id" "")))) (call (second (sm-id (get-or b "id" "")))))
+      (let ((rec (if c (sm-get c call) nil)))
+        (if (if rec (if (get-or rec "token" nil) (= (get-or b "token" "") (get rec "token")) #f) #f)
+            (begin
+              (if (get-or b "ok" #f)
+                  (sm-put! c call (list "state" "ready" "steps" (get rec "candidate") "candidate" nil "token" nil "failed" nil
+                                        "changed" (if (get-or rec "repair" nil) #t #f) "recorder" (get rec "recorder")))
+                  (sm-put! c call (list "state" (if (get-or rec "repair" nil) "repairing" "recording") "token" nil
+                                        "failed" (str (list "step " (get-or b "step" -1) ": " (get-or b "reason" ""))))))
+              (commit (list (if (get-or b "ok" #f) 'showme-verified 'showme-verify-failed) c call (get-or b "step" -1) (text-of (get-or b "reason" ""))))
+              (json-response 200 (dict "ok" #t)))
+            (json-response 409 (dict "error" "no candidate under this token"))))))))
+(defrecord 'showme-verified (fn (args) nil))
+(defrecord 'showme-verify-failed (fn (args) nil))
+(defpostroute "/api/showme-repair" (fn (request)
+  (let ((b (sm-body request)))
+    (let ((c (car (sm-id (get-or b "id" "")))) (call (second (sm-id (get-or b "id" "")))))
+      (let ((rec (if c (sm-get c call) nil)))
+        (if (if rec (= (get rec "state") "ready") #f)
+            (begin
+              (sm-start-recorder! c call (dict "repair" (dict "steps" (get rec "steps") "step" (get-or b "step" 0) "reason" (text-of (get-or b "reason" "")))))
+              (sm-put! c call (list "repair" #t))
+              (json-response 200 (dict "ok" #t)))
+            (json-response 409 (dict "error" "nothing to repair"))))))))
+
+; ---- the walkthrough page
+(defroute "/api/showme-script" (fn (request)
+  (let ((q (get-or request 'query (dict))))
+    (let ((c (car (sm-id (get-or q "id" "")))) (call (second (sm-id (get-or q "id" "")))))
+      (let ((rec (if c (sm-get c call) nil)) (verify (get-or q "verify" "")))
+        (if (nil? rec) (json-response 404 (dict "error" "no walkthrough"))
+            (json-response 200 (dict "state" (get rec "state") "url" (get rec "url") "changed" (get-or rec "changed" #f)
+                                     "running" (some? (preview-of c))
+                                     "steps" (if (if (not (= verify "")) (= verify (get-or rec "token" "")) #f) (get rec "candidate") (or2 (get-or rec "steps" nil) nil))))))))))
+(defroute "/showme.js" (fn (request) (response 200 "text/javascript; charset=utf-8" (fs/read (path-join *clone* "web/showme.js")) nil)))
+(defroute "/showme-runner.js" (fn (request) (response 200 "text/javascript; charset=utf-8" (fs/read (path-join *clone* "web/showme-runner.js")) nil)))
+(defquerypage "showme" (fn (request)
+  (let ((q (get request 'query)))
+    (html-response (str (list
+      "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>ShowMe</title>"
+      "<link rel=\"stylesheet\" href=\"/ui.css\"><style>"
+      "body{margin:0;height:100vh;display:flex;flex-direction:column}#showme{flex:1;min-height:0;display:flex;flex-direction:column}"
+      ".sm-bar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--border);font-size:14px}"
+      ".sm-line{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sm-count{font-variant-numeric:tabular-nums;color:var(--muted-foreground)}"
+      ".sm-state{color:var(--muted-foreground);font-size:13px}"
+      ".sm-stage{position:relative;flex:1;overflow:hidden;outline:2px solid var(--brand);outline-offset:-2px}.sm-stage iframe{border:0;position:absolute;left:0;top:0;background:#fff}"
+      ".sm-cursor{position:absolute;left:-6px;top:-4px;width:22px;height:22px;pointer-events:none;z-index:5;filter:drop-shadow(0 1px 2px #0008)}"
+      "</style></head><body>"
+      "<div id=\"showme\"" (attr "data-id" (get-or q "showme" "")) (attr "data-verify" (get-or q "verify" "")) (attr "data-play" (get-or q "play" "")) ">"
+      "<div class=\"sm-bar\"><strong>ShowMe</strong><span class=\"sm-count\"></span><span class=\"sm-line\"></span><span class=\"sm-state\"></span>"
+      "<button class=\"btn small\" data-sm=\"back\" hidden>Back</button><button class=\"btn small\" data-sm=\"pause\" hidden>Pause</button>"
+      "<button class=\"btn small\" data-sm=\"forward\" hidden>Forward</button><button class=\"btn small\" data-sm=\"stop\" hidden>Stop</button>"
+      "<button class=\"btn small primary\" data-sm=\"play\" hidden>▶ Play</button></div>"
+      "<div class=\"sm-stage\"><iframe title=\"Preview\"></iframe>"
+      "<svg class=\"sm-cursor\" hidden viewBox=\"0 0 24 24\"><path d=\"M3 2l7 19 2.6-7.4L20 11z\" fill=\"#fff\" stroke=\"#111\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/></svg></div>"
+      "</div><script src=\"/showme.js\"></script></body></html>"))))))
+; the runner loads only in an embedded preview a walkthrough page started
+(defclient ui-js)
+(defclient "if (new URLSearchParams(location.search).has('showme-runner') && window.parent !== window) { const s = document.createElement('script'); s.src = '/showme-runner.js'; document.head.append(s); }")
+
+; ---- on the card and in Documents
+(defcardrow (fn (c call)
+  (let ((rec (sm-get c call)))
+    (if (nil? rec) ""
+        (let ((st (get rec "state")))
+          (str (list "<div class=\"showme-row muted\" style=\"padding:4px 12px 8px;font-size:13px\">"
+                     (if (member? st (list "briefing" "recording" "verifying")) "<span class=\"spinner\"></span> ShowMe is preparing a walkthrough…"
+                     (if (= st "repairing") "<span class=\"spinner\"></span> ShowMe is repairing the walkthrough…"
+                     (if (= st "reported") "ShowMe sent the branch what did not work."
+                         (str (list "<a class=\"chip\" target=\"_blank\" rel=\"noopener\"" (attr "href" (str (list "/?showme=" c ":" call)))
+                                    " onclick=\"const g=crypto.randomUUID();localStorage.setItem('showme-grant',g);this.href=this.href.split('&play=')[0]+'&play='+g\">▶ Show me · "
+                                    (count (get rec "steps")) " step" (if (= (count (get rec "steps")) 1) "" "s")
+                                    (if (get-or rec "changed" #f) " · route changed" "")
+                                    (if (preview-of c) "" " · preview stopped") "</a>")))))
+                     "</div>")))))))
+(defdocument 'showme.scripts "ShowMe walkthroughs" (fn (doc c)
+  (str (map-list (fn (call)
+                   (let ((rec (get doc call)))
+                     (str (list "<div class=\"ext-row\"><div><strong>" (e (get rec "state")) "</strong> <span class=\"muted mono\">" (e call) "</span>"
+                                (if (get-or rec "problem" nil) (str (list "<div class=\"muted\">" (e (get rec "problem")) "</div>")) "")
+                                (if (get-or rec "report" nil) (str (list "<div class=\"warn-text\">" (e (get rec "report")) "</div>")) "")
+                                "<ol>" (str (map-list (fn (s) (str (list "<li>" (e (get-or s "say" "")) " <span class=\"muted\">" (e (get-or s "action" "")) " “" (e (get-or s "label" "")) "”</span></li>")))
+                                                      (or2 (get-or rec "steps" nil) nil)))
+                                "</ol></div></div>"))))
+                 (map-keys doc)))))

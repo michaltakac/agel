@@ -1,0 +1,18 @@
+; A stdio MCP server for tests, in Agel: one tool, `echo`, which answers its
+; `text` argument reversed word by word, so a pass proves the round trip.
+(def reply (fn (id result) (io/print (cat (json-emit (dict "jsonrpc" "2.0" "id" id "result" result)) "\n"))))
+(def handle (fn (msg)
+  (let ((method (get-or msg "method" "")) (id (get-or msg "id" nil)))
+    (if (= method "initialize")
+        (reply id (dict "protocolVersion" "2025-06-18" "capabilities" (dict "tools" (dict)) "serverInfo" (dict "name" "echo" "version" "1")))
+    (if (= method "tools/list")
+        (reply id (dict "tools" (list (dict "name" "echo" "description" "Echoes text back, words reversed." "inputSchema" (dict "type" "object")))))
+    (if (= method "tools/call")
+        (let ((text (text-of (get-or (get-or (get msg "params") "arguments" (dict)) "text" ""))))
+          (reply id (dict "content" (list (dict "type" "text" "text" (text/join (reverse (text/split text " ")) " "))))))
+        nil))))))
+(def serve (fn ()
+  (let ((line (io/read-line)))
+    (if (nil? line) 0
+        (begin (if (= (text/trim line) "") nil (handle (json-parse line))) (serve))))))
+(def main (fn (args) (serve)))

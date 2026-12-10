@@ -1,0 +1,306 @@
+; dream: a working session in which Ultimate processes what it learned,
+; then, if the user falls asleep, a new chapter (chapters.agel) that
+; starts from a seed of what matters.
+;
+;   1. Asked for: the "Dream after a pause" or "Dream before compaction"
+;      automation fires, which opens the "Start dreaming now?" card on
+;      @ultimate and asks it to park a handoff (dream "park" text); or the
+;      user presses Dream (⌘K). Start, Later (2 h, tomorrow 9:00) or Skip.
+;   2. Dreamed: Start wakes @ultimate with [dream.requested]; the next
+;      branch it starts is the dream, which follows skills/dream and asks
+;      the user to approve its decisions.
+;   3. Woke: once the dream branch is concluded, @ultimate's card says "The
+;      dream is done" with Fall asleep… (asks @ultimate to prepare).
+;   4. Prepared: (dream "prepare" name learned1 learned2 learned3 handover)
+;      keeps the next chapter; its card has Fall asleep and Stay here.
+;   5. Asleep: refuses while any conversation works. Builds the seed
+;      (memories, open to-dos and questions, open conversations, choices,
+;      the ids to continue from, the learned lines and handover), takes a
+;      final cloud backup when cloud is on, writes the seed and
+;      pending-chapter.json and restarts.
+;   6. Morning: the new chapter applies the seed once, wakes @ultimate with
+;      [dream.chapter], starts its first cloud backup, and shows a card
+;      with Back to <previous chapter>.
+; While an ask is open or a dream or chapter is pending, dream holds its two
+; automations. Chapters… lists every chapter with Switch; an old chapter's
+; conversations are read with (dream "read" chapter id) and continued here
+; with a recap through (dream "continue" chapter id).
+(defextension "dream" "Dreams, and chapters: fall asleep into a new chapter seeded with what matters." #t)
+
+(def dream-doc (fn () (or2 (conv-field *root* 'dream.next) (dict))))
+(def dream-get (fn (k) (get-or (dream-doc) k nil)))
+(defrecord 'dream (fn (args) (set-conv *root* 'dream.next (fields (dream-doc) args))))
+(def dream! (fn (kvs) (commit (cons 'dream kvs)) (repaint!)))
+(def dream-automation? (fn (a) (member? (get a "name") (list "Dream after a pause" "Dream before compaction"))))
+
+; ---- 1. asked for
+(on 'commit (fn (record)
+  (if (if (= (car record) 'fired) (member? (second record) (list "Dream after a pause" "Dream before compaction")) #f)
+      (if (dream-get "ask") nil (dream! (list "ask" (dict "at" (third record) "automation" (second record)))))
+      nil)))
+(defautohold (fn (a)
+  (if (not (dream-automation? a)) #f
+      (if (dream-get "ask") #t
+          (if (dream-get "dismissed") #f
+              (if (dream-get "branch") #t (some? (dream-get "prepared"))))))))
+(def dream-later? (fn ()
+  (let ((l (dream-get "later")))
+    (if (nil? l) #f (if (= (get-or l "idle" #f) #t) (any? busy? (filter (fn (c) (not (= c *standing*))) (conv-ids))) (< (clock/epoch-ms) (get-or l "until" 0)))))))
+(def dream-start! (fn (agent)
+  (let ((handoff (get-or (or2 (dream-get "ask") (dict)) "handoff" nil)))
+    (dream! (list "ask" nil "later" nil "requested" (clock/epoch-ms) "branch" nil "prepared" nil "dismissed" #f "agent" agent))
+    (input *standing* (str (list "[dream.requested" (if agent " by @ultimate on a hands-off goal" "") "]\n"
+                                 "Start the dream now: start ONE branch with (branch prompt \"Dream\") whose prompt is your handoff"
+                                 (if handoff (str (list " (parked: " handoff ")")) "")
+                                 " and tells it to follow the dream skill (skills/dream/SKILL.md): review what happened since the last dream, "
+                                 "ask the user to approve its decisions on one question card, apply the approved ones, and answer with its journal and a Decisions: block."))))))
+(defaction "dream-start" (fn (body page) (dream-start! #f)))
+(defaction "dream-later" (fn (body page)
+  (dream! (list "later" (if (= (arg body "when") "idle") (dict "idle" #t)
+                            (dict "until" (if (= (arg body "when") "tomorrow") (tomorrow-9) (+ (clock/epoch-ms) 7200000))))))))
+(defaction "dream-skip" (fn (body page) (dream! (list "ask" nil "later" nil))))
+(def tomorrow-9 (fn ()
+  (let ((now (clock/epoch-ms)))
+    (let ((local (text->int (text/trim (get (run-cli (list "sh" "-c" "date -v+1d -v9H -v0M -v0S +%s 2>/dev/null || date -d 'tomorrow 09:00' +%s") nil nil 3000) 'out)))))
+      (if local (* local 1000) (+ now 86400000))))))
+(defcommand "Ultimate" "Dream…" "post:/api/dream-start" "")
+
+; ---- 2. the dream branch: the next branch @ultimate starts after a request
+(on 'conv (fn (id)
+  (if (if (dream-get "requested") (if (nil? (dream-get "branch")) (if (= (conv-field id 'kind) 'branch) (= (conv-field id 'starter) *standing*) #f) #f) #f)
+      (dream! (list "branch" id))
+      nil)))
+(def dream-done? (fn () (let ((b (dream-get "branch"))) (if b (= (conv-field b 'status) 'concluded) #f))))
+
+; ---- 4. prepare
+(def open-branches (fn ()
+  (filter (fn (c) (if (= (conv-field c 'kind) 'branch) (if (nil? (conv-field c 'owner)) (not (= (conv-field c 'status) 'concluded)) #f) #f)) (sort-by (fn (x) x) (conv-ids)))))
+(deftool "dream" #f "- (dream \"park\" handoff) keeps your dream handoff while the user decides. (dream \"start\") only on a hands-off goal. (dream \"prepare\" name learned1 learned2 learned3 handover) prepares the next chapter after a dream (handover at most 12 000 characters). (dream \"stats\"): calls, failures and mean time per tool, the frequent errors, tools never called. (dream \"chapters\"). (dream \"read\" chapter id) reads a conversation of another chapter; (dream \"continue\" chapter id) continues it here as a branch with a recap."
+  (fn (ctx args)
+    (let ((op (text-of (or2 (car args) ""))))
+      (if (= op "park")
+          (if (nil? (dream-get "ask")) (fail "No dream ask is open.")
+              (begin (dream! (list "ask" (assoc (dream-get "ask") "handoff" (arg-text args 1 "dream")) "parked" #t)) (ok "Parked. The user decides when to dream.")))
+      (if (= op "start")
+          (if (nil? (st 'goal)) (fail "Only the user starts a dream, except on a hands-off goal.") (begin (dream-start! #t) (ok "Dream requested.")))
+      (if (= op "prepare")
+          (let ((name (chapter-slug (arg-text args 1 "dream"))) (learned (map-list text-of (take (drop args 2) 3))) (handover (text-of (or2 (nth args 5) ""))))
+            (if (not (chapter-name-ok? name)) (fail "Name the chapter with a few words.")
+            (if (member? name (chapter-names)) (fail (cat "There is already a chapter " name "."))
+            (if (< 12000 (size handover)) (fail "The handover is longer than 12 000 characters.")
+                (let ((unmentioned (filter (fn (c) (not (contains? handover (cat "#" (int->text c))))) (open-branches))))
+                  (dream! (list "prepared" (dict "chapter" name "learned" learned "handover" handover) "dismissed" #f))
+                  (ok (str (list "Prepared chapter " name ". The user falls asleep from its card."
+                                 (if (empty? unmentioned) "" (str (list " Your handover does not name these open conversations: "
+                                                                        (text/join (map-list (fn (c) (str (list "#" c " " (conv-field c 'title)))) unmentioned) ", ") ".")))))))))))
+      (if (= op "stats") (ok (stats-text))
+      (if (= op "chapters") (ok (chapters-text))
+      (if (= op "read") (let ((t (chapter-transcript (arg-text args 1 "dream") (text->int (text-of (or2 (nth args 2) "0")))))) (if t (ok t) (fail "No such conversation in that chapter.")))
+      (if (= op "continue") (continue-from (get ctx 'conv) (arg-text args 1 "dream") (text->int (text-of (or2 (nth args 2) "0"))))
+          (fail "dream takes park, start, prepare, stats, chapters, read or continue")))))))))))
+(grant "dream" (list "ultimate"))
+
+; ---- reading other chapters
+(def chapters-text (fn ()
+  (unlines (map-list (fn (n) (str (list (chapter-number n) ". " n (if (= n (active-chapter)) " (active)" "")))) (chapter-names)))))
+(def chapter-records (fn (name)
+  (if (fs/exists? (chapter-journal name)) (map-list (fn (r) (cdr (journal-decode r))) (with-handler (* p) nil (agel/read (fs/read (chapter-journal name))))) nil)))
+(def chapter-transcript (fn (name c)
+  (if (not (member? name (chapter-names))) nil
+      (let ((rs (chapter-records name)))
+        (let ((conv (find-first (fn (r) (if (= (car r) 'conv) (= (second r) c) #f)) rs))
+              (es (filter some? (map-list (fn (r) (let ((p (entry-parts r))) (if (if p (= (car p) c) #f) p nil))) rs))))
+          (if (nil? conv) nil
+              (str (list "#" c " " (text-of (fifth conv)) " (chapter " name ")\n"
+                         (unlines (map-list (fn (p) (str (list "[" (symbol->text (second p)) "] " (clip (let ((x (car (third p)))) (if (= (type-of x) 'string) x (agel/print x))) 2000)))) es))))))))))
+(def continue-from (fn (caller name c)
+  (let ((t (chapter-transcript name c)))
+    (if (nil? t) (fail "No such conversation in that chapter.")
+        (start-branch *standing* (str (list "Continue conversation #" c " from chapter " name ". A recap, not a copy: its last entries were:\n\n"
+                                            (let ((ls (lines t))) (unlines (take-last ls 12)))
+                                            "\n\nPick the work up from here."))
+                      (str (list "Continue #" c)) #f)))))
+
+; ---- 5. asleep
+(def all-idle? (fn () (not (any? busy? (conv-ids)))))
+(def build-seed (fn (prepared)
+  (dict "from" (active-chapter) "chapter" (get prepared "chapter") "learned" (get prepared "learned") "handover" (get prepared "handover")
+        "nextConv" (st 'next-conv) "nextEntry" (st 'next-entry)
+        "memory" (agel/print (conv-field *root* 'memory))
+        "choices" (agel/print (map-of 'choices))
+        "todos" (map-list (fn (t) (dict "owner" (get t 'owner) "text" (get t 'text))) (filter (fn (t) (not (get t 'done))) (todos)))
+        "questions" (flatten1 (map-list (fn (q) (map-list (fn (x) (dict "conversation" (car q) "call" (second q) "text" (get x 'q))) (third q))) (open-questions)))
+        "open" (map-list (fn (c) (dict "id" c "title" (conv-field c 'title))) (open-branches)))))
+(defaction "dream-asleep" (fn (body page)
+  (let ((prepared (dream-get "prepared")))
+    (if (nil? prepared) (toast! "Nothing is prepared: press Fall asleep… on the dream card first.")
+    (if (not (all-idle?)) (toast! "Something is still working; fall asleep when every conversation is idle.")
+    (if (member? (get prepared "chapter") (chapter-names)) (toast! (cat "There is already a chapter " (get prepared "chapter")))
+        (let ((seed (build-seed prepared)))
+          (dream! (list "sleep" (dict "step" "seeding" "at" (clock/epoch-ms))))
+          (sleep-backup (fn (detail)
+            (if (not (all-idle?)) (dream! (list "sleep" (dict "step" "failed" "error" "a conversation started working" "at" (clock/epoch-ms))))
+                (let ((dir (chapter-dir (get prepared "chapter"))))
+                  (dream! (list "sleep" (dict "step" "switching" "backup" detail "at" (clock/epoch-ms))))
+                  (fs/mkdir dir)
+                  (fs/write (path-join dir "seed.json") (json-emit seed))
+                  (switch-to! (get prepared "chapter")))))))))))))
+; The final backup before falling asleep: skipped (with why) when cloud is
+; off; a configured backup that fails aborts.
+(def sleep-backup (fn (then)
+  (if (if (ext-on? "cloud") (= (cloud-status) 'on) #f)
+      (begin (dream! (list "sleep" (dict "step" "backing up" "at" (clock/epoch-ms))))
+             (cloud-backup! #f (fn (ok text) (if ok (then text) (dream! (list "sleep" (dict "step" "failed" "error" text "at" (clock/epoch-ms))))))))
+      (then (str (list "skipped: cloud is " (if (ext-on? "cloud") (symbol->text (cloud-status)) "off")))))))
+(def switch-to! (fn (name)
+  (fs/write (path-join *home* "pending-chapter.json") (json-emit (dict "to" name "by" (active-chapter))))
+  (toast! (cat "Switching to chapter " (cat name "…")))
+  (request-restart!)))
+(defaction "dream-ready" (fn (body page)
+  (if (dream-done?) (begin (dream! (list "readyAt" (clock/epoch-ms)))
+                           (input *standing* "[dream.ready]\nThe user wants to fall asleep. Prepare the next chapter: (dream \"prepare\" name learned1 learned2 learned3 handover), three lines on what was learned and a fresh handover naming the open work."))
+      (toast! "The dream is not done yet."))))
+(defaction "dream-dismiss" (fn (body page) (dream! (list "dismissed" #t "prepared" nil))))
+(defaction "chapter-switch" (fn (body page)
+  (let ((name (text-of (or2 (arg body "chapter") ""))))
+    (if (= name (active-chapter)) (toast! "That chapter is open.")
+    (if (not (member? name (chapter-names))) (toast! "No such chapter.")
+    (if (not (all-idle?)) (toast! "Something is still working; switch when every conversation is idle.")
+        (sleep-backup (fn (detail) (switch-to! name)))))))))
+(defaction "chapter-continue" (fn (body page)
+  (let ((r (continue-from *standing* (text-of (or2 (arg body "chapter") "")) (text->int (text-of (or2 (arg body "conversation") "0"))))))
+    (toast! (car r)))))
+
+; ---- 6. morning: a new chapter's first open applies its seed once
+(on 'opened (fn (name)
+  ; a sleep left switching: asleep when its chapter exists, else failed
+  (let ((sleep (dream-get "sleep")))
+    (if (if sleep (= (get-or sleep "step" nil) "switching") #f)
+        (dream! (list "sleep" (assoc sleep "step" (if (member? (get-or (or2 (dream-get "prepared") (dict)) "chapter" "") (chapter-names)) "asleep" "failed")) "prepared" nil))
+        nil))
+  (let ((seed-file (path-join (chapter-dir name) "seed.json")))
+    (if (if (fs/exists? seed-file) (not (dream-get "seedApplied")) #f)
+        (let ((seed (json-or-nil (fs/read seed-file))))
+          (if seed (apply-seed! seed) nil))
+        nil)
+    (if (if (dream-get "seedApplied") (if (ext-on? "cloud") (if (= (cloud-status) 'on) (nil? (last-backup)) #f) #f) #f)
+        (cloud-backup! #f (fn (ok text) (if ok nil (toast! (cat "First backup of this chapter: " text)))))
+        nil))))
+(def apply-seed! (fn (seed)
+  (commit (list 'id-floor (get seed "nextConv") (get seed "nextEntry")))
+  (let ((mem (car (with-handler (* p) (list (dict)) (agel/read (get-or seed "memory" "{}"))))))
+    (if (= (type-of mem) 'map) (commit (list 'chapter-memory mem)) nil))
+  (let ((ch (car (with-handler (* p) (list (dict)) (agel/read (get-or seed "choices" "{}"))))))
+    (if (= (type-of ch) 'map) (begin (each (fn (k) (choose! k (get ch k))) (map-keys ch)) (apply-choices)) nil))
+  (each (fn (t) (todo-add! (get-or t "owner" *standing*) (get t "text"))) (get-or seed "todos" nil))
+  (each (fn (q) (todo-add! 'user (str (list "Answer #" (get q "conversation") "'s question from chapter " (get seed "from") " (" (get q "call") "): " (get q "text")))))
+        (get-or seed "questions" nil))
+  (dream! (list "seedApplied" (clock/epoch-ms) "from" (get seed "from") "learned" (get seed "learned") "morning" #t))
+  (input *standing* (str (list "[dream.chapter]\nThis is chapter " (chapter-number (active-chapter)) ", " (active-chapter) ", after " (get seed "from") ".\n"
+                               "Learned:\n" (unlines (map-list (fn (l) (cat "- " (text-of l))) (get-or seed "learned" nil))) "\n"
+                               "Carried: the project memory, " (count (get-or seed "todos" nil)) " open to-dos, " (count (get-or seed "questions" nil)) " open questions (now to-dos).\n"
+                               "Handover:\n" (get-or seed "handover" "") "\n"
+                               (if (empty? (get-or seed "open" nil)) ""
+                                   (str (list "Open conversations left in " (get seed "from") ": "
+                                              (text/join (map-list (fn (o) (str (list "#" (get o "id") " " (get o "title")))) (get seed "open")) ", ")
+                                              ". Read one with (dream \"read\" \"" (get seed "from") "\" id) or continue it here with (dream \"continue\" \"" (get seed "from") "\" id).\n")))
+                               "Continue that work.")))))
+(defrecord 'chapter-memory (fn (args) (set-conv *root* 'memory (car args))))
+
+; ---- what the user sees
+(defheader (fn (c)
+  (if (not (= c *standing*)) ""
+      (let ((ask (dream-get "ask")) (prepared (dream-get "prepared")) (sleep (dream-get "sleep")))
+        (str (list
+          (if (if ask (not (dream-later?)) #f)
+              (str (list "<div class=\"card dream-card\"><b>Start dreaming now?</b><div class=\"muted\">A dream reviews what happened since the last one and keeps the memory current. "
+                         (count (filter busy? (conv-ids))) " conversations are running."
+                         (if (get-or ask "handoff" nil) " @ultimate parked its handoff." "") "</div>"
+                         "<div style=\"display:flex;gap:6px;margin-top:8px\"><button class=\"btn primary small\" data-post=\"/api/dream-start\">Start dreaming now</button>"
+                         "<button class=\"btn small\" data-post=\"/api/dream-later\" data-arg-when=\"2h\">In 2 hours</button>"
+                         "<button class=\"btn small\" data-post=\"/api/dream-later\" data-arg-when=\"tomorrow\">Tomorrow 9:00</button>"
+                         "<button class=\"btn ghost small\" data-post=\"/api/dream-skip\">Skip this time</button></div></div>"))
+              "")
+          (if (if (dream-done?) (if (nil? prepared) (not (dream-get "dismissed")) #f) #f)
+              "<div class=\"card dream-card\"><b>The dream is done</b><div style=\"display:flex;gap:6px;margin-top:8px\"><button class=\"btn primary small\" data-post=\"/api/dream-ready\">Fall asleep…</button><button class=\"btn ghost small\" data-post=\"/api/dream-dismiss\">Stay in this chapter</button></div></div>"
+              "")
+          (if (if prepared (not (dream-get "dismissed")) #f)
+              (str (list "<div class=\"card dream-card\"><b>Next chapter: " (e (get prepared "chapter")) "</b><ul>"
+                         (str (map-list (fn (l) (str (list "<li>" (e (text-of l)) "</li>"))) (get prepared "learned"))) "</ul>"
+                         (if sleep (str (list "<div class=\"muted\">" (e (get sleep "step")) (if (get-or sleep "error" nil) (cat ": " (e (get sleep "error"))) "") "</div>")) "")
+                         "<div style=\"display:flex;gap:6px;margin-top:8px\"><button class=\"btn primary small\" data-post=\"/api/dream-asleep\">Fall asleep</button><button class=\"btn ghost small\" data-post=\"/api/dream-dismiss\">Stay in this chapter</button></div></div>"))
+              "")
+          (if (dream-get "morning")
+              (str (list "<div class=\"card dream-card\"><b>Good morning: chapter " (chapter-number (active-chapter)) ", " (e (active-chapter)) "</b><ul>"
+                         (str (map-list (fn (l) (str (list "<li>" (e (text-of l)) "</li>"))) (or2 (dream-get "learned") nil))) "</ul>"
+                         "<div style=\"display:flex;gap:6px;margin-top:8px\"><button class=\"btn small\" data-post=\"/api/dream-morning-done\">Keep this chapter</button>"
+                         "<button class=\"btn ghost small\" data-post=\"/api/chapter-switch\"" (attr "data-arg-chapter" (or2 (dream-get "from") "")) ">Back to " (e (or2 (dream-get "from") "")) "</button></div></div>"))
+              "")))))))
+(defaction "dream-morning-done" (fn (body page) (dream! (list "morning" #f))))
+(defstatus (fn ()
+  (let ((n (chapter-number (active-chapter))))
+    (if (<= n 1) "" (str (list "<button type=\"button\" class=\"chip\" data-post=\"/api/dialog\" data-arg-name=\"chapters\">chapter " n " · " (e (active-chapter)) "</button>"))))))
+(defdialog "chapters" (fn (page)
+  (dialog-frame "chapters-none" "Chapters" "One is open at a time; the others stay as they were left."
+    (str (map-list (fn (n) (str (list "<div class=\"ext-row\"><div><b>" (chapter-number n) ". " (e n) "</b>" (if (= n (active-chapter)) " <span class=\"badge\">open</span>" "") "</div>"
+                                      (if (= n (active-chapter)) "" (str (list "<button type=\"button\" class=\"btn small\" data-post=\"/api/chapter-switch\"" (attr "data-arg-chapter" n) ">Switch</button>")))
+                                      "</div>")))
+                   (chapter-names)))
+    "")))
+(defcommand "Ultimate" "Chapters…" "post:/api/dialog?name=chapters" "")
+(defdocument 'dream.next "Dream" (fn (doc c) (tree-html doc 0)))
+
+; ---- stats: how the tools fared, from the journal (the original reads its
+; trace database): calls, failures and mean duration per tool over the last
+; 7 days or 200 000 entries, the 20 most frequent errors with their two
+; newest calls as #conversation/entry, and tools never called. A call's
+; duration runs from the assistant entry that made it to its result.
+(def stats-window (fn ()
+  (let ((since (- (clock/epoch-ms) (* 7 86400000))) (first-id (max2 1 (- (st 'next-entry) 200000))))
+    (flatten1 (map-list (fn (c)
+                          (let ((es (entries-of c)))
+                            (stats-calls c es nil since first-id nil)))
+                        (conv-ids))))))
+; (c entry-id tool ms error-text-or-nil), oldest first per conversation
+(def stats-calls (fn (c es prev since first-id acc)
+  (if (empty? es) (reverse acc)
+      (let ((e (car es)))
+        (let ((t (entry-time (entry-id e))))
+          (if (if (= (entry-role e) 'tool) (if (<= first-id (entry-id e)) (if (nil? t) #t (<= since t)) #f) #f)
+              (let ((p (entry-payload e)))
+                (stats-calls c (cdr es) (if (= (entry-role e) 'assistant) t prev) since first-id
+                             (cons (list c (entry-id e) (text-of (second p)) (if (if t prev #f) (- t prev) nil)
+                                         (if (= (fourth p) #t) (stats-error-line (text-of (third p))) nil))
+                                   acc)))
+              (stats-calls c (cdr es) (if (= (entry-role e) 'assistant) t prev) since first-id acc)))))))
+(def stats-error-line (fn (t) (clip (car (lines (text/trim t))) 160)))
+(def dream-stats (fn ()
+  (let ((calls (stats-window)))
+    (let ((names (sort-by (fn (x) x) (dedupe-texts (map-list third calls) nil))))
+      (dict "tools" (map-list (fn (n)
+                                (let ((mine (filter (fn (k) (= (third k) n)) calls)))
+                                  (let ((timed (filter some? (map-list fourth mine))))
+                                    (dict "tool" n "calls" (count mine) "failures" (count (filter (fn (k) (some? (fifth k))) mine))
+                                          "meanMs" (if (empty? timed) nil (/ (sum timed) (count timed)))))))
+                              names)
+            "errors" (let ((errs (filter (fn (k) (some? (fifth k))) calls)))
+                       (take (sort-by (fn (g) (- 0 (get g "count")))
+                                      (map-list (fn (msg)
+                                                  (let ((mine (filter (fn (k) (= (fifth k) msg)) errs)))
+                                                    (dict "error" msg "tool" (third (car mine)) "count" (count mine)
+                                                          "newest" (map-list (fn (k) (str (list "#" (car k) "/" (second k))))
+                                                                             (take (sort-by (fn (k) (- 0 (second k))) mine) 2)))))
+                                                (dedupe-texts (map-list fifth errs) nil)))
+                             20))
+            "unused" (filter (fn (n) (not (member? n names))) *tool-order*))))))
+(def dedupe-texts (fn (xs seen) (if (empty? xs) (reverse seen) (dedupe-texts (cdr xs) (if (member? (car xs) seen) seen (cons (car xs) seen))))))
+(def stats-text (fn ()
+  (let ((s (dream-stats)))
+    (str (list "Tools (calls, failures, mean ms):\n"
+               (unlines (map-list (fn (t) (str (list "- " (get t "tool") ": " (get t "calls") ", " (get t "failures") ", " (or2 (get t "meanMs") "-")))) (get s "tools")))
+               (if (empty? (get s "errors")) "" (str (list "\nMost frequent errors:\n"
+                   (unlines (map-list (fn (g) (str (list "- " (get g "count") "× " (get g "tool") ": " (get g "error") " (" (text/join (get g "newest") ", ") ")"))) (get s "errors"))))))
+               "\nNever called: " (text/join (get s "unused") ", "))))))
+(defdialog "tool-stats" (fn (page)
+  (dialog-frame "tool-stats-none" "Tool stats" "The last 7 days of tool calls, from the journal." (str (list "<pre class=\"muted\" style=\"white-space:pre-wrap\">" (e (stats-text)) "</pre>")) "")))
+(defcommand "Ultimate" "Tool stats…" "post:/api/dialog?name=tool-stats" "")

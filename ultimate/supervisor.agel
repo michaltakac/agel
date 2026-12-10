@@ -28,9 +28,10 @@
   (each (fn (f) (fs/copy (path-join *clone* f) (path-join (good-dir) f)))
         (cons "manifest" (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join *clone* "manifest"))))))))
 
+; The known-good manifest names every file, extensions/ included.
 (def restore-core (fn ()
-  (each (fn (f) (fs/copy (path-join (good-dir) (trim-slash f)) (path-join *clone* (trim-slash f))))
-        (fs/list (good-dir)))))
+  (each (fn (f) (fs/copy (path-join (good-dir) f) (path-join *clone* f)))
+        (cons "manifest" (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join (good-dir) "manifest"))))))))
 
 (def self-test-ok? (fn ()
   (let ((run (proc/run (core-argv (list "self-test")) nil nil 120000)))

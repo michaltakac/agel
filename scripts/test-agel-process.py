@@ -93,7 +93,10 @@ with tempfile.TemporaryDirectory(prefix="agel-language-", dir="/tmp") as directo
         print(f"core file: {time.monotonic() - started:.1f} s")
         # The standard library installed in the domain, then the program.
         started = time.monotonic()
-        reply = check(machine, ":exec agel -- prog.agel", "agel: standard library installed", 600)
+        # The desktop returns its prompt once the program outlives its tick
+        # budget (a slower runner), so read on to the process's end.
+        reply = run(machine, ":exec agel -- prog.agel", 600)
+        assert "agel: standard library installed" in reply, reply
         print(f"library and program: {time.monotonic() - started:.1f} s")
         for wanted in ("=> 610", "=> 385", "=> expanded", "=> 42", "process agel exited with status 0"):
             assert wanted in reply, (wanted, reply)

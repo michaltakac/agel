@@ -1,0 +1,21 @@
+; debug: a read-only tool for finding out why something did or did not
+; happen in the running instance: what is in flight, recent records,
+; choices, automations and extensions.
+(defextension "debug" "A read-only debug tool: in-flight work, recent records, choices, automations." #t)
+(deftool "debug" #t "- (debug what): look inside the running instance, read-only. what: inflight, records [n], choices, automations, extensions, conv id."
+  (fn (ctx args)
+    (let ((what (text-of (or2 (car args) "inflight"))))
+      (ok (if (= what "inflight")
+              (let ((ids (map-keys *inflight*)))
+                (if (empty? ids) "Nothing in flight."
+                    (unlines (map-list (fn (c) (let ((op (get *inflight* c))) (say (list "#" c " " (get op 'kind) " " (or2 (get op 'name) "") " for " (/ (- (clock/ms) (get op 'started)) 1000) " s")))) ids))))
+          (if (= what "records")
+              (let ((n (or2 (second args) 20)))
+                (unlines (map-list agel/print (take-last (agel/read (fs/read *journal*)) n))))
+          (if (= what "choices") (agel/print (or2 (st 'choices) (dict)))
+          (if (= what "automations")
+              (unlines (map-list (fn (a) (say (list (get a "name") (if (automation-on? a) "" " (off)") ", last fired " (ago (get-or (map-of 'fired) (get a "name") nil))))) (automations)))
+          (if (= what "extensions") (unlines (map-list (fn (x) (cat (car x) (if (ext-on? (car x)) "" " (off)"))) *extensions*))
+          (if (= what "conv") (let ((c (second args))) (agel/print (dissoc (dissoc (conv c) 'entries) 'memory)))
+              "Unknown: use inflight, records, choices, automations, extensions or conv."))))))))))
+(grant "debug" '("ultimate"))

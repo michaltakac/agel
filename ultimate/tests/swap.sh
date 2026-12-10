@@ -17,6 +17,7 @@ trap 'rm -rf "$work"' EXIT
 export ULTIMATE_TODAY=2026-01-01 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 mkdir -p "$work/project" "$work/clone"
 git -C "$work/project" init -q -b main
+mkdir -p "$work/clone/extensions"
 for f in $(cat "$root/ultimate/manifest") manifest codemode-lib.agel supervisor.agel ultimate-supervised; do
   cp "$root/ultimate/$f" "$work/clone/$f"
 done

@@ -1,0 +1,81 @@
+; classify: quick, inexpensive questions to TypeSafe's Jev model, for
+; scripts and other extensions. Needs the TYPESAFE_API_KEY secret (Secrets
+; panel; keys at https://console.typesafe.ai/keys). Off by default:
+; transcript excerpts sent for classification leave the machine.
+;
+; Questions are typed, as the service defines them:
+;   choice  {instructions criteria: {option: description}} -> choice confidence probabilities
+;   noul    {instructions criteria?: {true false}}         -> noul (a probability)
+;   score   {instructions criteria: [level ...]}            -> score confidence probabilities legend
+; The model is pinned (jev-1.14.0); settings typesafeBaseUrl replaces
+; https://api.typesafe.ai/v1. A 401, 402 or 403 pauses calls for that key
+; for 15 minutes, kept in the journal by the key's hash, never the key.
+(defextension "classify" "Ask TypeSafe's Jev quick typed questions (TYPESAFE_API_KEY); excerpts leave the machine." #f)
+
+(def jev-model "jev-1.14.0")
+(def typesafe-url (fn () (cat (get-or *settings* "typesafeBaseUrl" "https://api.typesafe.ai/v1") "/systemone")))
+(def typesafe-key (fn () (secret "TYPESAFE_API_KEY")))
+(def key-id (fn (key) (text-slice (text/trim (get (proc/run (list "shasum" "-a" "256") nil key 5000) 'out)) 0 16)))
+
+(defrecord 'classify-pause (fn (args) (update-conv 1 'classify-pause (fn (old) args))))
+(def classify-paused (fn (key)
+  (let ((p (conv-field 1 'classify-pause)))
+    (if (if (= (type-of p) 'list) (if (= (car p) (key-id key)) (< (clock/epoch-ms) (third p)) #f) #f)
+        (str (list "TypeSafe answered " (second p) (if (= (second p) 401) " (the key was rejected)" (if (= (second p) 402) " (out of credits)" " (forbidden)"))
+                   "; calls with this key are paused for " (+ 1 (/ (- (third p) (clock/epoch-ms)) 60000)) " min. Change the key to retry now."))
+        nil))))
+
+(def classify-body (fn (state questions) (json-emit (dict "model" jev-model "state" state "questions" questions))))
+; The answer, checked: {model answers usage} with an answer of the asked
+; type for every question.
+(def classify-answer (fn (status body questions key)
+  (if (member? status (list 401 402 403)) (begin (commit (list 'classify-pause (key-id key) status (+ (clock/epoch-ms) 900000))) nil) nil)
+  (if (not (= status 200)) (signal 'classify/failed (str (list "TypeSafe " status ": " (clip body 1000))))
+      (let ((j (json-or-nil body)))
+        (if (if j (= (type-of (get-or j "answers" nil)) 'map) #f)
+            (begin
+              (each (fn (q) (let ((a (get-or (get j "answers") q nil)))
+                              (if (if (= (type-of a) 'map) (= (get-or a "type" "") (get-or (get questions q) "type" "?")) #f) nil
+                                  (signal 'classify/failed (cat "TypeSafe sent no matching answer for " q)))))
+                    (map-keys questions))
+              j)
+            (signal 'classify/failed (cat "TypeSafe sent a malformed answer: " (clip body 300))))))))
+
+; For extensions: asks in the background; done gets (answer-or-nil error-or-nil).
+(def classify-async (fn (state questions done)
+  (let ((key (typesafe-key)))
+    (if (nil? key) (done nil "Missing TYPESAFE_API_KEY: add it in the Secrets panel.")
+        (let ((paused (classify-paused key)))
+          (if paused (done nil paused)
+              (start-job (curl-argv "POST" (typesafe-url) (list (cat "Authorization: Bearer " key) "Content-Type: application/json") "x")
+                         nil (classify-body state questions)
+                         (fn (out err code)
+                           (let ((r (curl-result out)))
+                             (with-handler (* p) (done nil (get p 'message))
+                               (done (classify-answer (car r) (second r) questions key) nil)))))))))))
+(def classify-ready? (fn () (if (ext-on? "classify") (some? (typesafe-key)) #f)))
+
+; In codemode: (classify state questions) answers the parsed result, e.g.
+;   (get (get (get (classify (dict "text" t) (dict "spam" (dict "type" "noul" "instructions" "Is `text` spam?"))) "answers") "spam") "noul")
+(def classify-sandbox
+  '((def classify (fn (state questions)
+      (if (= (second *typesafe*) "") (signal 'classify/failed "Jev is not set up: ask the user to add TYPESAFE_API_KEY in the Secrets panel.")
+          (let ((r (proc/run (list "curl" "-sS" "--max-time" "60" "-X" "POST" "-H" (cat "Authorization: Bearer " (second *typesafe*))
+                                   "-H" "Content-Type: application/json" "--data-binary" "@-" "-w" "\n%{http_code}" (car *typesafe*))
+                             nil (json-emit (dict "model" (third *typesafe*) "state" state "questions" questions)) 70000)))
+            (let ((out (get r 'out)))
+              (let ((i (classify-last-nl out (- (size out) 1))))
+                (let ((status (text->int (text/trim (text-slice out (+ i 1) (size out))))) (body (text-slice out 0 i)))
+                  (if (= status 200) (json-parse body) (signal 'classify/failed (cat "TypeSafe " (cat (int->text status) (cat ": " body))))))))))))
+    (def classify-last-nl (fn (t i) (if (< i 0) 0 (if (= (text-slice t i (+ i 1)) "\n") i (classify-last-nl t (- i 1))))))))
+(defcodemode (fn ()
+  (str (list (fs/read (path-join *clone* "json.agel")) "\n"
+             "(def *typesafe* (quote " (agel/print (list (typesafe-url) (or2 (typesafe-key) "") jev-model)) "))\n"
+             (str (map-list (fn (f) (cat (agel/print f) "\n")) classify-sandbox))))))
+
+(defprompt (fn (c)
+  (if (member? "codemode" (agent-tools (agent-def (conv-field c (quote agent)))))
+      (if (some? (typesafe-key))
+          "<classify>\nIn codemode, (classify state questions) asks TypeSafe's Jev quick typed questions (choice, noul, score) and answers {model answers usage}. Use it for routine judgments over many items instead of a model call each.\n</classify>\n\n"
+          "<classify>\nJev (TypeSafe) is not set up: to classify in codemode, ask the user to add TYPESAFE_API_KEY in the Secrets panel.\n</classify>\n\n")
+      "")))

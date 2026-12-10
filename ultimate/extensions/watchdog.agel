@@ -1,0 +1,22 @@
+; watchdog: reports failed runs to their owner or @ultimate: a model that
+; keeps failing, or a branch whose checks failed on the lander.
+(defextension "watchdog" "Reports failed runs to their subagent owner or @ultimate." #t)
+
+(def report-to (fn (c) (or2 (conv-field c 'owner) (or2 (conv-field c 'starter) *standing*))))
+(on 'commit (fn (record)
+  (let ((parts (entry-parts record)))
+    (if (if parts (= (second parts) 'system) #f)
+        (let ((c (car parts)) (text (text-of (car (third parts)))))
+          (if (if (starts-with? text "The model failed") (not (= c *standing*)) #f)
+              (note-later (report-to c) (say (list "#" c " (" (conv-title c) ") stopped: " (clip (first-line text) 300))))
+              nil))
+        (if (if (= (car record) 'landing) (= (third record) 'failed) #f)
+            nil   ; the lander already reports to the branch's starter
+            nil)))))
+; Notes are delivered after the commit that caused them, not inside it.
+(def *notes-later* nil)
+(def note-later (fn (to text) (def *notes-later* (append *notes-later* (list (list to text))))))
+(on 'tick (fn (now)
+  (let ((todo *notes-later*))
+    (def *notes-later* nil)
+    (each (fn (n) (add-entry (car n) 'note (list 0 (second n)))) todo))))

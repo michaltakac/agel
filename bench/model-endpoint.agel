@@ -1,0 +1,203 @@
+; A scripted OpenAI-compatible chat endpoint, for benchmarks: Ultimate in
+; Agel (openai provider) and the TypeScript Ultimate (a Pi provider) talk
+; to the same server, so a turn costs both the same round trip.
+;
+;   agel-host ultimate/prelude.agel ultimate/json.agel ultimate/http.agel \
+;     bench/model-endpoint.agel -- PORT [MODE]
+;
+; Prints "endpoint: http://127.0.0.1:PORT/v1". Every request is answered at
+; once with a streamed reply:
+;   GET /control/MODE switches the mode; GET /control/stats answers the
+;   model calls and request bytes since the last stats, and resets them.
+;   MODE text  (default) "Done." for every turn
+;   MODE bash  a turn that follows a user message runs one shell command
+;              (`true`), the next turn answers "Done."
+; A client that sends "tools" (Pi) gets an OpenAI tool call; one that does
+; not (Ultimate in Agel) gets a ```call block in the text. Usage is sent in
+; the last chunk: prompt tokens estimated as bytes / 4.
+
+(def *mode* "text")
+(def *served* 0)
+(def *pushes* nil)
+(def *calls* 0)
+(def *request-bytes* 0)
+
+(def chunk (fn (delta finish)
+  (str (list "data: " (json-emit (dict "id" "scripted" "object" "chat.completion.chunk" "created" 0 "model" "scripted-1"
+                                       "choices" (list (dict "index" 0 "delta" delta "finish_reason" finish))))
+             "\n\n"))))
+
+; Usage goes in a final chunk with an empty choices list, as OpenAI sends
+; it (an empty Agel list is nil, so that part is written out by hand).
+(def usage-chunk (fn (prompt-bytes reply)
+  (str (list "data: {\"id\":\"scripted\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"scripted-1\",\"choices\":[],\"usage\":"
+             (json-emit (dict "prompt_tokens" (/ prompt-bytes 4) "completion_tokens" (+ 1 (/ (size reply) 4))
+                              "total_tokens" (+ (/ prompt-bytes 4) 1 (/ (size reply) 4))))
+             "}\n\n"))))
+
+(def message-text (fn (m)
+  (let ((content (get m "content")))
+    (if (= (type-of content) 'string) content
+        (if (= (type-of content) 'list) (str (map-list (fn (part) (or2 (get part "text") "")) content)) "")))))
+
+; Did the last turn end with a tool result (so this turn should finish)?
+(def after-tool? (fn (body)
+  (let ((last (last (get body "messages"))))
+    (if (= (get last "role") "tool") #t
+        (let ((text (message-text last)))
+          ; Ultimate in Agel sends one user message: the transcript.
+          (let ((result (text/find-last text "\n[result ")) (user (text/find-last text "\n[user]")))
+            (if result (if user (< user result) #t) #f)))))))
+
+(def text/find-last (fn (t needle) (find-last-loop t needle 0 nil)))
+(def find-last-loop (fn (t needle from found)
+  (let ((at (text/find t needle from))) (if (nil? at) found (find-last-loop t needle (+ at 1) at)))))
+
+(def stream-reply (fn (body bytes)
+  (let ((tools (some? (get body "tools"))) (call (if (= *mode* "bash") (not (after-tool? body)) #f)))
+    (str (list
+      (if call
+          (if tools
+              (cat (chunk (dict "role" "assistant" "content" "") nil)
+                   (chunk (dict "tool_calls" (list (dict "index" 0 "id" (say (list "call_" *served*)) "type" "function"
+                                                         "function" (dict "name" "bash" "arguments" (json-emit (dict "command" "true"))))))
+                          nil))
+              (chunk (dict "role" "assistant" "content" "Running it.\n```call\n(bash \"true\")\n```") nil))
+          (chunk (dict "role" "assistant" "content" "Done.") nil))
+      (if (if call tools #f) (chunk (dict) "tool_calls") "")
+      (if call (if tools "" (chunk (dict) "stop")) (chunk (dict) "stop"))
+      (usage-chunk bytes (if call "call" "Done."))
+      "data: [DONE]\n\n")))))
+
+; The same replies in the Claude Messages API's event stream, for the
+; anthropic provider (settings anthropicBaseUrl).
+(def anthropic-sse (fn (name data) (str (list "event: " name "\ndata: " (json-emit data) "\n\n"))))
+(def anthropic-reply (fn (body bytes)
+  (let ((call (if (= *mode* "bash") (not (after-tool? body)) #f)))
+    (let ((text (if call "Running it.\n```call\n(bash \"true\")\n```" "Done.")))
+      (str (list (anthropic-sse "message_start" (dict "type" "message_start" "message" (dict "id" "msg_scripted" "type" "message" "role" "assistant" "model" (get body "model")
+                                                                                        "usage" (dict "input_tokens" (/ bytes 4) "output_tokens" 1 "cache_read_input_tokens" 0 "cache_creation_input_tokens" 0))))
+                 (anthropic-sse "content_block_start" (dict "type" "content_block_start" "index" 0 "content_block" (dict "type" "text" "text" "")))
+                 (anthropic-sse "content_block_delta" (dict "type" "content_block_delta" "index" 0 "delta" (dict "type" "text_delta" "text" text)))
+                 (anthropic-sse "content_block_stop" (dict "type" "content_block_stop" "index" 0))
+                 (anthropic-sse "message_delta" (dict "type" "message_delta" "delta" (dict "stop_reason" "end_turn") "usage" (dict "output_tokens" (+ 1 (/ (size text) 4)))))
+                 (anthropic-sse "message_stop" (dict "type" "message_stop"))))))))
+
+; Subscription logins and their model APIs, for tests: ChatGPT's device
+; login and Codex responses, GitHub's device login and Copilot's token.
+(def test-jwt "eyJhbGciOiJub25lIn0.eyJleHAiOjk5OTk5OTk5OTksImh0dHBzOi8vYXBpLm9wZW5haS5jb20vYXV0aCI6eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2N0X3Rlc3QifX0.sig")
+(def *polls* 0)
+(def responses-reply (fn (body)
+  (str (list "event: response.created\ndata: " (json-emit (dict "type" "response.created")) "\n\n"
+             "data: " (json-emit (dict "type" "response.output_text.delta" "delta" "Done.")) "\n\n"
+             "data: " (json-emit (dict "type" "response.completed" "response" (dict "usage" (dict "input_tokens" 120 "output_tokens" 2 "input_tokens_details" (dict "cached_tokens" 100))))) "\n\n"))))
+(def login-answer (fn (h path request)
+  (let ((auth (or2 (header request "authorization") "")))
+    (if (ends-with? path "/systemone")
+        (if (= auth "Bearer ts-test") (net/send h (json-response 200 (systemone-answer (with-handler (* p) (dict) (json-parse (get request 'body))))))
+            (net/send h (json-response 401 (dict "error" "bad key"))))
+    (if (ends-with? path "/codex/responses")
+        (if (if (starts-with? auth "Bearer ") (= (header request "chatgpt-account-id") "acct_test") #f)
+            (begin (def *calls* (+ *calls* 1)) (net/send h (sse-response (responses-reply nil))))
+            (net/send h (json-response 401 (dict "error" (dict "message" "bad login")))))
+    (if (ends-with? path "/wham/usage")
+        (net/send h (json-response 200 (dict "plan_type" "plus" "rate_limit" (dict "primary_window" (dict "used_percent" 42 "limit_window_seconds" 18000 "reset_at" 9999999999)))))
+    (if (ends-with? path "/deviceauth/usercode") (net/send h (json-response 200 (dict "device_auth_id" "dev1" "user_code" "ABCD-1234" "interval" "1")))
+    (if (ends-with? path "/deviceauth/token")
+        (begin (def *polls* (+ *polls* 1))
+               (if (< *polls* 2) (net/send h (json-response 403 (dict "error" "deviceauth_authorization_pending")))
+                   (net/send h (json-response 200 (dict "authorization_code" "code1" "code_verifier" "ver1")))))
+    (if (ends-with? path "/oauth/token") (net/send h (json-response 200 (dict "access_token" test-jwt "refresh_token" "r1" "expires_in" 3600)))
+    (if (ends-with? path "/login/device/code") (net/send h (json-response 200 (dict "device_code" "gh1" "user_code" "WXYZ-9876" "verification_uri" "http://127.0.0.1/login/device" "interval" 1)))
+    (if (ends-with? path "/login/oauth/access_token") (net/send h (json-response 200 (dict "access_token" "gho_test")))
+    (if (ends-with? path "/copilot_internal/v2/token")
+        (if (= auth "token gho_test") (net/send h (json-response 200 (dict "token" "tid=1;exp=9999999999;proxy-ep=proxy.example" "expires_at" 9999999999)))
+            (net/send h (json-response 401 (dict "message" "bad token"))))
+        nil))))))))))))
+; TypeSafe's systemone: an answer of the asked type for every question; a
+; choice picks "verifying" when offered, else its first option.
+(def systemone-answer (fn (body)
+  (let ((qs (get-or body "questions" (dict))))
+    (dict "model" "jev-1.14.0" "usage" (dict "input_tokens" 50)
+          "answers" (fold (fn (acc q)
+                            (let ((t (get-or (get qs q) "type" "")))
+                              (assoc acc q (if (= t "choice")
+                                               (let ((opts (map-keys (get-or (get qs q) "criteria" (dict)))))
+                                                 (dict "type" "choice" "choice" (if (member? "verifying" opts) "verifying" (car opts)) "confidence" "0.91" "probabilities" (dict)))
+                                               (if (= t "noul") (dict "type" "noul" "noul" "0.8")
+                                                   (dict "type" "score" "score" 0 "confidence" "0.5" "probabilities" (dict) "legend" (dict)))))))
+                          (dict) (map-keys qs))))))
+(def sse-response (fn (sse)
+  (str (list "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse))))
+(def login-path? (fn (p) (any? (fn (x) (ends-with? p x)) (list "/systemone" "/codex/responses" "/wham/usage" "/deviceauth/usercode" "/deviceauth/token" "/oauth/token" "/login/device/code" "/login/oauth/access_token" "/copilot_internal/v2/token"))))
+
+; A cloud Worker (the protocol of ultimate/extensions/cloud.agel): sealed
+; objects in memory, each project's latest backup with the parent rule.
+(def *sync-objects* (dict))
+(def *sync-projects* (dict))
+(def sync-answer (fn (h request)
+  (let ((path (get request 'path)) (method (get request 'method)))
+    (if (not (= (or2 (header request "authorization") "") "Bearer cloud-token")) (net/send h (json-response 401 (dict "error" "unauthorized")))
+    (if (= path "/sync/register")
+        (net/send h (json-response 200 (dict "projects" (map-list (fn (k) (get *sync-projects* k)) (map-keys *sync-projects*)) "machines" (list))))
+    (if (starts-with? path "/sync/snapshots/")
+        (if (= method "PUT") (begin (def *sync-objects* (assoc *sync-objects* path (get request 'body))) (net/send h (json-response 200 (dict))))
+            (let ((o (get-or *sync-objects* path nil))) (if o (net/send h (text-response 200 o)) (net/send h (json-response 404 (dict "error" "no such object"))))))
+    (if (starts-with? path "/sync/backups/")
+        (let ((parts (text/split (text-after path "/sync/backups/") "/")) (b (with-handler (* p) (dict) (json-parse (get request 'body)))))
+          (let ((p (car parts)) (id (second parts)))
+            (let ((latest (get-or (get-or *sync-projects* p (dict)) "latest" nil)))
+              (if (if latest (if (get-or b "force" #f) #f (not (= (get latest "id") (get-or b "parent" nil)))) #f)
+                  (net/send h (json-response 409 (dict "error" (str (list (get latest "machine") " backed up this project after your last backup")) "latest" latest)))
+                  (let ((new (dict "id" id "machine" (get b "machine") "at" (get b "createdAt") "bytes" (get b "bytes") "uploaded" (get b "uploaded") "parent" (get-or b "parent" nil))))
+                    (def *sync-projects* (assoc *sync-projects* p (dict "hash" p "key" (get b "key") "name" (get b "name") "latest" new)))
+                    (net/send h (json-response 200 (dict "latest" new))))))))
+        (net/send h (json-response 404 (dict))))))))))
+(def answer (fn (h request)
+  (def *served* (+ *served* 1))
+  (if (starts-with? (get request 'path) "/sync/") (sync-answer h request)
+  (let ((body (with-handler (* p) (dict) (json-parse (get request 'body)))))
+    ; a Web Push service: records each push's headers; /push/gone is a dropped subscription
+    (if (starts-with? (get request 'path) "/push/")
+        (begin (def *pushes* (append *pushes* (list (dict "path" (get request 'path) "authorization" (or2 (header request "authorization") "")
+                                                          "ttl" (or2 (header request "ttl") "") "bytes" (size (get request 'body))))))
+               (net/send h (json-response (if (= (get request 'path) "/push/gone") 410 201) (dict))))
+    (if (= (get request 'path) "/control/pushes") (net/send h (json-response 200 *pushes*))
+    (if (= (get request 'path) "/control/stats")
+        (begin (net/send h (json-response 200 (dict "calls" *calls* "requestBytes" *request-bytes*)))
+               (def *calls* 0) (def *request-bytes* 0))
+    (if (starts-with? (get request 'path) "/control/")
+        (begin (def *mode* (text-after (get request 'path) "/control/")) (net/send h (text-response 200 *mode*)))
+    (if (login-path? (get request 'path)) (login-answer h (get request 'path) request)
+    (if (ends-with? (get request 'path) "/models")
+        (net/send h (json-response 200 (dict "object" "list" "data" (list (dict "id" "scripted-1" "object" "model")))))
+        (let ((sse (if (ends-with? (get request 'path) "/v1/messages") (anthropic-reply body (size (get request 'body))) (stream-reply body (size (get request 'body))))))
+          (def *calls* (+ *calls* 1))
+          (def *request-bytes* (+ *request-bytes* (size (get request 'body))))
+          (net/send h (str (list "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
+                                 "Content-Length: " (size sse) "\r\nConnection: close\r\n\r\n" sse))))))))))))
+  (net/close h)))
+(def *bufs* (dict))
+(def serve (fn (l)
+  (let ((ready (io/wait (cons l (map-keys *bufs*)) nil)))
+    (accept-all l)
+    (each (fn (h)
+            (if (has-key? *bufs* h)
+                (let ((text (net/recv h)))
+                  (if (nil? text) (begin (def *bufs* (dissoc *bufs* h)) (net/close h))
+                      (let ((buf (cat (get *bufs* h) text)))
+                        (let ((taken (http-take buf)))
+                          (if (nil? taken) (def *bufs* (assoc *bufs* h buf))
+                              (begin (def *bufs* (dissoc *bufs* h)) (answer h (car taken))))))))
+                nil))
+          ready)
+    (serve l))))
+
+(def accept-all (fn (l)
+  (let ((h (net/accept l))) (if (nil? h) nil (begin (def *bufs* (assoc *bufs* h "")) (accept-all l))))))
+
+(def main (fn (args)
+  (def *mode* (or2 (second args) "text"))
+  (let ((l (net/listen (or2 (text->int (or2 (car args) "0")) 0))))
+    (if (nil? l) (begin (io/eprint "endpoint: the port is taken\n") 1)
+        (begin (io/print (say (list "endpoint: http://127.0.0.1:" (net/port l) "/v1\n"))) (serve l))))))

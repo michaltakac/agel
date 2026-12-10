@@ -87,18 +87,36 @@
 
 ; ---- bash
 
+; The command runs in the background; its output so far is in *tool-live*
+; (by call id) for the UI, and the result comes when it exits.
+(def *tool-live* (dict))
+
 (deftool "bash" #f "- (bash command [timeout-seconds]): run a shell command in the working directory; output and exit code come back."
   (fn (ctx args)
     (let ((command (arg-text args 0 "bash"))
           (seconds (or2 (second args) (get-or *settings* "bashTimeoutSeconds" 600))))
-      (let ((run (proc/run (list "/bin/sh" "-c" command) (get ctx 'cwd) nil (* seconds 1000))))
-        (let ((output (cat (get run 'out) (get run 'err))))
-          (let ((shown (if (< 51200 (size output)) (save-full-output ctx output) output)))
-            (if (get run 'timed-out)
-                (fail (say (list shown "\n[timed out after " seconds " s; the output above is the last the command printed]")))
-                (let ((code (get run 'code)))
-                  (list (say (list shown (if (ends-with? shown "\n") "" (if (= shown "") "" "\n")) "[exit " code "]"))
-                        (not (= code 0)))))))))))
+      (let ((h (proc/spawn (list "/bin/sh" "-c" command) (get ctx 'cwd) nil)) (call (get ctx 'call))
+            (deadline (+ (clock/ms) (* seconds 1000))))
+        (def *tool-live* (assoc *tool-live* call ""))
+        (pending (dict 'handle h 'poll (fn () (bash-poll ctx h call seconds deadline))))))))
+
+(def bash-poll (fn (ctx h call seconds deadline)
+  (let ((chunk (proc/read h)))
+    (let ((so-far (str (list (get-or *tool-live* call "") (get chunk 'out) (get chunk 'err)))))
+      ; Keep at most the last 8 MiB while it runs.
+      (def *tool-live* (assoc *tool-live* call (if (< 8388608 (size so-far)) (text-slice so-far (char-start so-far (- (size so-far) 8388608)) (size so-far)) so-far)))
+      (let ((code (proc/status h)) (late (< deadline (clock/ms))))
+        (if (if (nil? code) (not late) #f) nil
+            (begin
+              (if (nil? code) (proc/kill h) nil)
+              (let ((output (cat (get *tool-live* call) (let ((rest (proc/read h))) (cat (get rest 'out) (get rest 'err))))))
+                (proc/close h)
+                (def *tool-live* (dissoc *tool-live* call))
+                (let ((shown (if (< 51200 (size output)) (save-full-output ctx output) output)))
+                  (if (nil? code)
+                      (fail (say (list shown "\n[timed out after " seconds " s; the output above is the last the command printed]")))
+                      (list (say (list shown (if (ends-with? shown "\n") "" (if (= shown "") "" "\n")) "[exit " code "]"))
+                            (not (= code 0)))))))))))))
 
 (def save-full-output (fn (ctx output)
   (let ((path (str (list *home* "/outputs/" (get ctx 'call) ".txt"))))
@@ -115,7 +133,11 @@
 (def codemode-library (fn ()
   (str (list (fs/read (path-join *clone* "prelude.agel")) "\n"
              (fs/read (path-join *clone* "codemode-lib.agel")) "\n"
-             "(def *journal* " (agel/print *journal*) ")\n"))))
+             "(def *journal* " (agel/print *journal*) ")\n"
+             (str (map-list (fn (f) (cat (f) "\n")) (live-fns *codemode-extras*)))))))
+; Source extensions add to codemode's sandbox: (defcodemode (fn () source)).
+(def *codemode-extras* nil)
+(def defcodemode (fn (f) (def *codemode-extras* (append *codemode-extras* (list (owned f))))))
 
 (deftool "codemode" #f "- (codemode source): run Agel source in a sandbox with (entries id), (recent id n), (search text), (conversations) and the host words; the last value comes back."
   (fn (ctx args)

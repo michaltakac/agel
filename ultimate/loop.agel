@@ -42,6 +42,28 @@
         (if (member? role '(user report)) n
             (run-turns (cdr es) (if (= role 'assistant) (+ n 1) n)))))))
 
+; ---- operations that finish later
+;
+; A model reply, a shell command, a subagent or a question card can take
+; seconds or hours. Such a step starts an operation: a map with 'poll (a
+; function answering nil while it runs, then its result), and 'handle (the
+; host handle io/wait watches, or nil when only other conversations' steps
+; can finish it). The conversation is "in flight" until the operation
+; finishes; then the step commits its result as if it had run at once.
+; The scheduler starts steps for other conversations meanwhile.
+
+(def *inflight* (dict))
+
+; (fields m (list k v k v ...)): m with each key set.
+(def fields (fn (m kvs) (if (empty? kvs) m (fields (assoc m (car kvs) (second kvs)) (drop kvs 2)))))
+(def *concurrency* 1)
+
+(def pending (fn (op) (list 'pending op)))
+(def pending? (fn (result) (if (= (type-of result) 'list) (= (car result) 'pending) #f)))
+(def in-flight? (fn (c) (has-key? *inflight* c)))
+
+(def call-name (fn (call) (text-of (car (second call)))))
+
 (def run-tool (fn (c call)
   (let ((form (second call)) (start (clock/us)))
     (let ((name (text-of (car form))) (args (cdr form)))
@@ -50,44 +72,108 @@
                           (if (not (member? name (agent-tools agent))) (fail (cat name " is not one of your tools"))
                               (with-handler (* problem) (fail (say (list (get problem 'kind) ": " (get problem 'message))))
                                 ((get tool 'run) (dict 'conv c 'call (car call) 'cwd (conv-cwd c)) args))))))
-          (add-entry c 'tool (list (car call) name (car result) (second result)))
-          (def *tool-us* (+ *tool-us* (- (clock/us) start)))
-          result))))))
+          (if (pending? result)
+              (def *inflight* (assoc *inflight* c (fields (second result) (list 'kind 'tool 'call call 'name name 'started (clock/ms) 'us start))))
+              (finish-tool c call name result start))))))))
+
+(def finish-tool (fn (c call name result start)
+  (add-entry c 'tool (list (car call) name (car result) (second result)))
+  (def *tool-us* (+ *tool-us* (- (clock/us) start)))
+  result))
 
 (def model-turn (fn (c)
   (if (< (get-or *settings* "maxTurns" 40) (+ (run-turns (conv-field c 'entries) 0) 1))
       (begin (add-entry c 'system (list "Turn limit reached; the run ends here. Send a message to continue."))
              (commit (list 'ready c #f)))
       (let ((start (clock/us)))
-        (let ((reply (model-reply c)))
-          (let ((calls (parse-calls reply)) (first-entry (st 'next-entry)))
-            (let ((ids (map-list (fn (i) (say (list first-entry "." (+ i 1)))) (range 0 (count calls)))))
-              (add-entry c 'assistant (list reply (map-list (fn (i) (list (nth ids i) (nth calls i))) (range 0 (count calls)))))
-              (def *turn-us* (+ *turn-us* (- (clock/us) start)))
-              (if (empty? calls)
-                  (begin (commit (list 'ready c #f))
-                         (if (= (conv-field c 'status) 'landed-open) (commit (list 'status c 'concluded)) nil)
-                         (deliver-finished c))
-                  nil))))))))
+        (let ((started (with-handler (* problem) (list 'failed problem) (model-start c))))
+          (if (pending? started)
+              (def *inflight* (assoc *inflight* c (fields (second started) (list 'kind 'model 'started (clock/ms) 'us start))))
+              (if (= (car started) 'failed) (model-failed c (second started))
+                  (finish-model c (second started) start))))))))
+
+(def model-failed (fn (c problem)
+  (add-entry c 'system (list (say (list "The model failed: " (get problem 'kind) ": " (clip (get problem 'message) 1500)
+                                        "\nSend a message to try again."))))
+  (commit (list 'ready c #f))))
+
+(def finish-model (fn (c reply start)
+  (let ((calls (parse-calls reply)) (first-entry (st 'next-entry)))
+    (let ((ids (map-list (fn (i) (say (list first-entry "." (+ i 1)))) (range 0 (count calls)))))
+      (add-entry c 'assistant (list reply (map-list (fn (i) (list (nth ids i) (nth calls i))) (range 0 (count calls)))))
+      (record-usage c)
+      (def *turn-us* (+ *turn-us* (- (clock/us) start)))
+      (if (empty? calls)
+          (begin (commit (list 'ready c #f))
+                 (if (= (conv-field c 'status) 'landed-open) (commit (list 'status c 'concluded)) nil)
+                 (deliver-finished c)
+                 (fire 'turn-end c))
+          nil)))))
+
+; An operation's poll answers its result once it is done. A model
+; operation's result is the reply text; a tool's is (output error?).
+(def poll-op (fn (c op)
+  (let ((result (with-handler (* problem) (list 'failed problem) (let ((r ((get op 'poll)))) (if (nil? r) nil (list 'done r))))))
+    (if (nil? result) #f
+        (begin
+          (def *inflight* (dissoc *inflight* c))
+          (if (has-key? op 'done) ((get op 'done) result)
+          (if (= (get op 'kind) 'model)
+              (if (= (car result) 'failed) (model-failed c (second result)) (finish-model c (second result) (get op 'us)))
+              (finish-tool c (get op 'call) (get op 'name)
+                           (if (= (car result) 'failed)
+                               (fail (say (list (get (second result) 'kind) ": " (get (second result) 'message))))
+                               (second result))
+                           (get op 'us))))
+          #t)))))
+
+(def poll-inflight (fn ()
+  (any? (fn (x) x) (map-list (fn (c) (poll-op c (get *inflight* c))) (sort-by (fn (x) x) (map-keys *inflight*))))))
+
+(def inflight-handles (fn ()
+  (filter some? (map-list (fn (c) (get (get *inflight* c) 'handle)) (map-keys *inflight*)))))
+
+; Operations that hold a slot: those waiting on a process. A subagent or a
+; question waits on other conversations or on the user, and holds none.
+(def busy-slots (fn () (count (inflight-handles))))
 
 (def step (fn (c)
   (def *steps* (+ *steps* 1))
-  (let ((pending (unanswered c)))
-    (if (not (empty? pending)) (run-tool c (car pending))
-        (model-turn c)))))
+  (let ((todo (unanswered c)))
+    (if (not (empty? todo)) (run-tool c (car todo))
+        (let ((op (before-turn c)))
+          (if op (def *inflight* (assoc *inflight* c (fields op (list 'kind 'ext 'started (clock/ms) 'us (clock/us)))))
+              (model-turn c)))))))
 
-; Run one conversation until it has no work (a subagent's foreground run).
-(def run-conv (fn (c) (if (has-work? c) (begin (step c) (run-conv c)) c)))
+(def startable? (fn (c) (if (in-flight? c) #f (has-work? c))))
 
-(def next-with-work (fn (after)
-  (let ((ids (sort-by (fn (x) x) (filter has-work? (conv-ids)))))
-    (if (empty? ids) nil (or2 (find-first (fn (id) (< after id)) ids) (car ids))))))
+; Run one conversation until it has no work.
+(def run-conv (fn (c)
+  (if (in-flight? c) (begin (await-inflight 1000) (poll-inflight) (run-conv c))
+      (if (has-work? c) (begin (step c) (run-conv c)) c))))
+
+(def next-startable (fn (after)
+  (if (< (busy-slots) *concurrency*)
+      (let ((ids (sort-by (fn (x) x) (filter startable? (conv-ids)))))
+        (if (empty? ids) nil (or2 (find-first (fn (id) (< after id)) ids) (car ids))))
+      nil)))
+
+; Wait for a process-backed operation to have news. Operations without a
+; handle only finish through other steps, so they are just polled.
+(def await-inflight (fn (ms)
+  (let ((handles (inflight-handles)))
+    (if (empty? handles) nil (io/wait handles ms)))))
 
 (def run-all-loop (fn (after)
   (if (st 'swap) 'swap
       (if (not (empty? (st 'queue))) (begin (land (car (st 'queue))) (run-all-loop after))
-          (let ((c (next-with-work after)))
-            (if (nil? c) 'idle (begin (step c) (run-all-loop c))))))))
+          (begin
+            (poll-inflight)
+            (let ((c (next-startable after)))
+              (if (some? c) (begin (step c) (run-all-loop c))
+                  (if (empty? (inflight-handles))
+                      (if (poll-inflight) (run-all-loop after) 'idle)
+                      (begin (await-inflight 1000) (run-all-loop after))))))))))
 (def run-all (fn () (run-all-loop 0)))
 
 ; After replay: an unanswered unsafe call was cut off by the restart.
@@ -105,6 +191,7 @@
 ; ---- display (runs after the commit, never before)
 
 (def show-record (fn (record result)
+  (if (= (car record) 'entry-at) (show-record (cons 'entry (cdr (cdr record))) result)
   (if (= (car record) 'entry)
       (let ((c (second record)) (role (third record)) (p (cdr (cdr (cdr record)))))
         (io/print (say (list "#" c "/" result " " role ": "
@@ -113,4 +200,4 @@
                                            (text-of (car p))))
                                    (if (= role 'tool) 600 4000))
                              "\n"))))
-      nil)))
+      nil))))

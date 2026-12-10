@@ -119,15 +119,28 @@ jobs:
       - run: cargo clippy --manifest-path boot/kernel/Cargo.toml --target riscv64imac-unknown-none-elf --features isolated-repl -- -D warnings
 
   ultimate:
-    # Ultimate in Agel on the Rust host: unit checks, the end-to-end scenario,
-    # crash and torn-journal recovery, and core swap with rollback. The Nim
-    # host runs the same suite locally (docs/ultimate-in-agel.md).
+    # Ultimate in Agel on the Rust host: unit checks, the event words, the
+    # end-to-end scenario, crash and torn-journal recovery, core swap with
+    # rollback, and the web server over HTTP.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release -p agel-host
       - run: sh ultimate/tests/all.sh
+
+  ultimate-nim:
+    # The same suite on the Nim seed, a separate implementation of the
+    # language and host, with no Rust involved.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: '2.2.x'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: sh scripts/test-nim-seed.sh
+      - run: AGEL_HOST="seeds/nim/agel host" sh ultimate/tests/all.sh
 
   sel4:
     # The assurance backend: the same contract on an unmodified seL4 kernel.

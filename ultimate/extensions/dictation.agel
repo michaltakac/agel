@@ -1,0 +1,20 @@
+; dictation: a mic button in the composer records speech and puts its
+; transcript at the cursor (the browser's speech recognition).
+(defextension "dictation" "A mic button in the composer: speak, and the transcript lands at the cursor." #t)
+(defcomposer (fn (c page) "<button type=\"button\" class=\"icon-btn mic\" title=\"Dictate (⌘ D)\" data-action=\"dictate\">🎙</button>"))
+(defkey "mod+d" "action:dictate")
+(defclient "Ultimate.actions.dictate = (el) => {
+  const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const box = document.getElementById('composer-text'); if (!box) return;
+  const btn = el && el.classList ? el : document.querySelector('.mic');
+  if (!R) { alert('This browser has no speech recognition.'); return; }
+  if (Ultimate.rec) { Ultimate.rec.stop(); return; }
+  const r = new R(); r.interimResults = false; r.continuous = true; r.lang = navigator.language;
+  r.onresult = (e) => {
+    const text = [...e.results].slice(e.resultIndex).map((x) => x[0].transcript).join(' ');
+    const a = box.selectionStart, b = box.selectionEnd;
+    box.value = box.value.slice(0, a) + text + box.value.slice(b); box.focus();
+  };
+  r.onend = () => { Ultimate.rec = null; btn?.classList.remove('on'); };
+  Ultimate.rec = r; btn?.classList.add('on'); r.start();
+};")

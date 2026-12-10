@@ -1,0 +1,184 @@
+; browser: look at pages with headless Chrome. `screenshot` saves a PNG of a
+; URL (Ultimate's own UI included) under the state directory; the Reel
+; surface shows the screenshots a conversation took as a slideshow.
+(defextension "browser" "screenshot: a PNG of a page from headless Chrome; the Reel surface plays them back." #t)
+
+(def chrome-path (fn ()
+  (find-first (fn (p) (= 0 (get (proc/run (list "test" "-x" p) nil nil 2000) 'code)))
+              (list "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "/Applications/Chromium.app/Contents/MacOS/Chromium"
+                    "/usr/bin/google-chrome" "/usr/bin/chromium" "/usr/bin/chromium-browser"))))
+(def shots-dir (fn () (path-join *home* "screenshots")))
+
+(deftool "screenshot" #t "- (screenshot url [width height]): a PNG of the page; answers its path. Use it to check UI changes."
+  (fn (ctx args)
+    (let ((chrome (chrome-path)) (url (arg-text args 0 "screenshot")))
+      (if (nil? chrome) (fail "No Chrome or Chromium found.")
+          (let ((file (path-join (shots-dir) (str (list "c" (get ctx 'conv) "-" (clock/epoch-ms) ".png")))))
+            (fs/mkdir (shots-dir))
+            (proc-op (list chrome "--headless=new" "--disable-gpu" "--hide-scrollbars" "--use-mock-keychain" "--password-store=basic" (cat "--screenshot=" file)
+                           (str (list "--window-size=" (or2 (second args) 1280) "," (or2 (third args) 800))) "--virtual-time-budget=4000" url)
+                     nil nil
+                     (fn (out err code)
+                       (if (some? (fs/size file)) (ok (str (list "Saved " file " (" (kilo (fs/size file)) "B). It shows in the Reel surface.")))
+                           (fail (cat "Chrome did not save a screenshot: " (clip err 600)))))))))))
+(grant "screenshot" 'all)
+
+; PNGs are bytes and Agel text is UTF-8, so images go to the page as
+; base64 data URIs (made by the system's base64), the newest twelve.
+(def png-data-uri (fn (file)
+  (cat "data:image/png;base64," (text/replace-all (text/trim (get (proc/run (list "base64" "-i" file) nil nil 10000) 'out)) "\n" ""))))
+(defsurface "reel" (fn (page)
+  (let ((files (take (reverse (sort-by (fn (x) x) (filter (fn (f) (ends-with? f ".png")) (or2 (fs/list (shots-dir)) nil)))) 12)))
+    (surface-main "reel"
+               (if (empty? files) "<div class=\"muted\">No screenshots yet. Agents take them with (screenshot url).</div>"
+                   (str (list "<div class=\"reel\">" (str (map-list (fn (f) (str (list "<figure><img src=\"" (png-data-uri (path-join (shots-dir) f)) "\"><figcaption>" (e f) "</figcaption></figure>"))) files)) "</div>")))))))
+(defcss ".reel{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px} .reel img{width:100%;border:1px solid var(--border);border-radius:8px} .reel figcaption{font-size:11px;color:var(--muted-foreground)}")
+
+; ---- browser: drive a fresh page step by step
+;
+; (browser url step...) opens url (a path or ?query means this Ultimate) in a
+; fresh tab of one shared headless Chrome, runs the steps and answers what
+; each did, plus a final screenshot. Steps are lists:
+;   ("click" selector) ("fill" selector text) ("press" key) ("wait" selector)
+;   ("eval" js-expression) ("until" js-expression [ms, default 30000, at most 300000]) ("viewport" w h) ("noshot")
+; Every step waits up to 30 s (selectors until they match, until until true);
+; a failed step ends the run, still with a screenshot. Chrome is driven over
+; --remote-debugging-pipe: its fd 3 reads from a file Ultimate appends
+; commands to, its fd 4 is this process's pipe; messages end in NUL, which
+; perl turns into newlines both ways.
+(def until-ms (fn (step) (let ((n (third step))) (if (= (type-of n) 'int) (max2 100 (min2 300000 n)) 30000))))
+(def *cdp* nil)   ; {h in buf next answers}
+(def cdp-start (fn ()
+  (let ((chrome (chrome-path)) (dir (path-join *home* "chrome")))
+    (if (nil? chrome) nil
+        (let ((in (path-join dir "cdp.in")))
+          (fs/mkdir dir)
+          (fs/write in "")
+          (let ((cmd (str (list "tail -n +1 -f " (sh-quote in) " | perl -pe 'BEGIN{$|=1} s/\\n/\\0/' | "
+                                (sh-quote chrome) " --headless=new --disable-gpu --hide-scrollbars --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --remote-debugging-pipe "
+                                (sh-quote (cat "--user-data-dir=" (path-join dir "profile"))) " about:blank 3<&0 4>&1 >/dev/null 2>" (sh-quote (path-join dir "chrome.err"))
+                                " | perl -pe 'BEGIN{$|=1; $/=\"\\0\"} s/\\0/\\n/'"))))
+            (def *cdp* (dict 'h (proc/spawn (list "/bin/sh" "-c" cmd) nil nil) 'in in 'buf "" 'next 1 'answers (dict)))
+            *cdp*))))))
+(def cdp-ready (fn ()
+  (if (if *cdp* (nil? (proc/status (get *cdp* 'h))) #f) *cdp* (cdp-start))))
+(def cdp-send (fn (method params session)
+  (let ((id (get *cdp* 'next)))
+    (def *cdp* (assoc *cdp* 'next (+ id 1)))
+    (fs/append-sync (get *cdp* 'in) (cat (json-emit (let ((m (dict "id" id "method" method "params" params))) (if session (assoc m "sessionId" session) m))) "\n"))
+    id)))
+; Answers are kept as raw lines by id (a screenshot's is megabytes of
+; base64, read without parsing); events are dropped.
+(def line-id (fn (line)
+  (if (starts-with? line "{\"id\":")
+      (let ((end (text/find line "," 6))) (if end (text->int (text-slice line 6 end)) nil))
+      nil)))
+(def cdp-pump (fn ()
+  (if (nil? *cdp*) nil
+      (let ((chunk (proc/read (get *cdp* 'h))))
+        (let ((parts (text/split (cat (get *cdp* 'buf) (get chunk 'out)) "\n")))
+          (def *cdp* (assoc *cdp* 'buf (last parts)))
+          (each (fn (line) (let ((id (line-id line))) (if id (def *cdp* (assoc *cdp* 'answers (assoc (get *cdp* 'answers) id line))) nil)))
+                (take parts (- (count parts) 1))))))))
+(def cdp-take (fn (id)
+  (let ((line (get (get *cdp* 'answers) id)))
+    (if (nil? line) nil (begin (def *cdp* (assoc *cdp* 'answers (dissoc (get *cdp* 'answers) id))) line)))))
+
+(def js-wait-el "const $w = async (s) => { const t = Date.now(); for (;;) { const el = document.querySelector(s); if (el) return el; if (Date.now() - t > 30000) throw new Error('nothing matches ' + s + ' after 30 s'); await new Promise((r) => setTimeout(r, 50)); } };")
+; Controls by what a person sees: kind, label and row text. The browser
+; tool's snapshot and act steps and ShowMe's runner share it, so a route
+; saved from a snapshot is one the replay can find. find matches the exact
+; label, then the label with numbers ignored when the kind matches, then
+; the kind on the same row; a given row must match in every case.
+(def ui-js "window.__ui = window.__ui || (() => { const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; }; const label = (el) => (el.getAttribute('aria-label') || el.getAttribute('title') || el.placeholder || el.innerText || el.value || el.name || '').trim().replace(/\\s+/g, ' ').slice(0, 80); const kind = (el) => el.getAttribute('role') || (el.tagName === 'INPUT' ? 'input:' + (el.type || 'text') : el.tagName.toLowerCase()); const row = (el) => { const r = el.parentElement && el.parentElement.closest('.entry,.ext-row,li,tr,.card,.option,.question,.row,[role=row],[role=listitem]'); return r ? r.innerText.trim().replace(/\\s+/g, ' ').slice(0, 80) : ''; }; const controls = () => [...document.querySelectorAll('button,a[href],input,select,textarea,summary,[data-post],[data-nav],[role=button],[role=tab],[role=menuitem],[contenteditable=true]')].filter(visible); const norm = (t) => t.replace(/[0-9]+/g, '#'); const find = (spec) => { const cs = controls(); const rowOk = (el) => !spec.row || row(el).includes(spec.row); let m = cs.filter((el) => label(el) === spec.label && (!spec.kind || kind(el) === spec.kind) && rowOk(el)); if (!m.length && spec.kind) m = cs.filter((el) => kind(el) === spec.kind && norm(label(el)) === norm(spec.label) && rowOk(el)); if (!m.length && spec.kind && spec.row) m = cs.filter((el) => kind(el) === spec.kind && rowOk(el)); return m[0] || null; }; const line = (el) => kind(el) + ' \"' + label(el) + '\"' + (row(el) ? ' · row \"' + row(el).slice(0, 50) + '\"' : '') + (el.disabled ? ' (disabled)' : '') + (el.checked ? ' (checked)' : ''); const act = (el, action, value) => { el.scrollIntoView({ block: 'center' }); if (action === 'fill') { el.focus(); if (el.isContentEditable) el.innerText = value || ''; else el.value = value || ''; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); } else if (action === 'select') { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); } else if (action === 'press') { el.focus(); for (const type of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, { key: value || 'Enter', bubbles: true })); if ((value || 'Enter') === 'Enter' && el.form) el.form.requestSubmit(); } else el.click(); }; return { visible, label, kind, row, controls, find, line, act }; })();")
+(def step-js (fn (step)
+  (let ((op (text-of (car step))) (a (if (second step) (json-emit (text-of (second step))) "\"\"")) (b (if (third step) (json-emit (text-of (third step))) "\"\"")))
+    (str (list "(async () => { " js-wait-el " "
+               (if (= op "click") (str (list "const el = await $w(" a "); el.scrollIntoView({block: 'center'}); el.click(); return 'clicked ' + " a ";"))
+               (if (= op "fill") (str (list "const el = await $w(" a "); el.focus(); el.value = " b "; el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); return 'filled';"))
+               (if (= op "press") (str (list "const el = document.activeElement || document.body; for (const type of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, {key: " a ", bubbles: true})); if (" a " === 'Enter' && el.form) el.form.requestSubmit(); return 'pressed ' + " a ";"))
+               (if (= op "wait") (str (list "await $w(" a "); return 'found ' + " a ";"))
+               (if (= op "snapshot") (str (list ui-js " return document.title + ' ' + location.search + '\\n' + __ui.controls().map(__ui.line).join('\\n');"))
+               (if (= op "act") (str (list ui-js " const spec = JSON.parse(" (json-emit (text-of (or2 (fourth step) "{}"))) "); spec.label = " a "; const t = Date.now(); let el; while (!(el = __ui.find(spec))) { if (Date.now() - t > 10000) throw new Error('no control labelled ' + " a "); await new Promise((r) => setTimeout(r, 50)); } __ui.act(el, spec.action || 'click', " b "); return (spec.action || 'click') + ' ' + __ui.line(el);"))
+               (if (= op "eval") (str (list "const v = await (0, eval)(" a "); return v === undefined ? 'undefined' : (typeof v === 'string' ? v : JSON.stringify(v));"))
+               (if (= op "until") (str (list "const t = Date.now(); for (;;) { if (await (0, eval)(" a ")) return 'true'; if (Date.now() - t > " (until-ms step) ") throw new Error('still false after " (/ (until-ms step) 1000) " s: ' + " a "); await new Promise((r) => setTimeout(r, 50)); }"))
+                   (str (list "throw new Error('unknown step ' + " (json-emit op) ");")))))))))) " })()")))))
+(def js-loaded "(async () => { const t = Date.now(); while (!(document.readyState === 'complete' && location.href !== 'about:blank')) { if (Date.now() - t > 30000) throw new Error('the page did not load in 30 s'); await new Promise((r) => setTimeout(r, 50)); } return document.title; })()")
+(def eval-params (fn (js) (dict "expression" js "awaitPromise" #t "returnByValue" #t)))
+(def eval-outcome (fn (line)
+  (let ((r (get-or (json-or-nil line) "result" (dict))) (err (get-or (json-or-nil line) "error" nil)))
+    (if err (list #f (text-of (get-or err "message" "error")))
+        (let ((ex (get-or r "exceptionDetails" nil)))
+          (if ex (list #f (text-of (or2 (get-or (get-or ex "exception" (dict)) "description" nil) (get-or ex "text" "error"))))
+              (list #t (text-of (get-or (get-or r "result" (dict)) "value" "")))))))))
+
+(def browser-url (fn (u) (if (if (starts-with? u "/") #t (starts-with? u "?")) (cat *url* (if (starts-with? u "?") (cat "/" u) u)) u)))
+
+(deftool "browser" #f "- (browser url step...): drive a fresh headless page. Steps: (\"snapshot\") lists the controls by kind, label and row; (\"act\" label [value] [json]) acts on one by its label (json: {\"action\": \"click|fill|press|select\", \"kind\": …, \"row\": …}); (\"click\" sel) (\"fill\" sel text) (\"press\" key) (\"wait\" sel) (\"eval\" js) (\"until\" js) (\"viewport\" w h) (\"noshot\"). Answers each step and a screenshot."
+  (fn (ctx args)
+    (let ((url (browser-url (arg-text args 0 "browser")))
+          (raw (map-list (fn (s) (if (= (type-of s) 'list) (if (= (car s) 'list) (cdr s) s) (list s))) (cdr args))))
+      (let ((vp (find-first (fn (s) (= (text-of (car s)) "viewport")) raw))
+            (shot (not (any? (fn (s) (= (text-of (car s)) "noshot")) raw)))
+            (steps (filter (fn (s) (not (member? (text-of (car s)) (list "viewport" "noshot")))) raw)))
+        (if (nil? (cdp-ready)) (fail "No Chrome or Chromium found.")
+            (let ((file (path-join (shots-dir) (str (list "c" (get ctx 'conv) "-" (clock/epoch-ms) ".png"))))
+                  (deadline (+ (clock/ms) (* 30000 (+ 4 (count steps))))))
+              (fs/mkdir (shots-dir))
+              ; st: phase, waiting id, target, session, step index, lines, failed
+              (def *bst* (assoc (or2 *bst* (dict)) (get ctx 'call) (dict 'phase 'create 'id (cdp-send "Target.createTarget" (dict "url" "about:blank") nil) 'i 0 'lines nil 'failed #f)))
+              (pending (dict 'handle (get *cdp* 'h) 'keep #t
+                             'poll (fn () (cdp-pump) (browser-advance (get ctx 'call) url vp steps shot file deadline))))))))))
+(def *bst* nil)
+(def bst-set (fn (call st) (def *bst* (assoc *bst* call st))))
+(def browser-advance (fn (call url vp steps shot file deadline)
+  (let ((st (get *bst* call)))
+    (let ((line (cdp-take (get st 'id))) (phase (get st 'phase)))
+      (if (nil? line)
+          (if (< deadline (clock/ms)) (begin (def *bst* (dissoc *bst* call)) (fail (str (list "browser: timed out in " (symbol->text phase) (browser-report st))))) nil)
+          (let ((j (if (= phase 'shot) nil (json-or-nil line))))
+            (if (= phase 'create)
+                (let ((target (get (get j "result") "targetId")))
+                  (bst-set call (fields st (list 'target target 'phase 'attach 'id (cdp-send "Target.attachToTarget" (dict "targetId" target "flatten" #t) nil)))) nil)
+            (if (= phase 'attach)
+                (let ((s (get (get j "result") "sessionId")))
+                  (bst-set call (fields st (list 'session s 'phase 'viewport
+                                                 'id (cdp-send "Emulation.setDeviceMetricsOverride"
+                                                               (dict "width" (or2 (if vp (text->int (text-of (second vp))) nil) 1440) "height" (or2 (if vp (text->int (text-of (or2 (third vp) "900"))) nil) 900)
+                                                                     "deviceScaleFactor" 1 "mobile" (if vp (< (or2 (text->int (text-of (second vp))) 1440) 768) #f))
+                                                               s)))) nil)
+            (if (= phase 'viewport)
+                (begin (bst-set call (fields st (list 'phase 'navigate 'id (cdp-send "Page.navigate" (dict "url" url) (get st 'session))))) nil)
+            (if (= phase 'navigate)
+                (if (get-or (get-or j "result" (dict)) "errorText" nil)
+                    (browser-finish call (fields st (list 'failed #t 'lines (list (cat "Loading failed: " (get (get j "result") "errorText"))))) shot file)
+                    (begin (bst-set call (fields st (list 'phase 'load 'id (cdp-send "Runtime.evaluate" (eval-params js-loaded) (get st 'session))))) nil))
+            (if (if (= phase 'load) #t (= phase 'step))
+                (let ((o (eval-outcome line)))
+                  (let ((st2 (if (= phase 'load)
+                                 (fields st (list 'lines (list (cat "Loaded: " (second o))) 'failed (not (car o))))
+                                 (fields st (list 'lines (append (get st 'lines) (list (str (list "Step " (+ (get st 'i) 1) ": " (if (car o) "✓ " "✗ ") (text-of (car (nth steps (get st 'i)))) " → " (clip (second o) 2000)))))
+                                                  'failed (not (car o)) 'i (+ (get st 'i) 1))))))
+                    (if (if (get st2 'failed) #f (< (get st2 'i) (count steps)))
+                        (begin (bst-set call (fields st2 (list 'phase 'step 'id (cdp-send "Runtime.evaluate" (eval-params (step-js (nth steps (get st2 'i)))) (get st 'session))))) nil)
+                        (browser-finish call st2 shot file))))
+            (if (= phase 'shot)
+                (let ((at (text/find line "\"data\":\"" 0)))
+                  (if at
+                      (let ((end (text/find line "\"" (+ at 8))))
+                        (proc/run (list "sh" "-c" (cat "base64 -d > " (sh-quote file))) nil (text-slice line (+ at 8) end) 30000))
+                      nil)
+                  (browser-close call (assoc st 'lines (append (get st 'lines) (list (if (some? (fs/size file)) (str (list "Screenshot: " file " (" (kilo (fs/size file)) "B), in the Reel surface.")) "No screenshot."))))))
+            (if (= phase 'close)
+                (begin (def *bst* (dissoc *bst* call))
+                       (list (browser-report st) (get st 'failed)))
+                nil)))))))))))))
+(def browser-report (fn (st) (unlines (get st 'lines))))
+(def browser-finish (fn (call st shot file)
+  (if shot
+      (begin (bst-set call (fields st (list 'phase 'shot 'id (cdp-send "Page.captureScreenshot" (dict "format" "png") (get st 'session))))) nil)
+      (browser-close call st))))
+(def browser-close (fn (call st)
+  (bst-set call (fields st (list 'phase 'close 'id (cdp-send "Target.closeTarget" (dict "targetId" (get st 'target)) nil))))
+  nil))
+(grant "browser" 'all)

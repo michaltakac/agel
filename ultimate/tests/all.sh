@@ -7,12 +7,20 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 host=${AGEL_HOST:-$root/target/release/agel-host}
 case "$host" in /*) ;; *) host="$root/$host" ;; esac
+sh "$here/names.sh"
 files=$(sed "s|^|$root/ultimate/|" "$root/ultimate/manifest")
 # shellcheck disable=SC2086
 $host $files "$here/check.agel" "$here/prelude-test.agel"
 # shellcheck disable=SC2086
 $host $files "$here/check.agel" "$here/core-test.agel"
+$host "$root/ultimate/prelude.agel" "$here/check.agel" "$here/events-test.agel"
 AGEL_HOST="$host" sh "$here/scenario.sh"
 AGEL_HOST="$host" sh "$here/recovery.sh"
 AGEL_HOST="$host" sh "$here/swap.sh"
+AGEL_HOST="$host" sh "$here/web.sh"
+AGEL_HOST="$host" sh "$here/ext.sh"
+AGEL_HOST="$host" sh "$here/cloud.sh"
+AGEL_HOST="$host" sh "$here/showme.sh"
+AGEL_HOST="$host" sh "$here/dream.sh"
+AGEL_HOST="$host" sh "$here/web-swap.sh"
 AGEL_HOST="$host" "$root/ultimate/ultimate" self-test

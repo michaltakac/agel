@@ -1,0 +1,60 @@
+; Chapters: a project home holds one journal per chapter, one active at a
+; time; any can be made active again.
+;
+;   the-beginning   <home>/journal.agel (a home that never switched has no
+;                   chapters.json and nothing moves)
+;   later chapters  <home>/chapters/<name>/journal.agel
+;   chapters.json   {"active": name, "chapters": [{"name", "createdAt"}]},
+;                   in creation order
+;
+; A switch writes <home>/pending-chapter.json {"to", "by"} and asks for a
+; restart (exit 75; the supervisor restarts the core). The next boot makes
+; the pending chapter active before it opens any journal. A new chapter's
+; first open applies its seed.json (extensions/dream.agel): conversation and
+; entry ids continue after the chapter it came from, so #123 names one
+; conversation whichever chapter is open (#1 and #2, the root and
+; @ultimate, exist in every chapter).
+
+(def first-chapter "the-beginning")
+(def chapters-file (fn () (path-join *home* "chapters.json")))
+(def read-chapters (fn ()
+  (let ((m (if (fs/exists? (chapters-file)) (with-handler (* p) nil (json-parse (fs/read (chapters-file)))) nil)))
+    (if (= (type-of m) 'map) m (dict "active" first-chapter "chapters" (list (dict "name" first-chapter)))))))
+(def write-chapters (fn (m) (fs/write (chapters-file) (json-emit m))))
+(def chapter-names (fn () (map-list (fn (c) (get c "name")) (get-or (read-chapters) "chapters" nil))))
+(def active-chapter (fn () (get-or (read-chapters) "active" first-chapter)))
+(def chapter-number (fn (name) (let ((i (index-of name (chapter-names)))) (if (nil? i) 0 (+ i 1)))))
+(def chapter-dir (fn (name) (if (= name first-chapter) *home* (path-join (path-join *home* "chapters") name))))
+(def chapter-journal (fn (name) (path-join (chapter-dir name) "journal.agel")))
+(def chapter-name-ok? (fn (name)
+  (if (= name "") #f (all? (fn (b) (if (if (<= 97 b) (<= b 122) #f) #t (if (if (<= 48 b) (<= b 57) #f) #t (= b 45))))
+                            (map-list (fn (i) (text-byte name i)) (range 0 (size name)))))))
+(def chapter-slug (fn (t)
+  (let ((low (lower-ascii (text/trim t))))
+    (text/join (filter (fn (w) (not (= w ""))) (text/split (str (map-list (fn (i) (let ((b (text-byte low i))) (if (if (if (<= 97 b) (<= b 122) #f) #t (if (<= 48 b) (<= b 57) #f)) (text-slice low i (+ i 1)) " ")))
+                                                                          (range 0 (size low)))) " ")) "-"))))
+
+; Before any journal opens: adopt a pending switch.
+(def adopt-pending-chapter! (fn ()
+  (let ((pending (path-join *home* "pending-chapter.json")))
+    (if (fs/exists? pending)
+        (let ((p (with-handler (* e) nil (json-parse (fs/read pending)))))
+          (if (if (= (type-of p) 'map) (chapter-name-ok? (text-of (get-or p "to" ""))) #f)
+              (let ((to (get p "to")) (m (read-chapters)))
+                (fs/mkdir (chapter-dir to))
+                (write-chapters (dict "active" to
+                                      "chapters" (if (member? to (chapter-names)) (get m "chapters")
+                                                     (append (get m "chapters") (list (dict "name" to "createdAt" (clock/epoch-ms))))))))
+              nil)
+          (fs/remove pending))
+        nil))))
+
+; A restart that is not a core swap (a chapter switch): the server and the
+; run loop exit 75 for either.
+(def *restart-requested* #f)
+(def request-restart! (fn () (def *restart-requested* #t)))
+
+; (id-floor conv entry): a new chapter's ids continue after its source's.
+(defrecord 'id-floor (fn (args)
+  (set-st 'next-conv (max2 (st 'next-conv) (car args)))
+  (set-st 'next-entry (max2 (st 'next-entry) (second args)))))

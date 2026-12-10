@@ -1,0 +1,93 @@
+; page-agent: lets an agent drive the user's own Ultimate page through a
+; `ui` tool. The request goes to one open page over its event stream: the
+; page showing the calling conversation (the one its person is looking at),
+; else any open page. The page runs it and answers through /api/ui-answer:
+;   (ui "snapshot")                  the page's controls, each with a ref
+;   (ui "query" "text")              controls and regions whose text has it
+;   (ui "act" ref "click")           also "fill" value, "press" key, "select" value
+; Refs come from the latest snapshot or query on that page. With no answer
+; in 15 s the call fails, saying whether the page took the request (and so
+; may have run it). Off by default; when on, every agent gets `ui`.
+(defextension "page-agent" "A ui tool that reads and drives the user's open Ultimate page." #f)
+
+(def *ui-calls* (dict))    ; id -> {page claimed answer}
+(def *ui-next* 1)
+
+(def ui-page-for (fn (c)
+  (let ((ids (map-keys *pages*)))
+    (or2 (find-first (fn (id) (= (get (get *pages* id) 'view) c)) ids) (car ids)))))
+
+(deftool "ui" #f "- (ui \"snapshot\"), (ui \"query\" text), (ui \"act\" ref \"click\"|\"fill\"|\"press\"|\"select\" [value]): read and drive the user's open Ultimate page."
+  (fn (ctx args)
+    (let ((op (arg-text args 0 "ui")) (c (get ctx 'conv)))
+      (if (not (member? op (list "snapshot" "query" "act"))) (fail "ui: op is snapshot, query or act")
+          (let ((page (ui-page-for c)))
+            (if (nil? page) (fail "ui: no Ultimate page is open; ask the user to open one.")
+                (let ((id *ui-next*) (deadline (+ (clock/ms) 15000)))
+                  (def *ui-next* (+ id 1))
+                  (def *ui-calls* (assoc *ui-calls* id (dict 'page page 'claimed #f 'answer nil)))
+                  (net/send (get (get *pages* page) 'conn)
+                            (patch "event" "ui-request" (json-emit (dict "id" id "op" op "args" (map-list text-of (cdr args))))))
+                  (pending (dict 'handle nil
+                                 'poll (fn ()
+                                         (let ((call (get *ui-calls* id)))
+                                           (if (some? (get call 'answer))
+                                               (begin (def *ui-calls* (dissoc *ui-calls* id))
+                                                      (let ((a (get call 'answer)))
+                                                        (if (get-or a "error" nil) (fail (cat "ui: " (text-of (get a "error")))) (ok (text-of (get-or a "result" ""))))))
+                                               (if (< deadline (clock/ms))
+                                                   (begin (def *ui-calls* (dissoc *ui-calls* id))
+                                                          (fail (if (get call 'claimed) "ui: the page took the request but did not answer in 15 s; it may or may not have run."
+                                                                    (str (list "ui: page " page " did not take the request in 15 s; it must be open and connected.")))))
+                                                   nil)))))))))))))
+(grant "ui" 'all)
+
+; The page took it / answered it. Only the page it was sent to counts.
+(defaction "ui-claim" (fn (body page)
+  (let ((id (arg-int body "id")))
+    (let ((call (get *ui-calls* id)))
+      (if (if call (= (get call 'page) (get page 'id)) #f) (def *ui-calls* (assoc *ui-calls* id (assoc call 'claimed #t))) nil)))))
+(defaction "ui-answer" (fn (body page)
+  (let ((id (arg-int body "id")))
+    (let ((call (get *ui-calls* id)))
+      (if (if call (= (get call 'page) (get page 'id)) #f)
+          (def *ui-calls* (assoc *ui-calls* id (assoc call 'answer (dict "result" (get-or body "result" nil) "error" (get-or body "error" nil)))))
+          nil)))))
+
+(defclient "
+Ultimate.on('ui-request', (raw) => {
+  const req = JSON.parse(raw);
+  Ultimate.post('/api/ui-claim', { id: req.id });
+  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  const label = (el) => (el.getAttribute('aria-label') || el.getAttribute('title') || el.placeholder || el.innerText || el.value || el.name || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
+  const kind = (el) => el.getAttribute('role') || (el.tagName === 'INPUT' ? 'input:' + (el.type || 'text') : el.tagName.toLowerCase());
+  const controls = () => [...document.querySelectorAll('button,a[href],input,select,textarea,summary,[data-post],[data-nav],[role=button],[role=tab],[contenteditable=true]')].filter(visible);
+  let n = Number(document.body.dataset.uiRefs || 0);
+  const ref = (el) => { if (!el.dataset.uiRef) { n += 1; el.dataset.uiRef = 'r' + n; document.body.dataset.uiRefs = n; } return el.dataset.uiRef; };
+  const line = (el) => ref(el) + ' ' + kind(el) + ' \"' + label(el) + '\"' + (el.disabled ? ' (disabled)' : '') + (el.checked ? ' (checked)' : '') + ('value' in el && el.value && el.tagName !== 'BUTTON' ? ' = \"' + String(el.value).slice(0, 60) + '\"' : '');
+  let result, error;
+  try {
+    if (req.op === 'snapshot') {
+      result = 'Page: ' + document.title + ' ' + location.search + '\\n' + controls().map(line).join('\\n');
+    } else if (req.op === 'query') {
+      const q = (req.args[0] || '').toLowerCase();
+      const hits = controls().filter((el) => label(el).toLowerCase().includes(q));
+      const regions = [...document.querySelectorAll('.entry,.card,h2,h3,.memory-item,li')].filter((el) => visible(el) && el.innerText.toLowerCase().includes(q)).slice(0, 10);
+      result = hits.map(line).join('\\n') + (regions.length ? '\\n--- text\\n' + regions.map((el) => el.innerText.trim().replace(/\\s+/g, ' ').slice(0, 200)).join('\\n') : '');
+      if (!result.trim()) result = 'Nothing on the page matches \"' + req.args[0] + '\".';
+    } else {
+      const [r, action, value] = req.args;
+      const el = document.querySelector('[data-ui-ref=\"' + r + '\"]');
+      if (!el) throw new Error('no element ' + r + ' on the page; take a new snapshot');
+      el.scrollIntoView({ block: 'center' });
+      if (action === 'click') el.click();
+      else if (action === 'fill') { el.focus(); el.value = value || ''; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }
+      else if (action === 'select') { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); }
+      else if (action === 'press') { el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { key: value || 'Enter', bubbles: true })); }
+      else throw new Error('act takes click, fill, press or select');
+      result = action + ' ' + line(el);
+    }
+  } catch (err) { error = String(err.message || err); }
+  Ultimate.post('/api/ui-answer', { id: req.id, result, error });
+});
+")

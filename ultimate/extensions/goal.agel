@@ -1,0 +1,74 @@
+; goal: hands-off goals. Put @ultimate on a goal and go away: questions it
+; would ask you it decides itself, recording each decision; it ends the
+; goal with a summary, or you end it.
+;
+; (goal text started) (goal-decision text) (goal-end summary)
+(defextension "goal" "Hands-off goals: @ultimate decides what it would ask you and records each decision." #t)
+
+(defrecord 'goal (fn (args) (set-st 'goal (dict 'text (car args) 'started (second args) 'decisions nil))))
+(defrecord 'goal-decision (fn (args)
+  (let ((g (st 'goal))) (if g (set-st 'goal (assoc g 'decisions (append (get g 'decisions) (list (car args))))) nil))))
+(defrecord 'goal-end (fn (args)
+  (let ((g (st 'goal)))
+    (set-st 'goals (append (or2 (st 'goals) nil) (list (fields (or2 g (dict)) (list 'summary (car args))))))
+    (set-st 'goal nil))))
+
+(def goal-active? (fn () (if (ext-on? "goal") (some? (st 'goal)) #f)))
+
+(def start-goal! (fn (text)
+  (commit (list 'goal text (clock/epoch-ms)))
+  (input *standing* (str (list "[goal] " text "\nI'm away. Work toward this until it is done; decide what you would ask me and record each decision with decide.")))))
+
+(deftool "decide" #f "- (decide text): on a hands-off goal, record a decision you took instead of asking the user, with the reason."
+  (fn (ctx args)
+    (if (goal-active?) (begin (commit (list 'goal-decision (arg-text args 0 "decide"))) (ok "Recorded."))
+        (fail "There is no goal; ask the user instead."))))
+(deftool "goal-done" #f "- (goal-done summary): end the hands-off goal with what was done, what was decided and what is left."
+  (fn (ctx args)
+    (if (goal-active?) (begin (commit (list 'goal-end (arg-text args 0 "goal-done"))) (ok "The goal is closed; the user sees your summary."))
+        (fail "There is no goal."))))
+(grant "decide" '("ultimate" "coordinator"))
+(grant "goal-done" '("ultimate"))
+
+; While on a goal, ask answers at once instead of waiting on a card.
+(def *ask-run* (get (get *tools* "ask") 'run))
+(deftool "ask" #t (get (get *tools* "ask") 'doc)
+  (fn (ctx args)
+    (if (goal-active?)
+        (ok "The user is away on a hands-off goal. Decide this yourself, record it with (decide \"...\"), and go on.")
+        (*ask-run* ctx args))))
+
+(defprompt (fn (c)
+  (if (if (goal-active?) (= c *standing*) #f)
+      (str (list "<goal>\nYou are on a hands-off goal: " (get (st 'goal) 'text)
+                 "\nThe user is away. Do not wait for them: take the decisions you would ask about, record each with decide, and call goal-done with a summary when the goal is reached.\n"
+                 (if (empty? (get (st 'goal) 'decisions)) "" (cat "Decisions so far:\n" (unlines (map-list (fn (d) (cat "- " d)) (get (st 'goal) 'decisions)))))
+                 "\n</goal>\n\n"))
+      "")))
+
+(defcomposer (fn (c page)
+  (if (if (goal-active?) (= c *standing*) #f)
+      (str (list "<span class=\"chip goal-chip\" title=\"" (e (get (st 'goal) 'text)) "\">◎ goal · " (count (get (st 'goal) 'decisions)) " decisions</span>"))
+      "")))
+(defstatus (fn () (if (goal-active?) "<span><a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"goal\">◎ on a goal</a></span>" "")))
+
+(defdialog "goal" (fn (page)
+  (if (goal-active?)
+      (let ((g (st 'goal)))
+        (dialog-frame "goal-end" "On a goal" (cat "Started " (ago (get g 'started)))
+                      (str (list "<div class=\"md\"><p>" (e (get g 'text)) "</p>"
+                                 (if (empty? (get g 'decisions)) "<p class=\"muted\">No decisions yet.</p>"
+                                     (str (list "<h4>Decisions</h4><ul>" (str (map-list (fn (d) (str (list "<li>" (e d) "</li>"))) (get g 'decisions))) "</ul>")))
+                                 "</div>"))
+                      "End the goal"))
+      (dialog-frame "goal-start" "Hands-off goal" "@ultimate works on it while you're away and decides what it would otherwise ask you."
+                    "<textarea name=\"text\" rows=\"4\" style=\"width:100%\" placeholder=\"Get the test suite green and the README current…\"></textarea>"
+                    "Start"))))
+(defaction "goal-start" (fn (body page)
+  (let ((text (text/trim (text-of (arg body "text")))))
+    (if (= text "") nil (begin (start-goal! text) (set-page page 'dialog ""))))))
+(defaction "goal-end" (fn (body page)
+  (if (goal-active?) (commit (list 'goal-end "Ended by the user.")) nil)
+  (set-page page 'dialog "")))
+(defcommand "Work" "Hands-off goal…" "post:/api/dialog?name=goal" "")
+(defcss ".goal-chip{color:var(--brand)}")

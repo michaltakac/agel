@@ -1,0 +1,21 @@
+; tester: runs an agent's tests as a background run. The call returns at
+; once; the result arrives as the conversation's next input, so steers and
+; follow-ups are not blocked while a long suite runs.
+(defextension "tester" "Background test runs whose result arrives as the next input." #t)
+
+(def *test-runs* (dict))   ; id -> (conv command started)
+(def *test-next* 0)
+(deftool "test" #f "- (test command): run a test command in the background; you get the result as a later input, so finish your turn or keep working meanwhile."
+  (fn (ctx args)
+    (let ((command (arg-text args 0 "test")) (c (get ctx 'conv)))
+      (def *test-next* (+ *test-next* 1))
+      (let ((id *test-next*) (started (clock/ms)))
+        (start-job (list "/bin/sh" "-c" command) (get ctx 'cwd) nil
+                   (fn (out err code)
+                     (def *test-runs* (dissoc *test-runs* id))
+                     (deliver-later c (str (list "[test run " id (if (= code 0) " passed" " failed") " in " (/ (- (clock/ms) started) 1000) " s]\n$ " command "\n"
+                                         (tail-text (cat out err) 6000) "\n[exit " code "]")))))
+        (def *test-runs* (assoc *test-runs* id (list c command started)))
+        (ok (say (list "Test run " id " started in the background. Its result comes as a later input.")))))))
+(grant "test" '("coordinator" "worker" "ultimate"))
+(defstatus (fn () (let ((n (count (map-keys *test-runs*)))) (if (= n 0) "" (say (list "<span>⧗ " n " test run" (if (= n 1) "" "s") "</span>"))))))

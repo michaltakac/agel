@@ -1,0 +1,5 @@
+; Replies for the web test and the UI demo (the scripted provider).
+(ultimate
+  "One question first.\n```call\n(ask \"Which default name should hello.sh use?\" (\"world\" \"friend\") 0)\n```"
+  "Thanks. Here is the plan.\n```call\n(plan \"Greet by name\" ((\"1\" \"Read the project\" \"done\") (\"2\" \"Change the greeting\" \"todo\")))\n(todo add \"Check the README mentions NAME\")\n(bash \"ls -1 | head -5\")\n```"
+  "Planned. The project has **a few files**; next I change the greeting.\n\n- read: done\n- edit: next")

@@ -1,0 +1,17 @@
+; health: warns in the status line when a model provider stops working.
+; Two failures in a row mark it unhealthy; the next success clears it.
+(defextension "health" "A status warning when a model provider stops working." #t)
+
+(def *health* (dict))
+(on 'commit (fn (record)
+  (let ((parts (entry-parts record)))
+    (if parts
+        (let ((role (second parts)))
+          (if (= role 'assistant) (def *health* (assoc *health* *provider* 0))
+              (if (if (= role 'system) (starts-with? (text-of (car (third parts))) "The model failed") #f)
+                  (def *health* (assoc *health* *provider* (+ 1 (get-or *health* *provider* 0))))
+                  nil)))
+        nil))))
+(defstatus (fn ()
+  (if (< (get-or *health* *provider* 0) 2) ""
+      (str (list "<span class=\"warn-text\" title=\"The last calls failed\">⚠ " (e *provider*) " is failing</span>")))))

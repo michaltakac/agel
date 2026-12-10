@@ -1,0 +1,40 @@
+; compaction: when a conversation's prompt passes its budget, the model
+; summarizes the transcript so far, and later prompts carry the summary and
+; what came after it. The journal keeps every entry; codemode reads them.
+;
+; (compaction conv upto summary)
+(defextension "compaction" "Model-written compaction when a transcript passes its budget." #t)
+
+(defrecord 'compaction (fn (args) (set-conv (car args) 'compacted (list (second args) (third args)))))
+
+(def compact-at (fn () (get-or *settings* "transcriptBytes" 400000)))
+(def needs-compaction? (fn (c) (< (compact-at) (live-bytes c))))
+
+(def compaction-system (fn ()
+  (str (list "You compact a coding agent's transcript. Write a summary that lets the agent continue the work without the original: "
+             "the user's goals and constraints, decisions taken and why, files and commands that matter, what was tried and failed, "
+             "the current state, and the open next steps. Keep exact names, paths, ids and numbers. Plain Markdown, at most 1500 words. "
+             "Do not call tools."))))
+
+(def start-compaction (fn (c)
+  (let ((upto (entry-id (car (conv-field c 'entries)))) (start (clock/us)))
+    (let ((started (provider-start c (compaction-system) (cat (transcript c) "\n\n[task]\nSummarize the transcript above.") start)))
+      (let ((finish (fn (result)
+                      (if (= (car result) 'failed)
+                          (add-entry c 'system (list (cat "Compaction failed: " (clip (text-of (get (second result) 'message)) 500))))
+                          (let ((summary (strip-calls (text-of (second result)))))
+                            (commit (list 'compaction c upto summary))
+                            (record-usage c)
+                            (add-entry c 'system (list (say (list "Compacted: the entries up to " upto " are summarized for the model; the journal keeps them all.")))))))))
+        (if (pending? started)
+            (assoc (second started) 'done finish)
+            ; a provider that answers at once
+            (dict 'handle nil 'poll (fn () (second started)) 'done finish)))))))
+
+(defbefore (fn (c) (if (needs-compaction? c) (start-compaction c) nil)))
+
+(defaction "compact" (fn (body page)
+  (let ((c (page-conv body page)))
+    (if (busy? c) (toast! "It is working; compact when it is idle.")
+        (def *inflight* (assoc *inflight* c (fields (start-compaction c) (list 'kind 'ext 'started (clock/ms) 'us (clock/us)))))))))
+(defcommand "Work" "Compact this conversation now" "post:/api/compact" "")

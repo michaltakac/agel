@@ -11,6 +11,8 @@
 //! runner applies it to the list of arguments, and an integer result is the
 //! exit status.
 
+mod events;
+
 use agel_core::{
     Budget, EvaluationOptions, Expr, HostError, HostWord, ReadLimits, TransactionError, Value,
     World,
@@ -686,6 +688,19 @@ pub const HOST: &[HostWord] = &[
     word("agel/read", agel_read),
     word("agel/print", agel_print),
     word("agel/eval", agel_eval),
+    word("net/listen", events::net_listen),
+    word("net/port", events::net_port),
+    word("net/accept", events::net_accept),
+    word("net/connect", events::net_connect),
+    word("net/recv", events::net_recv),
+    word("net/send", events::net_send),
+    word("net/close", events::net_close),
+    word("proc/spawn", events::proc_spawn),
+    word("proc/read", events::proc_read),
+    word("proc/status", events::proc_status),
+    word("proc/kill", events::proc_kill),
+    word("proc/close", events::proc_close),
+    word("io/wait", events::io_wait),
 ];
 
 struct Config {

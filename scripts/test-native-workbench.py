@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Native QEMU input, candidate isolation, source inspection and reboot proof."""
+import subprocess
 import sys
 import tempfile
 import time
@@ -9,6 +10,13 @@ import graphical_console as console
 
 with tempfile.TemporaryDirectory(prefix="agel-workbench-", dir="/tmp") as directory:
     image = console.prepared_image(sys.argv[1], directory)
+    # The desktop agent is an optional app (examples/doom/apps.cfg): this
+    # copy of the image gets it and a catalog naming only it.
+    catalog = Path(directory) / "apps.cfg"
+    catalog.write_text("desktop-agent|dk-|/data/dk.agel|DESKTOP AGENT READY - :DRIVE STEPS\n")
+    for name, source in (("dk.agel", "examples/doom/desktop-agent.agel"), ("apps.cfg", str(catalog))):
+        subprocess.run([sys.executable, "scripts/install-program.py", "--region", "data", image, name, source],
+                       check=True, capture_output=True)
     machine = console.Machine(image, directory)
     try:
         # A click on the empty desktop opens the workbench: no form is

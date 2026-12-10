@@ -1,0 +1,106 @@
+; mcp: connects the MCP servers in settings "mcpServers" and lets agents use
+; their tools through one `mcp` tool. A stdio server reads its input from a
+; file the instance appends JSON-RPC lines to (`tail -f file | server`),
+; since a spawned process's standard input is written once. HTTP servers
+; (`url`) are called through curl.
+;
+; settings: {"mcpServers": {"name": {"command": "npx", "args": [...], "env": {...}}
+;                          "other": {"url": "https://…/mcp", "headers": {...}}}}
+(defextension "mcp" "MCP servers from settings mcpServers, through one mcp tool." #t)
+
+(def *mcp* (dict))        ; name -> {h in buf next tools state error}
+(def *mcp-answers* (dict)) ; "name/id" -> parsed response
+
+(def mcp-servers (fn () (get-or *settings* "mcpServers" (dict))))
+
+(def mcp-send (fn (name msg)
+  (let ((s (get *mcp* name)))
+    (fs/append-sync (get s 'in) (cat (json-emit msg) "\n")))))
+
+(def mcp-start (fn (name)
+  (let ((cfg (get (mcp-servers) name)))
+    (if (has-key? cfg "url") (def *mcp* (assoc *mcp* name (dict 'state 'http 'url (get cfg "url") 'next 1 'tools nil)))
+        (let ((in (path-join *home* (cat "mcp/" (cat name ".in")))))
+          (fs/mkdir (path-join *home* "mcp"))
+          (fs/write in "")
+          (let ((env (get-or cfg "env" (dict))))
+            (let ((cmd (str (list "tail -n +1 -f " (sh-quote in) " | exec env "
+                                  (text/join (map-list (fn (k) (cat k (cat "=" (sh-quote (get env k))))) (map-keys env)) " ")
+                                  " " (sh-quote (get cfg "command")) " "
+                                  (text/join (map-list sh-quote (get-or cfg "args" nil)) " ")))))
+              (def *mcp* (assoc *mcp* name (dict 'h (proc/spawn (list "/bin/sh" "-c" cmd) *project* nil) 'in in 'buf "" 'next 2 'tools nil 'state 'starting 'err "")))
+              (mcp-send name (dict "jsonrpc" "2.0" "id" 1 "method" "initialize"
+                                   "params" (dict "protocolVersion" "2025-06-18" "capabilities" (dict) "clientInfo" (dict "name" "ultimate-agel" "version" "0.1")))))))))))
+
+; Reads what a stdio server wrote; complete lines are responses.
+(def mcp-pump (fn (name)
+  (let ((s (get *mcp* name)))
+    (if (if s (some? (get s 'h)) #f)
+        (let ((chunk (proc/read (get s 'h))))
+          (let ((buf (cat (get s 'buf) (get chunk 'out))) (err (clip (cat (get s 'err) (get chunk 'err)) 4000)))
+            (let ((parts (text/split buf "\n")))
+              (def *mcp* (assoc *mcp* name (fields s (list 'buf (last parts) 'err err))))
+              (each (fn (line) (if (= (text/trim line) "") nil (mcp-handle name (with-handler (* p) nil (json-parse line))))) (take parts (- (count parts) 1)))
+              (if (some? (proc/status (get s 'h))) (def *mcp* (assoc *mcp* name (fields (get *mcp* name) (list 'state 'exited 'h nil)))) nil))))
+        nil))))
+(def mcp-handle (fn (name msg)
+  (if (if (= (type-of msg) 'map) (has-key? msg "id") #f)
+      (let ((id (get msg "id")))
+        (if (= id 1)
+            (begin (mcp-send name (dict "jsonrpc" "2.0" "method" "notifications/initialized"))
+                   (mcp-send name (dict "jsonrpc" "2.0" "id" 0 "method" "tools/list"))
+                   (def *mcp* (assoc *mcp* name (assoc (get *mcp* name) 'state 'listing))))
+            (if (= id 0)
+                (def *mcp* (assoc *mcp* name (fields (get *mcp* name) (list 'state 'ready 'tools (get-or (get-or msg "result" (dict)) "tools" nil)))))
+                (def *mcp-answers* (assoc *mcp-answers* (cat name (cat "/" (int->text id))) msg)))))
+      nil)))
+
+(on 'boot (fn (x) (each mcp-start (map-keys (mcp-servers)))))
+(on 'tick (fn (now) (each mcp-pump (map-keys *mcp*))))
+
+(def mcp-result-text (fn (msg)
+  (if (has-key? msg "error") (list (cat "MCP error: " (text-of (get-or (get msg "error") "message" "unknown"))) #t)
+      (let ((r (get-or msg "result" (dict))))
+        (list (unlines (map-list (fn (c) (if (= (get-or c "type" "") "text") (get c "text") (json-emit c))) (get-or r "content" nil)))
+              (get-or r "isError" #f))))))
+
+(def mcp-call (fn (name tool args)
+  (let ((s (get *mcp* name)))
+    (if (nil? s) (fail (cat "No MCP server named " (cat name (cat ". Servers: " (text/join (map-keys (mcp-servers)) ", ")))))
+        (let ((id (get s 'next)) (msg (dict "jsonrpc" "2.0" "id" (get s 'next) "method" "tools/call" "params" (dict "name" tool "arguments" args))))
+          (def *mcp* (assoc *mcp* name (assoc s 'next (+ id 1))))
+          (if (= (get s 'state) 'http)
+              (proc-op (curl-argv "POST" (get s 'url) (list "Content-Type: application/json" "Accept: application/json, text/event-stream") "x") nil (json-emit msg)
+                       (fn (out err code)
+                         (let ((r (curl-result out)))
+                           (let ((body (second r)))
+                             ; a streamable-HTTP answer may come as one SSE event
+                             (let ((json (if (contains? body "data: ") (text/trim (first-line (second (split-once body "data: ")))) body)))
+                               (mcp-result-text (with-handler (* p) (dict "error" (dict "message" (cat "unreadable answer: " (clip body 300)))) (json-parse json))))))))
+              (begin
+                (mcp-send name msg)
+                (let ((key (cat name (cat "/" (int->text id)))) (deadline (+ (clock/ms) 300000)))
+                  (pending (dict 'handle (get s 'h)
+                                 'poll (fn () (mcp-pump name)
+                                         (if (has-key? *mcp-answers* key)
+                                             (let ((m (get *mcp-answers* key))) (def *mcp-answers* (dissoc *mcp-answers* key)) (mcp-result-text m))
+                                             (if (< deadline (clock/ms)) (fail "The MCP server did not answer in 5 minutes.") nil)))))))))))))
+
+(deftool "mcp" #f "- (mcp) lists MCP servers and their tools; (mcp server tool \"{json arguments}\") calls one."
+  (fn (ctx args)
+    (if (empty? args)
+        (ok (let ((names (map-keys *mcp*)))
+              (if (empty? names) "No MCP servers are configured (settings mcpServers)."
+                  (unlines (map-list (fn (n) (let ((s (get *mcp* n)))
+                                               (str (list n " (" (symbol->text (get s 'state)) ")"
+                                                          (if (empty? (get s 'tools)) "" (cat ":\n" (unlines (map-list (fn (t) (str (list "  - " (get t "name") ": " (clip (text-of (get-or t "description" "")) 200)))) (get s 'tools)))))))))
+                                     names)))))
+        (mcp-call (text-of (car args)) (text-of (second args))
+                  (let ((a (third args))) (if (nil? a) (dict) (if (= (type-of a) 'string) (json-parse a) a)))))))
+(grant "mcp" 'all)
+
+(defstatus (fn ()
+  (let ((names (map-keys *mcp*)))
+    (if (empty? names) ""
+        (let ((ready (count (filter (fn (n) (member? (get (get *mcp* n) 'state) (list 'ready 'http))) names))))
+          (say (list "<span title=\"MCP servers\"" (if (< ready (count names)) " class=\"warn-text\"" "") ">MCP " ready "/" (count names) "</span>")))))))

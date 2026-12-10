@@ -1,0 +1,204 @@
+// Ultimate in Agel: the browser side. It holds no application logic. The
+// Agel server renders every piece of HTML; this file only
+//   - applies the server's patches from one event stream (replace, inner,
+//     append, remove, title, url, toast),
+//   - sends clicks, forms and keys back as small JSON posts,
+//   - does what only a page can: keyboard shortcuts, the palette filter,
+//     scrolling, the theme class, focus and drafts.
+"use strict";
+(() => {
+  let stream = null;
+  const handlers = {}, patched = [];
+  const $ = (s, r = document) => r.querySelector(s);
+  const params = () => Object.fromEntries(new URLSearchParams(location.search));
+
+  // ---- talking to the server
+  const tz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (_) { return ""; } })();
+  function post(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Ultimate-Stream": stream || "" },
+      body: JSON.stringify(Object.assign({ stream, tz }, body || {})),
+    }).catch(() => {});
+  }
+  function dataArgs(el) {
+    const out = {};
+    for (const [k, v] of Object.entries(el.dataset)) if (k.startsWith("arg")) out[k.slice(3).toLowerCase()] = v;
+    return out;
+  }
+
+  // ---- patches: "mode selector" on the first data line, HTML after it
+  function nearBottom(el) { return el && el.scrollHeight - el.scrollTop - el.clientHeight < 80; }
+  function apply(raw) {
+    const nl = raw.indexOf("\n");
+    const head = nl < 0 ? raw : raw.slice(0, nl), html = nl < 0 ? "" : raw.slice(nl + 1);
+    const sp = head.indexOf(" ");
+    const mode = sp < 0 ? head : head.slice(0, sp), sel = sp < 0 ? "" : head.slice(sp + 1);
+    if (mode === "title") { document.title = html; return; }
+    if (mode === "url") { if (location.search !== html) history.pushState(null, "", html || location.pathname); return; }
+    if (mode === "toast") { toast(html); return; }
+    if (mode === "focus") { const f = $(sel); if (f) f.focus(); return; }
+    if (mode === "event") { (handlers[sel] || []).forEach((f) => { try { f(html); } catch (err) { console.error(err); } }); return; }
+    const el = sel ? document.getElementById(sel) : null;
+    if (!el) return;
+    const scroller = $("#scroll"), follow = nearBottom(scroller);
+    const keep = captureFocus(el);
+    if (mode === "replace") el.outerHTML = html;
+    else if (mode === "inner") el.innerHTML = html;
+    else if (mode === "append") el.insertAdjacentHTML("beforeend", html);
+    else if (mode === "remove") el.remove();
+    restoreFocus(keep);
+    if (follow && scroller) scroller.scrollTop = scroller.scrollHeight;
+    wire();
+    patched.forEach((f) => { try { f(el); } catch (err) { console.error(err); } });
+  }
+  // A patch must not eat what the person is typing.
+  function captureFocus(region) {
+    const a = document.activeElement;
+    if (!a || !a.id || !region.contains(a)) return null;
+    return { id: a.id, value: a.value, start: a.selectionStart, end: a.selectionEnd };
+  }
+  function restoreFocus(k) {
+    if (!k) return;
+    const el = document.getElementById(k.id);
+    if (!el) return;
+    if ("value" in el && k.value !== undefined) el.value = k.value;
+    el.focus();
+    try { el.setSelectionRange(k.start, k.end); } catch (_) {}
+  }
+  function toast(text) {
+    const box = $("#toasts"); if (!box) return;
+    const t = document.createElement("div"); t.className = "toast"; t.textContent = text;
+    box.appendChild(t); setTimeout(() => t.remove(), 5000);
+  }
+
+  // ---- the event stream
+  function connect() {
+    const es = new EventSource("/events" + location.search);
+    es.addEventListener("hello", (e) => { stream = e.data; document.documentElement.dataset.live = "1"; $("#statusbar")?.classList.remove("offline"); });
+    es.addEventListener("patch", (e) => apply(e.data));
+    es.addEventListener("heartbeat", () => {});
+    es.onerror = () => { delete document.documentElement.dataset.live; $("#statusbar")?.classList.add("offline"); const l = $("#conn-label"); if (l) l.textContent = "reconnecting…"; };
+  }
+
+  // ---- client-only actions
+  const actions = {
+    palette() { const o = $("#palette"); if (!o) return; o.hidden = !o.hidden; if (!o.hidden) { const i = $("#palette input"); i.value = ""; filter(i); i.focus(); } },
+    close() { document.querySelectorAll(".overlay").forEach((o) => { if (o.id === "palette") o.hidden = true; }); post("/api/dialog", { name: "" }); },
+    theme() { const d = document.documentElement.classList.toggle("dark"); localStorage.setItem("ultimate.theme", d ? "dark" : "light"); },
+    sidebar() { $(".shell")?.classList.toggle("no-sidebar"); },
+    panel() { $(".shell")?.classList.toggle("no-panel"); },
+    focus() { $("#composer-text")?.focus(); },
+    reviewComment(el) {
+      const text = prompt(`Comment on ${el.dataset.argFile}:${el.dataset.argLine}`);
+      if (text && text.trim()) post("/api/review-line", Object.assign(dataArgs(el), { text }));
+    },
+  };
+  // Extensions' browser parts (/ext.js) add actions and listen to
+  // server events through this one object.
+  window.Ultimate = {
+    actions, post: (u, b) => post(u, b), run: (c) => run(c),
+    on(name, f) { (handlers[name] = handlers[name] || []).push(f); },
+    onPatch(f) { patched.push(f); },
+  };
+  function run(command) {
+    if (!command) return;
+    if (command.startsWith("action:")) actions[command.slice(7)]?.();
+    else if (command.startsWith("post:")) { const [url, q] = command.slice(5).split("?"); post(url, Object.fromEntries(new URLSearchParams(q || ""))); }
+    else if (command.startsWith("nav:")) nav(command.slice(4));
+  }
+  function nav(href) {
+    const q = Object.fromEntries(new URLSearchParams(href.startsWith("?") ? href : "?" + (href.split("?")[1] || "")));
+    history.pushState(null, "", "?" + new URLSearchParams(q));
+    post("/api/view", q);
+  }
+
+  // ---- palette filtering, the one list behaviour the page owns
+  function filter(input) {
+    const list = $(input.dataset.filter); if (!list) return;
+    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    let first = null;
+    list.querySelectorAll(".item").forEach((it) => {
+      const hit = words.every((w) => it.textContent.toLowerCase().includes(w));
+      it.hidden = !hit; it.classList.remove("active"); if (hit && !first) first = it;
+    });
+    list.querySelectorAll(".group").forEach((g) => {
+      let n = g.nextElementSibling, any = false;
+      while (n && !n.classList.contains("group")) { if (!n.hidden) any = true; n = n.nextElementSibling; }
+      g.hidden = !any;
+    });
+    first?.classList.add("active");
+  }
+  function moveActive(list, dir) {
+    const items = [...list.querySelectorAll(".item:not([hidden])")];
+    const i = items.findIndex((x) => x.classList.contains("active"));
+    items[i]?.classList.remove("active");
+    const next = items[Math.max(0, Math.min(items.length - 1, i + dir))];
+    next?.classList.add("active"); next?.scrollIntoView({ block: "nearest" });
+  }
+
+  // ---- events
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-post],[data-nav],[data-action],[data-run]");
+    if (!t) return;
+    if (t.hasAttribute("data-nav")) { e.preventDefault(); nav(t.getAttribute("href")); return; }
+    if (t.dataset.action) { e.preventDefault(); actions[t.dataset.action]?.(t); return; }
+    if (t.dataset.run) { e.preventDefault(); const o = t.closest(".overlay"); if (o?.id === "palette") o.hidden = true; run(t.dataset.run); return; }
+    e.preventDefault(); post(t.dataset.post, dataArgs(t));
+  });
+  document.addEventListener("submit", (e) => {
+    const f = e.target.closest("form[data-form]"); if (!f) return;
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(f));
+    if (e.submitter?.name) body[e.submitter.name] = e.submitter.value;
+    post(f.dataset.form, Object.assign(dataArgs(f), body));
+    if (f.dataset.clear !== undefined) { f.reset(); localStorage.removeItem("draft." + location.search); }
+  });
+  document.addEventListener("input", (e) => {
+    if (e.target.dataset.filter) filter(e.target);
+    if (e.target.id === "composer-text") { localStorage.setItem("draft." + location.search, e.target.value); grow(e.target); }
+  });
+  function grow(t) { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 260) + "px"; }
+
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+  function keyName(e) {
+    const parts = [];
+    if (isMac ? e.metaKey : e.ctrlKey) parts.push("mod");
+    if (e.altKey) parts.push("alt");
+    if (e.shiftKey) parts.push("shift");
+    parts.push(e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase());
+    return parts.join("+");
+  }
+  document.addEventListener("keydown", (e) => {
+    const t = e.target;
+    if (t.dataset?.filter) {
+      const list = $(t.dataset.filter);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); moveActive(list, e.key === "ArrowDown" ? 1 : -1); return; }
+      if (e.key === "Enter") { e.preventDefault(); list.querySelector(".item.active")?.click(); return; }
+      if (e.key === "Escape") { $("#palette").hidden = true; return; }
+    }
+    if (t.dataset?.enter !== undefined && e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      const f = t.closest("form"); const mode = f.querySelector("[name=mode]");
+      if (mode) mode.value = e.altKey ? "followUp" : "steer";
+      if (t.value.trim()) f.requestSubmit();
+      return;
+    }
+    const keys = JSON.parse($("#keys")?.textContent || "{}");
+    const name = keyName(e);
+    const typing = /INPUT|TEXTAREA|SELECT/.test(t.tagName);
+    if (keys[name] && (!typing || name.startsWith("mod+") || name === "escape")) { e.preventDefault(); run(keys[name]); }
+  });
+  window.addEventListener("popstate", () => post("/api/view", params()));
+
+  // Elements the server just drew may need the page's touch.
+  function wire() {
+    const c = $("#composer-text");
+    if (c && !c.dataset.wired) { c.dataset.wired = "1"; const d = localStorage.getItem("draft." + location.search); if (d && !c.value) c.value = d; grow(c); }
+  }
+
+  if (localStorage.getItem("ultimate.theme") === "light") document.documentElement.classList.remove("dark");
+  wire();
+  const s = $("#scroll"); if (s) s.scrollTop = s.scrollHeight;
+  connect();
+})();

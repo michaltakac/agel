@@ -15,6 +15,7 @@
 (def new-conv (fn (kind agent title parent owner starter cwd)
   (let ((id (st 'next-conv)))
     (commit (list 'conv id kind agent title parent owner starter cwd))
+    (fire 'conv id)
     id)))
 
 (def conv-cwd (fn (c) (or2 (conv-field c 'cwd) *project*)))
@@ -30,7 +31,8 @@
           (root-of (or2 (conv-field c 'owner) (conv-field c 'parent)))))))
 
 (def input (fn (c text)
-  (add-entry c 'user (list text))
+  (let ((who (input-sender-line))) (add-entry c 'user (if who (list text who) (list text))))
+  (fire 'input c)
   (if (conv-field c 'ready) nil (commit (list 'ready c #t)))
   (if (= (conv-field c 'status) 'concluded) (commit (list 'status c 'open)) nil)))
 
@@ -141,10 +143,15 @@
                          (fn () (let ((id (new-conv 'subagent agent (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
                                   (input id task)
                                   id)))))
-        (run-conv child)
-        (let ((answer (final-answer child)))
-          (if (nil? answer) (fail (say (list "[subagent #" child " failed: ended its turn without an answer]")))
-              (ok (say (list "Subagent #" child " (" agent ") answered:\n" answer)))))))))
+        ; The caller waits while the child works; the scheduler runs the
+        ; child's steps and this answers once the child has none left.
+        (pending (dict 'handle nil 'child child
+                       'poll (fn () (if (if (has-work? child) #t (in-flight? child)) nil (subagent-answer child agent)))))))))
+
+(def subagent-answer (fn (child agent)
+  (let ((answer (final-answer child)))
+    (if (nil? answer) (fail (say (list "[subagent #" child " failed: ended its turn without an answer]")))
+        (ok (say (list "Subagent #" child " (" agent ") answered:\n" answer)))))))
 
 (def final-answer (fn (c)
   (let ((e (last-entry c)))

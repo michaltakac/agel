@@ -1,0 +1,4 @@
+; Scripted replies for cloud.sh: an agent backs the project up.
+(ultimate
+  "Backing up.\n```call\n(backup)\n```"
+  "Backed up.")

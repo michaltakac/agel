@@ -1,0 +1,3 @@
+; openai.agel registers its models with the UI (defmodels); the bench client
+; only borrows its HTTP and SSE helpers.
+(def defmodels (fn (provider label models status) nil))

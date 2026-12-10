@@ -1,0 +1,20 @@
+; Scripted replies for showme.sh, by agent. The branch starts a preview and
+; asks about it; the brief agent rewrites; the recorder saves a route whose
+; label is not on the page (its replay fails), then a working one, and
+; later re-records it in a repair. "@follow" makes the verify call the
+; save's answer names.
+(ultimate
+  "Starting a preview.\n```call\n(instance \"start\")\n```"
+  "Asking.\n```call\n(ask \"I listed every extension in the Extensions panel (src/panel.agel). Does it read well?\" (\"Yes\" \"No\"))\n```"
+  "Thanks.")
+(showme-brief
+  "{\"brief\": \"The person wants to see which extensions are on.\", \"quotedInBrief\": [], \"question\": \"The Extensions panel now lists every extension. Does the list read well?\"}")
+(showme
+  "Saving.\n```call\n(showme_save (\"Open the settings.\" \"click\" \"No such control anywhere\"))\n```"
+  "@follow"
+  "Saving again.\n```call\n(showme_save (\"Open the Extensions panel.\" \"click\" \"Extensions\" \"expect\" \"showme\") (\"Then the agents.\" \"click\" \"Agents\"))\n```"
+  "@follow"
+  "Verified."
+  "Repairing.\n```call\n(showme_save (\"Open the Extensions panel.\" \"click\" \"Extensions\" \"expect\" \"showme\"))\n```"
+  "@follow"
+  "Repaired.")

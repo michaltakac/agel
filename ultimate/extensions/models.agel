@@ -1,0 +1,57 @@
+; models: the model-and-effort chip in each composer, as the original's
+; "models" extension does it. A conversation runs on its own choice, else
+; on the instance's (Get ready). Branches and subagents start on their
+; starter's model unless their agent definition names one.
+(defextension "models" "Model and effort per conversation: a chip in the composer opens the picker." #t)
+
+(def effort-options (fn ()
+  (list (list "" "Default effort") (list "low" "Low") (list "medium" "Medium") (list "high" "High") (list "xhigh" "Extra high") (list "max" "Max"))))
+
+(def model-label (fn (m)
+  (let ((o (find-first (fn (o) (= (car o) m)) (model-options))))
+    (if (= m "") "default" (if o (car (text/split (second o) " ·")) (model-id m))))))
+; A select of every provider's models, grouped, each group with its login.
+(def model-select (fn (name chosen first)
+  (str (list "<select" (attr "name" name) ">"
+             (if first (str (list "<option" (attr "value" (car first)) (if (= chosen (car first)) " selected" "") ">" (e (second first)) "</option>")) "")
+             (str (map-list (fn (g) (let ((st ((fourth g))))
+                                      (str (list "<optgroup" (attr "label" (str (list (second g) (if (car st) "" " · not logged in")))) ">"
+                                                 (str (map-list (fn (m) (let ((v (model-value (car g) (car m))))
+                                                                          (str (list "<option" (attr "value" v) (if (= chosen v) " selected" "") ">" (e (second m)) "</option>"))))
+                                                                ((third g))))
+                                                 "</optgroup>"))))
+                            *model-groups*))
+             "</select>"))))
+
+(def model-chip (fn (c)
+  (let ((m (conv-model-full c)) (eff (conv-effort c)))
+    (str (list "<button type=\"button\" class=\"chip\" title=\"Model and effort (⌘ M)\" data-post=\"/api/dialog\" data-arg-name=\"model\">"
+               "<i></i>" (e (model-label m)) (if (= eff "") "" (cat " · " (e eff))) "</button>")))))
+
+(defdialog "model" (fn (page)
+  (let ((c (get page 'view)))
+    (dialog-frame "set-model" "Model" (str (list "For " (conv-title c) ". Leave on the instance's to follow Get ready."))
+                  (str (list "<input type=\"hidden\" name=\"conversation\"" (attr "value" (int->text c)) ">"
+                             "<div class=\"steps-box\"><div class=\"row\"><span class=\"t\">Model</span>"
+                             (model-select "model" (choice (cat "model:" (int->text c)) "*") (list "*" (str (list "Instance's (" (model-label *model*) ")"))))
+                             "</div><div class=\"row\"><span class=\"t\"><small>Not logged in? <a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"logins\">Log in</a></small></span>"
+                             "</div><div class=\"row\"><span class=\"t\">Effort<small>How long the model thinks before it answers.</small></span>"
+                             (select-html "effort" (cons (list "*" "Instance's") (effort-options)) (choice (cat "effort:" (int->text c)) "*"))
+                             "</div></div>"))
+                  "Use"))))
+
+(defaction "set-model" (fn (body page)
+  (let ((c (or2 (arg-int body "conversation") (get page 'view))) (m (arg body "model")) (eff (arg body "effort")))
+    (choose! (cat "model:" (int->text c)) (if (= m "*") nil m))
+    (choose! (cat "effort:" (int->text c)) (if (= eff "*") nil eff))
+    (set-page page 'dialog ""))))
+
+(defcommand "Models" "Model and effort for this conversation…" "post:/api/dialog?name=model" "⌘ M")
+(defkey "mod+m" "post:/api/dialog?name=model")
+
+; New conversations inherit their starter's model.
+(on 'conv (fn (c)
+  (let ((starter (conv-field c 'starter)))
+    (if (if starter (some? (choice (cat "model:" (int->text starter)) nil)) #f)
+        (choose! (cat "model:" (int->text c)) (choice (cat "model:" (int->text starter)) nil))
+        nil))))

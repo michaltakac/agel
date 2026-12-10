@@ -1,0 +1,64 @@
+; instance: run an on-demand second Ultimate to try core changes before
+; restarting this one, on a copy of this project's state, or on another
+; project. It runs on the same host binary, on the next free port.
+(defextension "instance" "An on-demand second Ultimate to test core changes, or for another project." #t)
+
+(def *instances* nil)   ; (handle url project home owner-conv log)
+(def free-port (fn () (let ((l (net/listen 0))) (let ((p (net/port l))) (net/close l) p))))
+; Starts a second Ultimate on the next free port; owner is the conversation
+; that previews it (nil from the panel). Answers its URL.
+(def start-instance! (fn (project copy-state owner)
+  (let ((port (free-port)) (home (str (list *home* "-instance-" (clock/epoch-ms)))))
+    (if copy-state (proc/run (list "cp" "-R" *home* home) nil nil 60000) nil)
+    (let ((h (proc/spawn (append (text/split (or2 (env/get "AGEL_HOST") (path-join (path-join *clone* "..") "target/release/agel-host")) " ")
+                                 (append (map-list (fn (f) (path-join *clone* f)) (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join *clone* "manifest")))))
+                                         (append (list "--" "web" "--project" project "--home" home "--port" (int->text port) "--no-open" "--provider" *provider*)
+                                                 (if *user-dir* (list "--user-dir" *user-dir*) nil))))
+                         project nil))
+          (url (say (list "http://127.0.0.1:" port))))
+      (def *instances* (append *instances* (list (list h url project home owner ""))))
+      (toast! (say (list "Second Ultimate starting on port " port)))
+      url))))
+(def instance-running? (fn (i) (nil? (proc/status (car i)))))
+; The running preview a conversation owns, or nil.
+(def preview-of (fn (c) (find-first (fn (i) (if (= (fifth i) c) (instance-running? i) #f)) *instances*)))
+(def stop-instance! (fn (url)
+  (let ((i (find-first (fn (i) (= (second i) url)) *instances*)))
+    (if i (begin (proc/close (car i)) (def *instances* (filter (fn (x) (not (= (second x) url))) *instances*)) #t) #f))))
+(def instance-log (fn (i)
+  (let ((chunk (with-handler (* p) (dict 'out "" 'err "") (proc/read (car i)))))
+    (let ((log (clip-tail (cat (nth i 5) (cat (get chunk 'out) (get chunk 'err))) 20000)))
+      (def *instances* (map-list (fn (x) (if (= (second x) (second i)) (list (car x) (second x) (third x) (fourth x) (fifth x) log) x)) *instances*))
+      log))))
+(def clip-tail (fn (t n) (if (< (size t) n) t (text-slice t (- (size t) n) (size t)))))
+(def instance-ready? (fn (url) (= 0 (get (run-cli (list "curl" "-s" "-f" "-o" "/dev/null" "--max-time" "1" (cat url "/api/status")) nil nil 3000) 'code))))
+(deftool "instance" #f "- (instance \"start\") runs a preview of your workspace: a second Ultimate on its own port and home; answers its URL once it serves. (instance \"stop\" [url]), (instance \"list\"), (instance \"logs\" [url]) (the last 200 lines). At most three run."
+  (fn (ctx args)
+    (let ((op (text-of (or2 (car args) "list"))) (c (get ctx 'conv)))
+      (let ((target (if (second args) (find-first (fn (i) (= (second i) (text-of (second args)))) *instances*) (or2 (preview-of c) (last *instances*)))))
+        (if (= op "start")
+            (if (<= 3 (count (filter instance-running? *instances*))) (fail "Three previews already run; stop one first.")
+                (let ((url (start-instance! (conv-cwd c) #f c)) (deadline (+ (clock/ms) 60000)))
+                  (pending (dict 'handle nil
+                                 'poll (fn () (if (instance-ready? url) (ok (cat "Preview running at " (cat url " (it serves this workspace with its own home).")))
+                                               (if (< deadline (clock/ms))
+                                                   (let ((i (find-first (fn (i) (= (second i) url)) *instances*))) (stop-instance! url) (fail (cat "The preview did not start in 60 s:\n" (if i (instance-log i) ""))))
+                                                   nil)))))))
+        (if (= op "stop") (if (if target (stop-instance! (second target)) #f) (ok (cat "Stopped " (second target))) (fail "No such preview."))
+        (if (= op "logs") (if target (ok (unlines (take-last (lines (instance-log target)) 200))) (fail "No such preview."))
+            (ok (if (empty? *instances*) "No previews."
+                    (unlines (map-list (fn (i) (str (list (second i) (if (instance-running? i) " running" " stopped") (if (fifth i) (str (list " · #" (fifth i))) "") " · " (third i)))) *instances*)))))))))))
+(grant "instance" (list "ultimate" "worker" "coordinator"))
+(defpanel "instances" "Instances" (fn (page)
+  (str (list "<div class=\"muted\" style=\"margin-bottom:8px\">A second Ultimate runs the clone's current source, so you can try a change before restarting this one.</div>"
+             (str (map-list (fn (i) (str (list "<div class=\"ext-row\"><div><a target=\"_blank\"" (attr "href" (second i)) ">" (e (second i)) "</a><div class=\"muted\">" (e (short-path (third i))) (if (some? (proc/status (car i))) " · stopped" " · running") "</div></div>"
+                                               "<button class=\"btn small\" data-post=\"/api/instance-stop\"" (attr "data-arg-url" (second i)) ">Stop</button></div>")))
+                            *instances*))
+             "<div style=\"display:flex;gap:6px;margin-top:10px\"><button class=\"btn\" data-post=\"/api/instance-start\" data-arg-copy=\"yes\">Start on a copy of this project's state</button></div>"
+             "<form data-form=\"/api/instance-start\" style=\"display:flex;gap:6px;margin-top:6px\"><input name=\"project\" placeholder=\"/path/to/another/project\" style=\"flex:1\"><button class=\"btn\">Start there</button></form>"))))
+(defaction "instance-start" (fn (body page)
+  (let ((p (text/trim (text-of (or2 (arg body "project") "")))))
+    (if (= p "") (start-instance! *project* (= (arg body "copy") "yes") nil) (start-instance! (absolute p) #f nil)))))
+(defaction "instance-stop" (fn (body page)
+  (stop-instance! (arg body "url"))))
+(defcommand "Ultimate" "Start a second Ultimate…" "post:/api/panel?tab=instances" "")

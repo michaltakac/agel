@@ -100,7 +100,7 @@
              "\""))))
 
 (def json-emit (fn (v)
-  (let ((kind (type-of v)))
+  (let ((kind (if (nil? v) 'nil (type-of v))))
     (if (= kind 'string) (json-quote v)
     (if (= kind 'int) (int->text v)
     (if (= kind 'bool) (if v "true" "false")
