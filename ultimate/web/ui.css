@@ -165,7 +165,8 @@ details.internal[open] > summary { margin-bottom: 8px; }
 .diff-file .comment { padding: 6px 10px 6px 54px; background: var(--card); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font: 12px var(--font-sans); }
 
 /* ---- palette and dialogs */
-.overlay { position: fixed; inset: 0; background: rgb(0 0 0 / .45); display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 20; }
+.overlay { position: fixed; inset: 0; background: rgb(0 0 0 / .45); display: flex; align-items: flex-start; justify-content: center; padding: min(12vh, 96px) 0 24px; overflow-y: auto; overscroll-behavior: contain; z-index: 20; }
+.overlay > .dialog { flex: none; }
 .overlay[hidden] { display: none; }
 .palette { width: 560px; max-width: 92vw; background: var(--popover); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 20px 60px rgb(0 0 0 / .4); overflow: hidden; }
 .palette input { width: 100%; border: 0; outline: 0; background: transparent; padding: 14px 16px; border-bottom: 1px solid var(--border); font-size: 14px; }
@@ -180,6 +181,10 @@ details.internal[open] > summary { margin-bottom: 8px; }
 .steps-box { border: 1px solid var(--border); border-radius: 8px; margin: 16px 0; }
 .steps-box .row { display: flex; gap: 12px; align-items: flex-start; padding: 14px; }
 .steps-box .row + .row { border-top: 1px solid var(--border); }
+.steps-box .more-providers { border-top: 1px solid var(--border); }
+.steps-box .more-providers > summary { padding: 14px; cursor: pointer; color: var(--muted-foreground); font-size: 13px; }
+.steps-box .more-providers[open] > summary { border-bottom: 1px solid var(--border); }
+.steps-box .more-providers + .row { border-top: 1px solid var(--border); }
 .steps-box .row .t { flex: 1; } .steps-box .row .t small { display: block; color: var(--muted-foreground); font-size: 12px; }
 .steps-box select { border: 1px solid var(--border); border-radius: 6px; background: var(--background); padding: 4px 8px; }
 .toasts { position: fixed; top: 46px; left: 50%; transform: translateX(-50%); z-index: 30; display: flex; flex-direction: column; gap: 6px; }
@@ -228,7 +233,7 @@ details.internal[open] > summary { margin-bottom: 8px; }
 .review-pick > summary::-webkit-details-marker { display: none; }
 .review-pick:not([open]) > div { display: none; }
 details[open] > summary > .lucide-chevron-right { rotate: 90deg; }
-.overlay.popover-layer { background: transparent; display: block; padding: 0; z-index: 40; }
+.overlay.popover-layer { background: transparent; display: block; padding: 0; overflow: visible; z-index: 40; }
 .popover-layer > .popover-card { position: fixed; }
 .dialog.popover-card { width: 340px; padding: 12px 14px; border-radius: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / .3); }
 .dialog.popover-card h2 { font-size: 13px; margin: 0 0 2px; }

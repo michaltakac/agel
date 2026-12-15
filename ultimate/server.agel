@@ -399,7 +399,9 @@
   (if (= name "onboard") (start-onboarding)
   (if (= name "dialog") (set-page page 'dialog (or2 (arg body "name") ""))
   (if (= name "getready") (let ((m (or2 (arg body "model") "")))
-                           (if (arg body "provider") (choose! "provider" (arg body "provider")) (choose! "provider" (model-provider m)))
+                           ;; the form also carries each key row's hidden provider field: the
+                           ;; chosen model names its provider, and only a post without a model may
+                           (if (if (arg body "provider") (nil? (arg body "model")) #f) (choose! "provider" (arg body "provider")) (choose! "provider" (model-provider m)))
                            (choose! "model" (model-id m))
                                  (choose! "ready-done" #t) (apply-choices) (set-page page 'dialog "")
                                  (if (choice "onboarded" #f) nil (start-onboarding)))
