@@ -1156,6 +1156,9 @@
       nil)
   *claude-installed*))
 
+;; A catalogue provider without a key yet is folded away, so the model
+;; choice and Continue stay close to the subscriptions.
+(def getready-folded? (fn (g) (if (prov-catalog? (car g)) (not (car ((fourth g)))) #f)))
 (def render-getready (fn ()
   (let ((groups (filter (fn (g) (not (= (car g) "scripted"))) *model-groups*)))
     (let ((ready (find-first (fn (g) (car ((fourth g)))) groups)))
@@ -1163,7 +1166,10 @@
                  "<div class=\"wordmark\">ULTIMATE</div><h2>Get ready</h2><div class=\"muted\">Two steps and Ultimate can start working in this folder.</div>"
                  "<div class=\"steps-box\"><div class=\"row\"><span class=\"" (if ready "ok" "warn") "\">" (if ready "✓" "!") "</span><span class=\"t\">Connect a model provider"
                  "<small>Use a subscription you have (Claude, ChatGPT, GitHub Copilot), an API key or a local model.</small></span></div>"
-                 (str (map-list login-row groups))
+                 (let ((more (filter getready-folded? groups)))
+                   (str (list (str (map-list login-row (filter (fn (g) (not (getready-folded? g))) groups)))
+                              (if (empty? more) ""
+                                  (str (list "<details class=\"more-providers\"><summary>API-key providers · " (count more) "</summary>" (str (map-list login-row more)) "</details>"))))))
                  "<div class=\"row\"><span class=\"" (if ready "ok" "warn") "\">" (if ready "✓" "·") "</span><span class=\"t\">Choose a model<small>@ultimate, new conversations and branches start on it.</small></span>"
                  (model-select "model" (if (= *provider* "claude-code") *model* (model-value *provider* *model*)) nil) "</div></div>"
                  "<div style=\"display:flex;justify-content:flex-end\"><button class=\"btn primary\">Continue</button></div></form></div>"))))))

@@ -167,7 +167,7 @@
                                                (conv-field id 'turns) 0))
                                   (conv-ids)))))
         (let ((reply (nth (get *script* key) given)))
-          (if (nil? reply) "(the script has no more replies)"
+          (if (nil? reply) (if (option "--script") "(the script has no more replies)" "No model is chosen yet. Open Get ready (the command palette, then \"Get ready…\"), pick a model and press Continue.")
               (if (= reply "@follow") (follow-last-call c)
                   (if (starts-with? reply "@rate-limit-then:") (rate-limit-once c given (text-after reply "@rate-limit-then:"))
                       (if (starts-with? reply "@error-then:") (error-once c given (text-after reply "@error-then:"))
