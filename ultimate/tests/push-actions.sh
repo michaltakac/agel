@@ -45,6 +45,9 @@ curl -s -o /dev/null -H 'Content-Type: application/json' -d '{"key": "ext:push",
 send "Ship?"
 n=0; until curl -s "$url/api/push-latest" | grep -q '"approve":true'; do n=$((n + 1)); [ $n -lt 300 ] || fail "no question push: $(curl -s "$url/api/push-latest")"; sleep 0.05; done
 m=$(curl -s "$url/api/push-latest")
+# a dashboard poll while a question is open names it, and does not fail
+expect "$(curl -s "$url/api/status")" '"first":{"text":"' "the open question in /api/status"
+expect "$(curl -s "$url/api/status")" 'Ship it?' "its text"
 expect "$m" '"reply":true' "Reply on a question"
 expect "$m" '"path":"/?surface=inbox&item=q:' "tapping opens the Inbox item"
 call=$(printf '%s' "$m" | sed -n 's/.*"call":"\([^"]*\)".*/\1/p')

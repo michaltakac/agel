@@ -35,7 +35,7 @@
       (fields (dict "at" (clock/epoch-ms) "generation" (or2 (text->int (or2 (option "--generation") "")) 1)
                     "project" *project* "url" *url* "host" (host-name) "model" *model* "provider" *provider*
                     "questions" (dict "count" (count qs)
-                                      "first" (if (empty? qs) nil (let ((q (car qs))) (dict "text" (clip (inbox-row-text (dict 'question q 'tag "question" 'conv (car q))) 200) "conversation" (car q) "message" (second q)))))
+                                      "first" (if (empty? qs) nil (let ((q (car qs))) (dict "text" (clip (text/join (filter (fn (t) (not (= t ""))) (inbox-row-text (dict 'question q 'tag "question" 'conv (car q)))) " · ") 200) "conversation" (car q) "message" (second q)))))
                     "waiting" (count (inbox-entries))
                     "busy" (count (filter tree-busy? (lineage-heads)))
                     "idle" (count (filter (fn (c) (if (= (conv-field c 'kind) 'branch) (if (= (conv-field c 'status) 'concluded) #f (not (tree-busy? c))) #f)) (conv-ids)))
