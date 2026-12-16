@@ -1,4 +1,4 @@
-; Ultimate in Agel — the forest of conversation trees.
+; UltimateAgel — the forest of conversation trees.
 ;
 ; Conversation 1 is the project's root: it runs no turns and keeps the
 ; project memory and the tally (one line per branch, landing and note).

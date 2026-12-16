@@ -1,4 +1,4 @@
-; Ultimate in Agel: journal costs. Loaded after the core's files:
+; UltimateAgel: journal costs. Loaded after the core's files:
 ;   host $(sed 's|^|ultimate/|' ultimate/manifest) bench/ultimate-journal.agel -- HOME_DIR N
 ; Appends N user entries (about 200 bytes each, one fsync per record) to a
 ; fresh journal at HOME_DIR/journal.agel, then replays it. Prints JSON.

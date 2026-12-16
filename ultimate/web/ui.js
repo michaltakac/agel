@@ -1,4 +1,4 @@
-// Ultimate in Agel: the browser side. It holds no application logic. The
+// UltimateAgel: the browser side. It holds no application logic. The
 // Agel server renders every piece of HTML; this file only
 //   - applies the server's patches from one event stream (replace, inner,
 //     append, remove, title, url, toast),

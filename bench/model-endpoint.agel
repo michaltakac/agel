@@ -14,7 +14,7 @@
 ;   MODE bash  a turn that follows a user message runs one shell command
 ;              (`true`), the next turn answers "Done."
 ; A client that sends "tools" (Pi) gets an OpenAI tool call; one that does
-; not (Ultimate in Agel) gets a ```call block in the text. Usage is sent in
+; not (UltimateAgel) gets a ```call block in the text. Usage is sent in
 ; the last chunk: prompt tokens estimated as bytes / 4.
 
 (def *mode* "text")
@@ -47,7 +47,7 @@
   (let ((last (last (get body "messages"))))
     (if (= (get last "role") "tool") #t
         (let ((text (message-text last)))
-          ; Ultimate in Agel sends one user message: the transcript.
+          ; UltimateAgel sends one user message: the transcript.
           (let ((result (text/find-last text "\n[result ")) (user (text/find-last text "\n[user]")))
             (if result (if user (< user result) #t) #f)))))))
 

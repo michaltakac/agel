@@ -119,7 +119,7 @@ jobs:
       - run: cargo clippy --manifest-path boot/kernel/Cargo.toml --target riscv64imac-unknown-none-elf --features isolated-repl -- -D warnings
 
   ultimate:
-    # Ultimate in Agel on the Rust host: unit checks, the event words, the
+    # UltimateAgel on the Rust host: unit checks, the event words, the
     # end-to-end scenario, crash and torn-journal recovery, core swap with
     # rollback, and the web server over HTTP.
     runs-on: ubuntu-latest

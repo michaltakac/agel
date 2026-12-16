@@ -1,4 +1,4 @@
-; Ultimate in Agel — the supervisor: core swap with rollback.
+; UltimateAgel — the supervisor: core swap with rollback.
 ;
 ; Loaded after the core's files (so it can use them), it runs the core as a
 ; child process with the same arguments. The core exits 75 to ask for a

@@ -1,4 +1,4 @@
-; Ultimate in Agel — JSON.
+; UltimateAgel — JSON.
 ;
 ; Objects read as maps with text keys, arrays as lists (an empty array is
 ; nil), integers as integers and other numbers as their text. Strings scan

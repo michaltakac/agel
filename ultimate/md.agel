@@ -1,4 +1,4 @@
-; Ultimate in Agel — Markdown to HTML for replies, notes and reports.
+; UltimateAgel — Markdown to HTML for replies, notes and reports.
 ;
 ; The subset models write: ATX headings, paragraphs, bullet and numbered
 ; lists (nested by indentation), fenced code, block quotes, pipe tables,

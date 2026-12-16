@@ -392,7 +392,7 @@ printf '\\n%s\\n' \"$manifest\"
             (verdict (fn (r) (if (= (get r 'code) 0) nil (if (= (get r 'code) 3) "integrity check failed" (clip (get r 'err) 200))))))
         ; the original's format: raw nonce|ciphertext|tag, AES-256-GCM
         (let ((gcm (fn (name aad out) (or2 (fetch name) (verdict (proc/run (list "perl" (gcm-script) "dec" k aad (path-join dir "obj") out) nil nil 300000)))))
-              ; Ultimate in Agel's earlier format: base64 of iv|ct|tag, AES-CTR and HMAC
+              ; UltimateAgel's earlier format: base64 of iv|ct|tag, AES-CTR and HMAC
               (legacy (fn (name aad out) (or2 (fetch name) (verdict (proc/run (list "sh" (path-join dir "seal.sh") "dec" (car keys) (second keys) aad (path-join dir "obj") out) nil nil 300000))))))
           (let ((m-file (path-join dir "manifest.json")))
             (let ((format (if (nil? (gcm "manifest" (cat id ":manifest:0:last") m-file)) 'gcm
@@ -436,7 +436,7 @@ printf '\\n%s\\n' \"$manifest\"
                       (bytes (text->int (text/trim (get (proc/run (list "sh" "-c" (str (list "wc -c < " (sh-quote out)))) nil nil 5000) 'out)))))
                   (if (if (= sha (get part "sha256")) (= bytes (get part "bytes")) #f) nil
                       (cat kind ": integrity check failed (the parts do not match the manifest)"))))))))))
-; a backup in Ultimate in Agel's earlier format (journal as db.tar.gz)
+; a backup in UltimateAgel's earlier format (journal as db.tar.gz)
 (def restore-legacy (fn (legacy dir id m key)
   (let ((db-err (restore-part legacy dir id "db" (get m "database") (path-join dir "db.tar.gz")))
         (bundle-err (if (get-or m "bundle" nil) (restore-part legacy dir id "bundle" (get m "bundle") (path-join dir "branches.bundle")) nil)))

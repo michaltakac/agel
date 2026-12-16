@@ -1,5 +1,5 @@
 #!/bin/sh
-# ShowMe end to end with a scripted model: Ultimate in Agel (Rust host, Nim
+# ShowMe end to end with a scripted model: UltimateAgel (Rust host, Nim
 # host) and the TypeScript Ultimate each start a preview, ask about it,
 # rewrite the brief, record a two-step route (press a control, expect
 # another) and verify it by replaying it in headless Chromium:

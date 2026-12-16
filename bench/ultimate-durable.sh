@@ -1,5 +1,5 @@
 #!/bin/sh
-# Ultimate in Agel's conversations in the original's database: each host
+# UltimateAgel's conversations in the original's database: each host
 # runs two turns (one with a shell call) against the scripted endpoint,
 # exports its home as pi-durable SQLite (ultimate export-durable), and
 # the export is checked with sqlite3, then imported into an empty home

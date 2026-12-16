@@ -1,4 +1,4 @@
-; Ultimate in Agel — how extensions plug in.
+; UltimateAgel — how extensions plug in.
 ;
 ; An extension is a file in the manifest that registers what it adds:
 ;

@@ -28,7 +28,7 @@ It needs Nim 2.x (`brew install nim`). The binary is not committed.
 contract](../../docs/host-contract.md): files, processes, clock, text search,
 read/print/eval, and the event words (sockets, background processes and
 `io/wait`, on non-blocking descriptors and `poll` in one thread), under the same names and with the same answers as the
-Rust `agel-host`. [Ultimate in Agel](../../docs/ultimate-in-agel.md) runs on
+Rust `agel-host`. [UltimateAgel](../../docs/ultimate-in-agel.md) runs on
 it, and every one of its suites passes here:
 
 ```sh

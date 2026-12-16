@@ -1,6 +1,6 @@
 ; Durable export: this home's conversations as the original's pi-durable
 ; SQLite database (state.sqlite, schema version 3), so the TypeScript
-; Ultimate can open what Ultimate in Agel wrote.
+; Ultimate can open what UltimateAgel wrote.
 ;
 ;   ultimate/ultimate export-durable <out.sqlite> [--project <dir>] [--home <dir>]
 ;

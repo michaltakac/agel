@@ -1,4 +1,4 @@
-; Ultimate in Agel — the web UI, rendered as HTML on the server.
+; UltimateAgel — the web UI, rendered as HTML on the server.
 ;
 ; The page has the original's regions: top bar, sidebar (the forest),
 ; the conversation (header, transcript, live status, composer), the right

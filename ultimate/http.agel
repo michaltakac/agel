@@ -1,4 +1,4 @@
-; Ultimate in Agel — HTTP/1.1 on the host's event words.
+; UltimateAgel — HTTP/1.1 on the host's event words.
 ;
 ; Enough of HTTP for a browser on the same machine: requests with
 ; Content-Length bodies on keep-alive connections, plain responses, and

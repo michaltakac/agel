@@ -1,4 +1,4 @@
-; Ultimate in Agel — the built-ins the UI is made of.
+; UltimateAgel — the built-ins the UI is made of.
 ;
 ; Each is a few record kinds (journaled, so they survive restarts and core
 ; swaps), a tool when the agent drives it, and actions the web UI calls:

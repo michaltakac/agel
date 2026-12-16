@@ -1,5 +1,5 @@
 #!/bin/sh
-# Ultimate in Agel (Rust host, Nim host) against the TypeScript Ultimate,
+# UltimateAgel (Rust host, Nim host) against the TypeScript Ultimate,
 # each started fresh with its web server, all talking to the same scripted
 # OpenAI-compatible endpoint (bench/model-endpoint.agel):
 #

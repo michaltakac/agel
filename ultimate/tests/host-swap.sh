@@ -46,7 +46,7 @@ case "$host" in
     built="$work/home/hosts/1/agel-host" ;;
 esac
 grep -q "$from" "$file" || { echo "host-swap ($kind): the multiply line moved; update the test"; exit 1; }
-printf "printf '\\n%s rebuilt by Ultimate in Agel\\n' >> '%s'\n" "$comment" "$file" > "$work/edits/edit.sh"
+printf "printf '\\n%s rebuilt by UltimateAgel\\n' >> '%s'\n" "$comment" "$file" > "$work/edits/edit.sh"
 printf "cp '%s' '%s.right' && sed 's/%s/%s/' '%s.right' > '%s'\n" "$file" "$file" "$from" "$to" "$file" "$file" > "$work/edits/wrong.sh"
 printf "mv '%s.right' '%s'\n" "$file" "$file" > "$work/edits/undo.sh"
 printf "printf 'this does not build(\\n' >> '%s'\n" "$file" > "$work/edits/broken.sh"

@@ -1,4 +1,4 @@
-; Ultimate in Agel — the coding tools.
+; UltimateAgel — the coding tools.
 ;
 ; A tool is a map: 'run (fn (ctx args) -> (output error?)), 'safe (whether a
 ; rerun after a crash is harmless) and 'doc (its line in the system prompt).

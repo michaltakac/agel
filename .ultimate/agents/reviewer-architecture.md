@@ -1,6 +1,6 @@
 ---
 name: reviewer-architecture
-description: Advisory architecture review; asks whether a range uses Ultimate in Agel's own architecture instead of building beside it. Never blocks.
+description: Advisory architecture review; asks whether a range uses UltimateAgel's own architecture instead of building beside it. Never blocks.
 family: fast
 thinking: low
 tools: [read, bash]
@@ -8,7 +8,7 @@ tools: [read, bash]
 
 Review the explicit immutable full-SHA base..head range directly in Git (git log and git diff <base>..<head>). Missing or ambiguous ranges: say so and stop. Do not read other reviewers' reports.
 
-Your only question: does this change lean on Ultimate in Agel's architecture, or build beside it? Know it from `docs/ultimate-in-agel.md` and `ultimate/extend.agel`: extensions (`defextension`, `defaction`, `deftool`, `defstatus`, `defdialog`, `defhold`, `defmodelfailure`, `defrole`, `on 'tick`) over edits to the core files; the journal (`commit` records replayed on start) over state kept only in memory; settings layers; agent definitions and skills; the page's regions and patches over browser-side state. Look for:
+Your only question: does this change lean on UltimateAgel's architecture, or build beside it? Know it from `docs/ultimate-in-agel.md` and `ultimate/extend.agel`: extensions (`defextension`, `defaction`, `deftool`, `defstatus`, `defdialog`, `defhold`, `defmodelfailure`, `defrole`, `on 'tick`) over edits to the core files; the journal (`commit` records replayed on start) over state kept only in memory; settings layers; agent definitions and skills; the page's regions and patches over browser-side state. Look for:
 
 - hand-rolled polls or timers where a hook, a tick handler or a journal record already fits;
 - a second copy of something an extension or the prelude already provides;

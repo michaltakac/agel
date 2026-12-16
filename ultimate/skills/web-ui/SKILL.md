@@ -1,6 +1,6 @@
 ---
 name: web-ui
-description: Write or review the web UI of Ultimate in Agel (server-rendered HTML in web.agel, diffs.agel and extensions, with web/ui.js and web/ui.css in the browser). Use before changing any markup, popover, card, surface or client script, so it keeps matching the TypeScript Ultimate.
+description: Write or review the web UI of UltimateAgel (server-rendered HTML in web.agel, diffs.agel and extensions, with web/ui.js and web/ui.css in the browser). Use before changing any markup, popover, card, surface or client script, so it keeps matching the TypeScript Ultimate.
 ---
 
 # The web UI

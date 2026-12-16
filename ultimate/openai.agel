@@ -1,4 +1,4 @@
-; Ultimate in Agel — a provider for OpenAI-compatible chat endpoints over
+; UltimateAgel — a provider for OpenAI-compatible chat endpoints over
 ; plain HTTP: local servers (llama.cpp, Ollama, LM Studio, vLLM) and the
 ; scripted endpoint the benchmarks use (bench/model-endpoint.agel).
 ; The host has no TLS, so hosted APIs need a local proxy.

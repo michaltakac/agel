@@ -1,4 +1,4 @@
-; Ultimate in Agel — workspaces and the lander.
+; UltimateAgel — workspaces and the lander.
 ;
 ; An isolated branch works in its own git worktree,
 ; <home>/worktrees/<id>, on branch ultimate/<id>. `(workspace submit

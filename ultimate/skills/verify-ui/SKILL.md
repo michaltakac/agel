@@ -1,6 +1,6 @@
 ---
 name: verify-ui
-description: Check a UI change in Ultimate in Agel by looking at it with the screenshot and browser tools, on a preview of your checkout. Use after changing anything a person sees (web.agel, diffs.agel, web/ui.js, web/ui.css, an extension's markup) and before reporting it done or asking for approval.
+description: Check a UI change in UltimateAgel by looking at it with the screenshot and browser tools, on a preview of your checkout. Use after changing anything a person sees (web.agel, diffs.agel, web/ui.js, web/ui.css, an extension's markup) and before reporting it done or asking for approval.
 ---
 
 # Look at the change
