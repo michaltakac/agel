@@ -159,16 +159,85 @@
     (if (nil? p) ""
         (str (list (if (< 0 (car p)) (str (list "<span role=\"link\" href=\"?surface=review&conversation=" c "\" data-nav data-row-commits class=\"shrink-0 hover:text-foreground\">" (car p) (if (= (car p) 1) " commit" " commits") "</span>")) "")
                    (if (< 0 (second p)) (str (list "<span role=\"link\" href=\"?surface=review&conversation=" c "\" data-nav data-row-edits class=\"shrink-0 text-diff-add hover:text-foreground\">+ " (second p) (if (= (second p) 1) " edit" " edits") "</span>")) "")))))))
-;; Subagents under the branch that started them, one indent per depth: mark,
-;; role, #id, state.
+;; ---- agents at work, as the original's sidebar shows them
+;; A state is (word tone dot): the word under a row, its colour, and the
+;; status dot. Working pulses in brand, waits are amber, done is green,
+;; failed is red (the original's useBranchState and appearance).
+(def tone-classes (dict 'brand "text-brand" 'success "text-success" 'amber "text-amber-700 dark:text-amber-300" 'error "text-error" 'warning "text-warning" 'muted "text-muted-foreground/70"))
+(def dot-classes (dict 'working "animate-pulse-dot bg-brand" 'waiting "bg-amber-400" 'done "bg-success" 'failed "bg-error" 'idle "bg-muted-foreground/40"))
+(def model-failed? (fn (c)
+  (let ((l (last-entry c)))
+    (if l (if (= (entry-role l) 'system) (starts-with? (text-of (car (entry-payload l))) "The model failed") #f) #f))))
+(def descendants (fn (c) (fold (fn (acc k) (append acc (cons k (descendants k)))) nil (children-of c))))
+(def busy-below (fn (c) (filter busy? (descendants c))))
+(def submission-of (fn (c) (find-first (fn (x) (= (get x 'conv) c)) (reverse (map-vals (st 'subs))))))
+(def agent-state (fn (c)
+  (let ((sub (submission-of c)) (below (busy-below c)) (status (conv-field c 'status)))
+    (if (waiting-on-user c) (list "waits on you" 'amber 'waiting)
+    (if (if sub (= (get sub 'state) 'queued) #f) (list "landing" 'success 'working)
+    (if (member? status (list 'landed 'landed-open)) (list "landed" 'success 'done)
+    (if (model-failed? c) (list "failed" 'error 'failed)
+    (if (busy? c) (list (or2 (phase-of c) "working") 'brand 'working)
+    (if (some? below)
+        (if (any? (fn (k) (starts-with? (or2 (conv-field k 'agent) "") "review")) below)
+            (list "reviewing" 'brand 'working)
+            (list (if (= (count below) 1) "subagent working" (say (list (count below) " subagents working"))) 'brand 'working))
+;; a subagent that has answered and runs no more is done
+    (if (if (= status 'concluded) #t (if (= (conv-field c 'kind) 'subagent) (< 0 (or2 (conv-field c 'turns) 0)) #f)) (list "done" 'success 'done)
+        (list "idle" 'muted 'idle)))))))))))
+(def state-word (fn (st) (str (list "<span data-agent-state=\"" (e (car st)) "\" class=\"shrink-0 " (get tone-classes (second st)) "\">" (e (car st)) "</span>"))))
+(def state-dot (fn (st size) (str (list "<span aria-hidden=\"true\" class=\"inline-block shrink-0 rounded-full " size " " (get dot-classes (third st)) "\" data-dot=\"" (symbol->text (third st)) "\"></span>"))))
+
+;; The feature tag's colour, one of eight hues hashed from its text, so each
+;; line of work keeps its colour everywhere (the original's conversation-ref).
+(def tag-hue (fn (t) (rem-of (name-hash (lower-ascii t)) 8)))
+(def feature-tag (fn (feature)
+  (str (list "<span data-feature-tag class=\"tag-hue-" (tag-hue feature) " shrink-0 rounded px-1.5 font-sans text-[10px] leading-4\">" (e feature) "</span>"))))
+
+;; One line of numbers under a flight row: turns, calls, cost, workers, and
+;; how long it has been quiet while it works (amber after ten minutes).
+(def tool-calls-of (fn (c) (count (filter (fn (en) (= (entry-role en) 'tool)) (conv-field c 'entries)))))
+(def activity-line (fn (c st)
+  (let ((u (conv-field c 'usage)) (workers (count (busy-below c))) (quiet (let ((t (last-time c))) (if t (- (clock/epoch-ms) t) 0))))
+    (let ((parts (filter some? (list (let ((n (or2 (conv-field c 'turns) 0))) (if (< 0 n) (say (list n (if (= n 1) " turn" " turns"))) nil))
+                                     (let ((n (tool-calls-of c))) (if (< 0 n) (say (list n (if (= n 1) " call" " calls"))) nil))
+                                     (if (if u (< 0 (fifth u)) #f) (cat "$" (micro->dollars (fifth u))) nil)
+                                     (if (< 0 workers) (say (list "with " workers (if (= workers 1) " worker" " workers"))) nil)))))
+      (if (if (empty? parts) (not (= (third st) 'working)) #f) ""
+          (str (list "<span data-activity-line class=\"block truncate pl-[30px] pr-2 font-mono text-[10px] leading-4 text-muted-foreground/70\">" (e (text/join parts " · "))
+                     (if (if (= (third st) 'working) (< 60000 quiet) #f)
+                         (str (list (if (empty? parts) "" " · ") "<span class=\"" (if (< 600000 quiet) "text-amber-700 dark:text-amber-300" "") "\">quiet " (/ quiet 60000) "m</span>")) "")
+                     "</span>")))))))
+(def micro->dollars (fn (m) (let ((cents (/ (+ m 5000) 10000))) (say (list (/ cents 100) "." (let ((r (rem-of cents 100))) (if (< r 10) (cat "0" (int->text r)) (int->text r))))))))
+
+;; A subagent row: └, its status mark, role · model, #id, and its state word.
+;; At the first depth, finished subagents beyond the latest two fold into
+;; one "N earlier · done" line, so the working ones stay in sight.
+(def child-mark (fn (st)
+  (let ((d (third st)))
+    (if (= d 'working) "<span class=\"inline-flex size-3 shrink-0 items-center justify-center\"><span class=\"size-1.5 rounded-full animate-pulse-dot bg-brand\"></span></span>"
+    (if (= d 'done) "<span class=\"inline-flex size-3 shrink-0 items-center justify-center text-success\">✓</span>"
+    (if (= d 'failed) "<span class=\"inline-flex size-3 shrink-0 items-center justify-center text-error\">✗</span>"
+    (if (= d 'waiting) "<span class=\"inline-flex size-3 shrink-0 items-center justify-center text-amber-700 dark:text-amber-300\">?</span>"
+        "<span class=\"inline-flex size-3 shrink-0 items-center justify-center\"><span class=\"size-1.5 rounded-full bg-muted-foreground/40\"></span></span>")))))))
+(def child-row (fn (k depth page)
+  (let ((st (agent-state k)) (model (conv-model k)))
+    (str (list "<a" (nav-attrs k) " data-child-row=\"" k "\" class=\"mx-2 flex h-7 items-center gap-1.5 rounded-md pr-2 font-mono text-[10.5px] hover:bg-sidebar-accent/50" (if (= (get page 'view) k) " bg-sidebar-accent" "") "\" style=\"padding-left:" (+ 20 (* 12 depth)) "px\">"
+               "<span aria-hidden=\"true\" class=\"w-2 shrink-0 text-muted-foreground/40\">└</span>" (child-mark st)
+               "<span class=\"min-w-0 truncate text-foreground/85\">" (e (or2 (conv-field k 'agent) "subagent"))
+               (if (if model (not (= model "")) #f) (str (list "<span class=\"text-muted-foreground/70\"> · " (e model) "</span>")) "") "</span>"
+               "<span class=\"shrink-0 text-muted-foreground/60\">#" k "</span>"
+               "<span class=\"ml-auto shrink-0 text-[10px] " (get tone-classes (second st)) "\">" (e (car st)) "</span></a>"
+               (child-rows k (+ depth 1) page))))))
+(def child-done? (fn (k) (member? (third (agent-state k)) (list 'done 'failed))))
 (def child-rows (fn (c depth page)
-  (str (map-list (fn (k) (cat (str (list "<a" (nav-attrs k) " data-child-row=\"" k "\" class=\"mx-2 flex h-7 items-center gap-1.5 rounded-md pr-2 text-[12px] hover:bg-sidebar-accent/50" (if (= (get page 'view) k) " bg-sidebar-accent" "") "\" style=\"padding-left:" (+ 12 (* 14 depth)) "px\">"
-                                          (agent-mark (or2 (conv-field k 'agent) "") 'sm (presence-of k))
-                                          "<span class=\"truncate text-foreground/85\">" (e (or2 (conv-field k 'agent) "subagent")) "</span>"
-                                          "<span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">#" k "</span>"
-                                          "<span class=\"ml-auto shrink-0 font-mono text-[10px] text-muted-foreground\">" (child-state k) "</span></a>"))
-                              (child-rows k (+ depth 1) page)))
-                 (children-of c)))))
+  (let ((kids (children-of c)))
+    (if (< 1 depth) (str (map-list (fn (k) (child-row k depth page)) kids))
+        (let ((done (filter child-done? kids)))
+          (let ((folded (if (< 2 (count done)) (take done (- (count done) 2)) nil)))
+            (str (list (if (empty? folded) ""
+                           (str (list "<div data-folded-children class=\"mx-2 flex h-6 items-center gap-1.5 pr-2 font-mono text-[10px] text-muted-foreground/60\" style=\"padding-left:" (+ 20 (* 12 depth)) "px\"><span class=\"w-2 shrink-0 text-muted-foreground/40\">└</span>" (count folded) " earlier · done</div>")))
+                       (str (map-list (fn (k) (child-row k depth page)) (filter (fn (k) (not (member? k folded))) kids)))))))))))
 ;; Unread: a row with entries since the person last had it on screen.
 (def *seen-view* (dict))
 (def seen-count (fn (c) (choice (say (list "seen:" c)) 0)))
@@ -180,16 +249,22 @@
 
 ; a branch row carries its … menu (extensions/row-menu.agel) inside the row
 (def row-with-menu (fn (c row) (cat (text-slice row 0 (- (size row) 6)) (cat (row-menu-html c) "</div>"))))
+;; A line of work in flight: its status dot and title, then the feature
+;; tag, the state in its colour and the age, then commits and edits, then
+;; the numbers line; its subagents follow (child-rows).
 (def side-item (fn (c page)
-  (let ((feature (conv-field c 'sum-feature)) (summary (conv-field c 'sum-summary)) (activity (conv-field c 'sum-activity)) (s (conv-state c)))
-    (row-with-menu c (side-row c (agent-mark "branch" 'md (presence-of c))
-              (str (list (if (unread? c page) "<span data-unread title=\"New since you looked\" class=\"inline-block size-1.5 shrink-0 self-center rounded-full bg-brand\"></span>" "")
-                         (if feature (str (list "<span class=\"shrink-0 rounded-sm bg-muted px-1 font-mono text-[10px] text-muted-foreground\">" (e feature) "</span>")) "")
-                         "<span data-row-title class=\"truncate text-[13px] leading-5 font-semibold text-foreground\"" (if summary (attr "title" summary) "") ">" (e (conv-title c)) "</span>"
-                         "<span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">#" c "</span>"))
-              (str (list "<span class=\"min-w-0 truncate" (if (= s 'waits) " text-amber-700 dark:text-amber-300" "") "\">" (e (or2 activity (state-text c))) "</span>" (row-progress-html c)))
-              (age-span (last-time c)) (= (get page 'view) c))))))
-
+  (let ((feature (conv-field c 'sum-feature)) (summary (conv-field c 'sum-summary)) (activity (conv-field c 'sum-activity)) (st (agent-state c)))
+    (row-with-menu c
+      (str (list "<div data-ui=\"sidebar-row\" data-flight-row" (attr "data-conversation" c) " class=\"group relative mx-2 flex flex-col rounded-md py-1.5 transition-colors" (if (= (get page 'view) c) " bg-sidebar-accent\" data-selected=\"true\"" " hover:bg-sidebar-accent/50\"") ">"
+                 "<a" (nav-attrs c) (if activity (attr "title" activity) "") " class=\"flex min-w-0 flex-col gap-0.5 pr-7 pl-2 outline-none\">"
+                 "<span class=\"flex min-w-0 items-center gap-2\">" (state-dot st "size-1.5")
+                 (if (unread? c page) "<span data-unread title=\"New since you looked\" class=\"sr-only\">new</span>" "")
+                 "<span data-row-title class=\"truncate text-[12px] leading-5 " (if (unread? c page) "font-semibold text-foreground" "font-medium text-foreground/90") "\"" (if summary (attr "title" summary) "") ">" (e (conv-title c)) "</span>"
+                 "<span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/60\">#" c "</span></span>"
+                 "<span class=\"flex min-w-0 items-center gap-1.5 pl-3 font-mono text-[10px] leading-4\">" (if feature (feature-tag feature) "") (state-word st)
+                 (let ((t (last-time c))) (if t (str (list "<span class=\"ml-auto shrink-0 text-muted-foreground/60\">" (ago t) "</span>")) "")) "</span>"
+                 (let ((p (row-progress-html c))) (if (= p "") "" (str (list "<span class=\"flex min-w-0 items-center gap-2 pl-3 font-mono text-[10px] leading-4 text-muted-foreground\">" p "</span>"))))
+                 "</a>" (activity-line c st) "</div>"))))))
 
 (def side-section (fn (title items open)
   (if (empty? items) ""
@@ -213,10 +288,16 @@
       "<a href=\"?surface=memory\" data-nav title=\"Show Memory\" aria-label=\"Show the project memory\" class=\"group/project-toggle mr-1 flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring\">" (icon "chevron-right" "size-3.5 transition-transform") "</a>"
       "</div></div>"
       "<nav aria-label=\"Conversations\" class=\"flex flex-col gap-0.5\"><div class=\"mb-2 flex flex-col gap-0.5 border-b border-border/60 pb-2\">"
-      (side-row *standing* (agent-mark "ultimate" 'md (presence-of *standing*))
-                "<span data-ui=\"wordmark\" class=\"truncate font-sans text-[11.5px] leading-5 font-semibold tracking-[0.28em] text-brand\">ULTIMATE</span><span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">@ultimate</span>"
-                (str (list "<span" (attr "title" (state-text *standing*)) " class=\"min-w-0 truncate" (if (waiting-on-user *standing*) " text-amber-700 dark:text-amber-300" "") "\">" (e (state-text *standing*)) "</span>"))
-                (age-span (last-time *standing*)) (= view *standing*))
+      (let ((st (agent-state *standing*)))
+        (side-row *standing* (agent-mark "ultimate" 'md (let ((d (third st))) (if (= d 'working) 'working (if (= d 'waiting) 'waiting 'idle))))
+                  "<span data-ui=\"wordmark\" class=\"truncate font-sans text-[11.5px] leading-5 font-semibold tracking-[0.28em] text-brand\">ULTIMATE</span><span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">@ultimate</span>"
+                  (str (list "<span" (attr "title" (state-text *standing*)) " class=\"min-w-0 truncate " (get tone-classes (second st)) "\">" (e (car st)) "</span>"))
+                  (age-span (last-time *standing*)) (= view *standing*)))
+      (let ((kids (children-of *standing*)))
+        (if (empty? kids) ""
+            (str (list "<details data-standing-subagents class=\"ml-5\"" (if (any? busy? kids) " open" (if (< (count kids) 4) " open" "")) "><summary class=\"flex h-6 cursor-pointer list-none items-center gap-1 rounded-md px-1 font-mono text-[10.5px] text-muted-foreground hover:text-foreground\">" (icon "chevron-right" "size-3 transition-transform")
+                       "Sub-agents <span class=\"text-muted-foreground/60 tabular-nums\">· " (count kids) "</span></summary>"
+                       "<div class=\"ml-1 border-l border-border/60\">" (child-rows *standing* 0 page) "</div></details>"))))
       (if (empty? inbox) ""
           (str (list "<a href=\"?surface=inbox\" data-nav data-inbox-sidebar aria-label=\"Show Inbox\" class=\"shrink-0 justify-center rounded-md text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 mx-2 flex w-[calc(100%-1rem)] items-center gap-1.5 py-1.5 pr-2 pl-9 text-left font-normal focus-visible:ring-1 hover:bg-sidebar-accent/50\">" (icon "inbox" "size-3 shrink-0 text-amber-700 dark:text-amber-300")
                      "<span class=\"min-w-0 flex-1 truncate font-mono text-[10.5px] text-amber-700 dark:text-amber-300\">Inbox · " (count inbox) "</span>"
@@ -227,7 +308,7 @@
       "<span class=\"flex min-w-0 flex-1 flex-col\"><span class=\"flex min-w-0 items-baseline gap-1.5\"><span class=\"truncate text-[13px] leading-5 font-semibold text-foreground\">Lander</span><span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">@lander</span></span>"
       "<span class=\"flex w-full min-w-0 items-center gap-2 pr-5 font-mono text-[10px] leading-4 text-muted-foreground\"><span class=\"shrink-0\">" (if (< 0 queue) (say (list "landing · queue " queue)) "idle") "</span></span></span></span></div>"
       "</fieldset>"
-      (side-section "In flight" (map-list (fn (c) (cat (side-item c page) (child-rows c 1 page))) (filter (fn (c) (not (member? (conv-field c 'status) '(concluded)))) (branches))) #t)
+      (side-section "In flight" (map-list (fn (c) (cat (side-item c page) (child-rows c 1 page))) (filter (fn (c) (not (member? (conv-field c 'status) '(concluded landed)))) (branches))) #t)
       (side-section "Active automations"
                     (map-list (fn (a) (str (list "<span" (attr "title" (get a "name")) " class=\"shrink-0 items-center text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 group/row mx-2 flex h-7 min-w-0 justify-start gap-2 rounded-md pr-2 pl-2.5 text-left font-normal outline-none hover:bg-sidebar-accent/50 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset\">"
                                                  "<span class=\"pointer-events-none inline-block size-1.5 shrink-0 rounded-full " (if (automation-on? a) "bg-success" "bg-muted-foreground/40") "\"></span>"

@@ -1,0 +1,11 @@
+; Scripted replies for sidebar-agents.sh: @ultimate asks a reviewer, then
+; starts a branch whose coordinator runs a slow command.
+(ultimate
+  "Asking a reviewer.\n```call\n(subagent \"reviewer\" \"Review a.txt.\")\n```"
+  "Branching.\n```call\n(branch \"Write b.txt.\" \"Monthly report\" #t)\n```"
+  "Started the branch.")
+(coordinator
+  "Writing.\n```call\n(bash \"sleep 4; echo b > b.txt\")\n```"
+  "Wrote b.txt.")
+(reviewer
+  "a.txt looks fine.")

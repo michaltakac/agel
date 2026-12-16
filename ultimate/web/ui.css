@@ -245,3 +245,21 @@ details[open] > summary > .lucide-chevron-right { rotate: 90deg; }
 .shell:has(> #panel[hidden]) { grid-template-columns: var(--sidebar-width) 1fr 0; }
 .shell:has(> #panel[hidden]):has(> #sidebar[hidden]), .shell.no-sidebar:has(> #panel[hidden]) { grid-template-columns: 0 1fr 0; }
 #panel[hidden] { display: none; }
+
+/* Agents at work in the sidebar (the original's sidebar): feature tags in
+   eight hashed hues, sub-agent folds. */
+.pr-7 { padding-right: 1.75rem; }
+[data-standing-subagents] > summary { list-style: none; }
+[data-standing-subagents] > summary::-webkit-details-marker { display: none; }
+.tag-hue-0 { background: oklch(68% .14 230 / .15); color: oklch(48% .13 230); }
+.tag-hue-1 { background: oklch(70% .12 185 / .15); color: oklch(48% .1 185); }
+.tag-hue-2 { background: oklch(70% .15 155 / .15); color: oklch(48% .12 155); }
+.tag-hue-3 { background: oklch(78% .16 80 / .17); color: oklch(52% .12 70); }
+.tag-hue-4 { background: oklch(72% .17 50 / .15); color: oklch(52% .15 45); }
+.tag-hue-5 { background: oklch(66% .2 15 / .15); color: oklch(50% .18 15); }
+.tag-hue-6 { background: oklch(62% .2 295 / .15); color: oklch(48% .2 295); }
+.tag-hue-7 { background: oklch(60% .19 275 / .15); color: oklch(46% .18 275); }
+.dark .tag-hue-0 { color: oklch(83% .1 230); } .dark .tag-hue-1 { color: oklch(84% .09 185); }
+.dark .tag-hue-2 { color: oklch(84% .12 155); } .dark .tag-hue-3 { color: oklch(87% .12 85); }
+.dark .tag-hue-4 { color: oklch(83% .12 55); } .dark .tag-hue-5 { color: oklch(81% .12 15); }
+.dark .tag-hue-6 { color: oklch(80% .13 295); } .dark .tag-hue-7 { color: oklch(79% .12 275); }
