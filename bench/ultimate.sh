@@ -1,5 +1,5 @@
 #!/bin/sh
-# Measure Ultimate in Agel on one host: journal commit and replay at 1k and
+# Measure UltimateAgel on one host: journal commit and replay at 1k and
 # 10k entries, boot on a 10k journal, per-turn harness overhead on the
 # scripted provider, and peak memory. Prints one JSON object per line.
 #   sh bench/ultimate.sh                         # Rust host

@@ -1,4 +1,4 @@
-; Reflection: Ultimate in Agel describing itself while it runs, and the
+; Reflection: UltimateAgel describing itself while it runs, and the
 ; language gate that checks every layer under it.
 ;
 ; The layers, top to bottom, each with what checks a change to it:
@@ -90,7 +90,7 @@
 (def reflect-overview (fn ()
   (let ((src (lang-source)) (kind (lang-host-kind)))
     (str (list
-      "Ultimate in Agel, running on the " kind " seed (" (text/join (lang-host-argv) " ") "), host " (host-generation) ".\n"
+      "UltimateAgel, running on the " kind " seed (" (text/join (lang-host-argv) " ") "), host " (host-generation) ".\n"
       "Core: " (count (core-manifest-files)) " files in " *clone-dir* " (manifest order); journal " *journal* ", " (count (conv-ids)) " conversations.\n"
       "Language source: " src "\n\n"
       "Layers, and what checks a change:\n"

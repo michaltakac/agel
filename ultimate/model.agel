@@ -1,4 +1,4 @@
-; Ultimate in Agel — prompts, model providers and tool-call parsing.
+; UltimateAgel — prompts, model providers and tool-call parsing.
 ;
 ; A model sees one system prompt (fixed per conversation, so a provider's
 ; prompt cache stays valid) and the conversation rendered as text. It asks
@@ -50,7 +50,7 @@
 (def system-prompt (fn (c)
   (let ((agent (agent-def (conv-field c 'agent))))
     (str (list
-      "<identity>\nYou are " (get agent "name") ", an agent of Ultimate in Agel, a coding agent that runs on the Agel "
+      "<identity>\nYou are " (get agent "name") ", an agent of UltimateAgel, a coding agent that runs on the Agel "
       "language. You are conversation #" c " (" (symbol->text (conv-field c 'kind)) ") in project "
       (basename *project*) ".\n</identity>\n\n"
       (if (native-claude? c)

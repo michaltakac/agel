@@ -1,4 +1,4 @@
-; Ultimate in Agel — the entry point.
+; UltimateAgel — the entry point.
 ;
 ;   web [--port N] [--no-open] [options]   the browser UI (server.agel)
 ;   serve [options]        talk to @ultimate on standard input

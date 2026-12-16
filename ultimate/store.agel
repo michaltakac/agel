@@ -1,4 +1,4 @@
-; Ultimate in Agel — the durable store.
+; UltimateAgel — the durable store.
 ;
 ; Pi Durable's rule, kept here: every change is committed before anything
 ; shows it. A change is a record, a list `(kind field...)`. `commit` gives it

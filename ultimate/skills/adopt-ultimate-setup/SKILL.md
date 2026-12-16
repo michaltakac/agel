@@ -1,11 +1,11 @@
 ---
 name: adopt-ultimate-setup
-description: Tour how Agel's own repository configures Ultimate in Agel (project model families, a coordinator family, a review team of three reviewers, a lander that runs checks, worktree setup) and adopt the chosen pieces into the current project's .ultimate/, adapted. Use in the onboarding project setup, or when someone asks how Ultimate is set up, wants a review team "like Ultimate's", or wants to copy its setup.
+description: Tour how Agel's own repository configures UltimateAgel (project model families, a coordinator family, a review team of three reviewers, a lander that runs checks, worktree setup) and adopt the chosen pieces into the current project's .ultimate/, adapted. Use in the onboarding project setup, or when someone asks how Ultimate is set up, wants a review team "like Ultimate's", or wants to copy its setup.
 ---
 
 # Adopt Ultimate's own setup
 
-Agel's repository is built with Ultimate in Agel, and its `.ultimate/` is a working example of a project setup. This
+Agel's repository is built with UltimateAgel, and its `.ultimate/` is a working example of a project setup. This
 skill shows it to the user and copies the pieces they pick into their project, rewritten for that project. The paths
 below are relative to the Agel repository, the parent of the Ultimate clone (`../..` from this skill); read the live
 files each time, never from memory, since they change.

@@ -1,4 +1,4 @@
-; Ultimate in Agel — prelude.
+; UltimateAgel — prelude.
 ;
 ; List, map and text helpers in plain core Agel: no macros, no modules, so
 ; both hosts (crates/agel-host and seeds/nim) run every file unchanged.

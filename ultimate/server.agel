@@ -1,4 +1,4 @@
-; Ultimate in Agel — the web server: one event loop for the browser, the
+; UltimateAgel — the web server: one event loop for the browser, the
 ; models and the tools.
 ;
 ;   ultimate web [--port N] [--no-open] [options]

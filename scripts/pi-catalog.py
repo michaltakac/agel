@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes ultimate/catalog-data.agel from an installed pi-ai: the API-key
-providers Ultimate in Agel runs (extensions/providers.agel), their keys'
+providers UltimateAgel runs (extensions/providers.agel), their keys'
 environment names, API base URLs and models with prices.
 
     python3 scripts/pi-catalog.py PATH/node_modules/@earendil-works/pi-ai/dist

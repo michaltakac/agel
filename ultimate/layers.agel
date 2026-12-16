@@ -1,4 +1,4 @@
-; Ultimate in Agel — layers, settings, agents and skills.
+; UltimateAgel — layers, settings, agents and skills.
 ;
 ; Lookup order is the clone, then the user's directory, then the project's
 ; `.ultimate/` (only once the project is trusted, since its pieces run code);

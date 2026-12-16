@@ -4,7 +4,7 @@
 ;   agel-host ultimate/prelude.agel ultimate/json.agel ultimate/http.agel \
 ;     bench/web-client.agel -- URL KIND TURNS [MESSAGE]
 ;
-; KIND agel: Ultimate in Agel (POST /api/submit, GET /api/state)
+; KIND agel: UltimateAgel (POST /api/submit, GET /api/state)
 ; KIND ref:  the TypeScript Ultimate (see ref-* below)
 ; A turn is timed from sending the message until the server reports the
 ; conversation idle again with the reply in it.
@@ -77,7 +77,7 @@
   (let ((times (map-list (fn (i) (timed (fn () (get-path base "/")))) (range 0 n))))
     (dict "pageMedianUs" (median times) "pageP90Us" (p90 times)))))
 
-; ---- turns, Ultimate in Agel
+; ---- turns, UltimateAgel
 
 (def agel-state (fn (base) (json-parse (third (get-path base "/api/state")))))
 (def agel-entries (fn (st) (get (find-first (fn (c) (= (get c "id") 2)) (get st "conversations")) "entries")))

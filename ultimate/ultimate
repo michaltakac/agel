@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs Ultimate in Agel on an Agel host.
+# Runs UltimateAgel on an Agel host.
 #   AGEL_HOST   the host command (default: the Rust host, target/release/agel-host);
 #               for the Nim seed: AGEL_HOST="seeds/nim/agel host"
 #   ultimate/ultimate serve --project ~/code/app --provider claude-code

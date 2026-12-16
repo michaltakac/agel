@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs Ultimate in Agel under its supervisor (core swap with rollback).
+# Runs UltimateAgel under its supervisor (core swap with rollback).
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
 host=${AGEL_HOST:-$root/target/release/agel-host}

@@ -1,4 +1,4 @@
-; Ultimate in Agel — the turn loop and the scheduler.
+; UltimateAgel — the turn loop and the scheduler.
 ;
 ; A conversation advances in steps. A step either answers the next
 ; unanswered tool call of its last model reply, or, when the conversation

@@ -1,11 +1,11 @@
 ---
 name: agel-harness
-description: Find your way in the harness of Ultimate in Agel (the journal, conversations, the agent loop, branches and the lander, model providers, replay, compaction, reload and restart) and in how it maps onto the TypeScript Ultimate's Pi Durable. Use before working on the harness, persistence, child conversations, hooks, replay or the hosts.
+description: Find your way in the harness of UltimateAgel (the journal, conversations, the agent loop, branches and the lander, model providers, replay, compaction, reload and restart) and in how it maps onto the TypeScript Ultimate's Pi Durable. Use before working on the harness, persistence, child conversations, hooks, replay or the hosts.
 ---
 
 # The harness
 
-Ultimate in Agel is plain Agel on one of two hosts: Rust (`crates/agel-host`) or Nim (`seeds/nim`), through
+UltimateAgel is plain Agel on one of two hosts: Rust (`crates/agel-host`) or Nim (`seeds/nim`), through
 `docs/host-contract.md`. `docs/ultimate-in-agel.md` is the map and the record of what matches the original;
 `docs/roadmap.md` is the done/partial/open ledger. Read the section you need, not the whole file.
 

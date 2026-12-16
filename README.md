@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="#ultimate-a-coding-agent-written-in-agel">Ultimate</a> ·
+  <a href="#ultimateagel-a-coding-agent-written-in-agel">UltimateAgel</a> ·
   <a href="#language-ideas">Language ideas</a> ·
   <a href="#seeds-four-languages-one-agel">Seeds</a> ·
   <a href="#an-operating-system-for-agents">Agentic OS</a> ·
@@ -14,19 +14,19 @@
   <a href="#roadmap">Roadmap</a>
 </p>
 
-![Ultimate in Agel on the Rust host and on the Nim host, side by side, with branches, reviewers and their states in each sidebar](docs/images/ultimate-rust-nim.jpg)
+![UltimateAgel on the Rust host and on the Nim host, side by side, with branches, reviewers and their states in each sidebar](docs/images/ultimate-rust-nim.jpg)
 
-<p align="center"><sub>The same Ultimate on two independent Agel hosts, Rust on the left and Nim on the right, building two features in parallel branches with reviewer agents.</sub></p>
+<p align="center"><sub>The same UltimateAgel on two independent Agel hosts, Rust on the left and Nim on the right, building two features in parallel branches with reviewer agents.</sub></p>
 
 Agel is a small Lisp whose programs are agents: isolated heaps, typed messages, explicit permissions and a journal of everything they did. An agent can read its own source, change it, test the change and switch to it without stopping. Every change is checked before it goes live, and the previous version stays available to roll back to.
 
-## Ultimate: a coding agent written in Agel
+## UltimateAgel: a coding agent written in Agel
 
-[Ultimate](https://github.com/HazAT/ultimate) is a TypeScript coding-agent harness. `ultimate/` rewrites it in Agel, browser UI included, and runs it on either Agel host. Node is not involved.
+[Ultimate](https://github.com/HazAT/ultimate) is a TypeScript coding-agent harness. UltimateAgel (`ultimate/`) rewrites it in Agel, browser UI included, and runs on either Agel host. Node is not involved.
 
 You talk to it in plain English. These requests come from the launch recording, run on both hosts with Claude through a Claude subscription:
 
-| You say | Ultimate does |
+| You say | UltimateAgel does |
 | --- | --- |
 | "The tests in tinyledger fail. Find the bug, fix it, and show me they pass." | Reads the code, fixes `totals`, runs the tests and shows the passing run. |
 | "Grow tinyledger with a small team working in parallel: one agent adds a monthly report command, another adds CSV export in its own module... land both when the tests pass." | Opens a branch per feature, each in its own git worktree with its own agents. A reviewer checks each branch, and the lander merges one at a time once the tests pass. |
@@ -34,7 +34,7 @@ You talk to it in plain English. These requests come from the launch recording, 
 | "When my to-do list is empty, say 'nothing to do'. Change yourself to do that right now, without restarting." | Edits its own `todo` tool, reloads that one definition after its self-test passes, and shows the new answer. |
 | "Add a small violet note at the bottom of your window. Commit it, have a reviewer check it, then restart into the new version." | Writes an extension for itself, gets it reviewed, and restarts through the supervisor, which self-tests the new core before swapping it in. |
 
-This is the extension Ultimate wrote for itself in that last request, on the Nim host:
+This is the extension UltimateAgel wrote for itself in that last request, on the Nim host:
 
 ```lisp
 ; signature: a small violet note in the status line at the bottom of the window.
@@ -42,9 +42,9 @@ This is the extension Ultimate wrote for itself in that last request, on the Nim
 (defstatus (fn () "<span style=\"color:#8b5cf6;font-size:0.85em\">∞ built by @ultimate</span>"))
 ```
 
-![Both Ultimates after restarting into versions they wrote themselves, with the violet note in each window](docs/images/ultimate-self-change.jpg)
+![Both UltimateAgel instances after restarting into versions they wrote themselves, with the violet note in each window](docs/images/ultimate-self-change.jpg)
 
-Ultimate in Agel has the original's conversation forest, journal, memory, tools, lander, inbox, review surface, multi-agent sidebar and more than 60 extensions. The extensions cover the Claude, ChatGPT and Copilot subscriptions, ACP agents, scripted headless Chrome, Web Push, cloud backups and ShowMe walkthroughs. It also does things the original cannot: it swaps its own core with rollback, rebuilds and swaps the Agel host it runs on, and runs unchanged on two independent hosts. The parity audit in [Ultimate in Agel](docs/ultimate-in-agel.md) lists what is still partial.
+UltimateAgel has the original's conversation forest, journal, memory, tools, lander, inbox, review surface, multi-agent sidebar and more than 60 extensions. The extensions cover the Claude, ChatGPT and Copilot subscriptions, ACP agents, scripted headless Chrome, Web Push, cloud backups and ShowMe walkthroughs. It also does things the original cannot: it swaps its own core with rollback, rebuilds and swaps the Agel host it runs on, and runs unchanged on two independent hosts. The parity audit in [UltimateAgel](docs/ultimate-in-agel.md) lists what is still partial.
 
 Measured against the TypeScript original on the same scripted model endpoint (median of 4 runs, [method](docs/ultimate-in-agel.md#against-the-typescript-ultimate)):
 
@@ -108,7 +108,7 @@ Alan Kay has said the important idea in object-oriented programming was messagin
 - Supervisors restart failed agents, as in Erlang, and every turn is recorded so it can be replayed.
 - Scheduling is deterministic and every turn has a fuel budget, so a replay reproduces the same steps.
 
-In Ultimate the same idea runs at a larger scale: @ultimate hands work to branch coordinators, which start workers, scouts and reviewers. Each is a conversation with its own history that the others reach only through messages.
+In UltimateAgel the same idea runs at a larger scale: @ultimate hands work to branch coordinators, which start workers, scouts and reviewers. Each is a conversation with its own history that the others reach only through messages.
 
 ### Darwin Gödel Machine ideas
 
@@ -122,7 +122,7 @@ An open archive of variants, explored in parallel and scored on real work, is no
 
 ### What you can build
 
-- Coding agents that improve themselves, such as Ultimate.
+- Coding agents that improve themselves, such as UltimateAgel.
 - Agents that play a live game and edit their own policies mid-session. The [RuneScape benchmark](docs/exo-progress-report.md) runs an Agel client against a private world, checking each edit with replay.
 - Desktop programs and tools an agent writes for itself, installed through a checked effect and reverted if they fail ([DOOM](docs/doom.md), [agents on the desktop](docs/agentic-desktop.md)).
 - Services that are replaced while running, with their mailbox and history intact ([live runtime](docs/live-runtime.md)).
@@ -134,7 +134,7 @@ Agel is defined by a shared [conformance corpus](conformance/core): every implem
 | Seed | Idea | Strong at | Weak at |
 | --- | --- | --- | --- |
 | **Rust** ([`crates/`](crates), [`boot/`](boot)) | The full runtime and the operating system | Everything runs here: agents, capabilities, macros, model requests, the JIT, three research kernels and seL4. `no_std` builds run inside the OS. | The largest trusted base, about 67,000 lines. Slow to compile and the hardest for an agent to change safely. |
-| **Nim** ([`seeds/nim`](seeds/nim)) | A second, independent host in one file | About 1,900 lines. Implements the core language and the whole host contract, runs every Ultimate suite, and boots Ultimate faster with less memory than the Rust host. | No macros, agents, model requests, capabilities or surface notation yet. Closures compare by identity. Needs a Nim toolchain. |
+| **Nim** ([`seeds/nim`](seeds/nim)) | A second, independent host in one file | About 1,900 lines. Implements the core language and the whole host contract, runs every UltimateAgel suite, and boots UltimateAgel faster with less memory than the Rust host. | No macros, agents, model requests, capabilities or surface notation yet. Closures compare by identity. Needs a Nim toolchain. |
 | **Common Lisp** ([`bootstrap/`](bootstrap)) | A reference evaluator written apart from the others | 360 lines on SBCL, checked byte for byte against Rust on the functional kernel. | Only the functional kernel: no agents, host words or effects. |
 | **Agel** ([`stdlib.agel`](crates/agel-stdlib/stdlib.agel), [Agel in Agel](docs/agel-in-agel.md)) | The language hosting itself | A metacircular evaluator, the standard library, and a reader and compiler that run inside the OS and emit x86-64 code. | The native evaluator is small (96 globals, 4,096 heap cells, 16 KiB of text) and emitted code has no collector yet. Rust still supplies the bootstrap. |
 
@@ -182,7 +182,7 @@ Open the Workshop from the desktop, or run `./scripts/run-qemu.sh` for the seria
 cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets -- -D warnings
-sh ultimate/tests/all.sh                                  # Ultimate on the Rust host
+sh ultimate/tests/all.sh                                  # UltimateAgel on the Rust host
 AGEL_HOST="seeds/nim/agel host" sh ultimate/tests/all.sh  # and on Nim
 ```
 
@@ -201,7 +201,7 @@ The full ledger, with the proof for each line, is [docs/roadmap.md](docs/roadmap
 - Transactional Lisp with closures, hygienic macros, modules, conditions and restarts.
 - Agents with isolated heaps, typed protocols, capabilities, supervision and replay.
 - Evidence-carrying upgrades: proposals run in a zero-authority canary and are promoted or discarded atomically.
-- Ultimate in Agel on two hosts, with core and host swap and rollback.
+- UltimateAgel on two hosts, with core and host swap and rollback.
 - Research kernels on three architectures and the kernel contract on seL4.
 - A desktop that runs several programs, and a workspace that survives power cuts.
 
@@ -215,7 +215,7 @@ The full ledger, with the proof for each line, is [docs/roadmap.md](docs/roadmap
 
 **Next**
 
-- An archive of agent and Ultimate variants, explored in parallel and scored on real work.
+- An archive of agent and UltimateAgel variants, explored in parallel and scored on real work.
 - A collector for code emitted by the Agel-written backend, and a larger native evaluator.
 - A store of claims with provenance: who asserts a fact, since when, on what evidence.
 - Window snapping, keyboard shortcuts and the workshop as a desktop window.

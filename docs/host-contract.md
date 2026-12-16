@@ -8,7 +8,7 @@ same names:
 - Nim: `seeds/nim` (`agel host FILE... [-- ARG...]`)
 
 A program written against this table runs on either host and gets the same
-answers. Ultimate in Agel (`ultimate/`) is the main such program: its tests
+answers. UltimateAgel (`ultimate/`) is the main such program: its tests
 pass on both hosts, and a journal written by one host replays on the other.
 
 ## Running a program

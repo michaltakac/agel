@@ -1,4 +1,4 @@
-/* Ultimate in Agel: the page's look. The tokens are the original's
+/* UltimateAgel: the page's look. The tokens are the original's
    (oklch neutrals at hue 270, a purple brand), so both read the same. */
 /* In the components layer, so the original's utilities (ref.css) win over these rules. */
 @layer components {

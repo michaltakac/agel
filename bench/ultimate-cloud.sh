@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cloud backups: Ultimate in Agel (Rust host, Nim host) against the
+# Cloud backups: UltimateAgel (Rust host, Nim host) against the
 # TypeScript Ultimate, all backing up to the same local Worker
 # (bench/model-endpoint.agel speaks the protocol) after the same 20 turns:
 #
@@ -8,7 +8,7 @@
 #   restore     with the server stopped: a verifying dry run, then a full
 #               restore into a fresh home; with REF, the original's own
 #               restore (scripts/restore.ts) also takes each Agel backup,
-#               and Ultimate in Agel restores the original's
+#               and UltimateAgel restores the original's
 #
 #   sh bench/ultimate-cloud.sh                     # Agel hosts only
 #   REF=~/src/ultimate sh bench/ultimate-cloud.sh  # and the TypeScript Ultimate (node 24+, pnpm install done)
@@ -156,14 +156,14 @@ reference() {
   # shellcheck disable=SC2086
   (cd "$REF" && env $refenv ULTIMATE_CLOUD_URL="$worker" ULTIMATE_HOME="$d/fresh" node scripts/restore.ts --dir "$d/project" --yes) > "$d/restore.out" 2>&1 || { cat "$d/restore.out" >&2; return 1; }
   full=$(( $(ms) - t0 ))
-  # Ultimate in Agel restores the original's backup: its database, imported
+  # UltimateAgel restores the original's backup: its database, imported
   mkdir -p "$d/agel-user"
   printf '{"cloud": {"url": "%s", "machine": "agel"}}\n' "$worker" > "$d/agel-user/settings.json"
   t0=$(ms)
   ULTIMATE_CLOUD_TOKEN=$token ULTIMATE_CLOUD_SNAPSHOT_KEY=$key "$root/ultimate/ultimate" restore --project "$d/project" --user-dir "$d/agel-user" --home "$d/agel-home" > "$d/agel-restore.out" 2>&1 || { cat "$d/agel-restore.out" >&2; return 1; }
   took=$(( $(ms) - t0 ))
   users=$(grep -c ' entry-at [0-9]* 2 user ' "$d/agel-home/journal.agel" || true)
-  [ "$users" -ge "$turns" ] || { echo "ref: Ultimate in Agel restored $users user turns of $turns" >&2; cat "$d/agel-restore.out" >&2; return 1; }
+  [ "$users" -ge "$turns" ] || { echo "ref: UltimateAgel restored $users user turns of $turns" >&2; cat "$d/agel-restore.out" >&2; return 1; }
   echo "{\"server\":\"ref\",$mid,\"restoreDryRunMs\":$dry,\"restoreMs\":$full,\"agelRestoreMs\":$took,\"agelRestoredTurns\":$users}"
 }
 

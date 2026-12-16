@@ -1,10 +1,10 @@
-# Changing itself while it runs: Lisp, Smalltalk and Ultimate in Agel
+# Changing itself while it runs: Lisp, Smalltalk and UltimateAgel
 
 How the systems that were built to be changed from inside did it, and what
-each mechanism is (or is not yet) in Ultimate in Agel on either seed. The
+each mechanism is (or is not yet) in UltimateAgel on either seed. The
 language-design lineage is in [agentic-smalltalk.md](agentic-smalltalk.md);
 this page is about the running system changing itself: an agent inside
-Ultimate in Agel working on Ultimate, on the seed it runs on, and on the
+UltimateAgel working on Ultimate, on the seed it runs on, and on the
 bootstrap under both.
 
 ## What made those systems changeable
@@ -57,9 +57,9 @@ Wheeler's diverse double-compiling is the check.
 **The reflective tower.** Smith's 3-Lisp (1984) let a program reach the
 interpreter running it, and the one running that.
 
-## In Ultimate in Agel
+## In UltimateAgel
 
-| Mechanism | Ultimate in Agel, both seeds |
+| Mechanism | UltimateAgel, both seeds |
 | --- | --- |
 | Change log, replay after a crash | **Has.** The journal is the changes file: every conversation replays from it after a restart, a core swap or a host swap. Since this change the supervisor also writes `<home>/changes.agel`: one form per core or host swap or rollback, with what changed; `(reflect "changes")` reads it |
 | Two versions, supervised upgrade | **Has.** `(restart)` swaps the core after its self-test and keeps the known-good copy; `(rebuild-host)` builds the seed, gates it and swaps, and goes back to the previous host if the new one keeps crashing (`supervisor.agel`) |

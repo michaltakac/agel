@@ -1,4 +1,4 @@
-# Ultimate in Agel: parity audit against the original
+# UltimateAgel: parity audit against the original
 
 Each of the original's 76 extension READMEs was read and every behaviour it describes searched for in the port. This page lists what the port lacks or has only in a much reduced form; it is the open half of the parity ledger, and `docs/ultimate-in-agel.md` should be read with it. Differences of UI framework, styling, internal architecture or wording are not listed.
 

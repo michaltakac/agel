@@ -1,4 +1,4 @@
-# Ultimate in Agel
+# UltimateAgel
 
 `ultimate/` is a rewrite of the core of [Ultimate](https://github.com/HazAT/ultimate)
 (a TypeScript coding-agent harness) in Agel. It runs on either Agel host,
@@ -159,7 +159,7 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
      to the host before it.
 
   So `ultimate/ultimate-supervised web --project .` in this repository is
-  Ultimate in Agel developing itself and the language under it, on either
+  UltimateAgel developing itself and the language under it, on either
   seed. The supervisor process stays on the host it was started with; the
   corpus is part of the source, so a deliberate change to the language is
   a change to the corpus and to both seeds.
@@ -459,7 +459,7 @@ empty project, one after another, all three talking to the same scripted
 OpenAI-compatible endpoint written in Agel (`bench/model-endpoint.agel`).
 The endpoint answers at once, so the turn times are the harnesses
 themselves. The client (`bench/web-client.agel`, also Agel) sends a
-message and waits for the answer: on Ultimate in Agel by polling
+message and waits for the answer: on UltimateAgel by polling
 `/api/state` every 2 ms, on the TypeScript Ultimate by reading its event
 stream (`answerAt`, `busy`). The reference is commit `c6c568f` on Node
 26.14.0, with Pi's scripted-provider setup from its own e2e tests and
@@ -546,7 +546,7 @@ model group (5 ms each, 195 ms for 36 providers), and the model chip looks
 a label up in its own provider instead of building every provider's list
 (4 ms, twice a page), which brought `GET /` under the earlier 17 ms.
 With 40 extensions, an earlier run measured
-48 ms turns, 5.2 KB per call and 10.8 ms for `GET /` (Rust host). Before the extensions, Ultimate in Agel
+48 ms turns, 5.2 KB per call and 10.8 ms for `GET /` (Rust host). Before the extensions, UltimateAgel
 booted in 70 ms with 6.0 MiB idle (Rust host), sent 4.0 KB per call and
 served `GET /` in 4.8 ms. The extension files add parsed code and
 closures, the page gained the panels, status items and composer buttons,
@@ -561,7 +561,7 @@ Notes on reading these:
   every extension. Its state directory includes SQLite databases and the
   lander's clone of the project.
 - The TypeScript page is a static `index.html` and a 1.48 MB JavaScript
-  app that renders in the browser; Ultimate in Agel renders HTML on the
+  app that renders in the browser; UltimateAgel renders HTML on the
   server, so its `GET /` does more work and its pushes carry HTML.
 - Both send the system prompt and transcript on every call. The
   TypeScript prompt is larger because it carries its tool schemas and
@@ -576,7 +576,7 @@ own stand-in for the Worker (`extensions/cloud/test/cloud-stub.ts`, served
 over HTTP), so the port's uploads, commits with their parent rule and
 restores are checked against the original's contract. Each Agel backup is
 then restored by the original's own `scripts/restore.ts`, and the
-original's backup by Ultimate in Agel. Medians of three runs:
+original's backup by UltimateAgel. Medians of three runs:
 
 | | Agel, Rust host | Agel, Nim host | TypeScript Ultimate |
 |---|---|---|---|
@@ -585,7 +585,7 @@ original's backup by Ultimate in Agel. Medians of three runs:
 | Bytes uploaded (sealed chunks and manifest) | 6.0 KB | 6.0 KB | 43.5 KB |
 | Restore, verifying dry run | 544 ms | 598 ms | 255 ms |
 | Restore into a fresh home | 644 ms | 708 ms | 348 ms |
-| Restored by the other Ultimate (20 turns) | the original: 376 ms, 20 of 20, 3 of 3 runs | the original: 343 ms, 20 of 20, 3 of 3 | Ultimate in Agel (import): 1159 ms, 20 of 20, 3 of 3 |
+| Restored by the other Ultimate (20 turns) | the original: 376 ms, 20 of 20, 3 of 3 runs | the original: 343 ms, 20 of 20, 3 of 3 | UltimateAgel (import): 1159 ms, 20 of 20, 3 of 3 |
 
 One Rust run had backups of 805, 2431 and 1173 ms; the others were within
 50 ms of each other. A port backup writes the original's database first
@@ -728,7 +728,7 @@ cached transcript to a fresh render, including the over-budget path.
 
 ### Size and dependencies
 
-| | Ultimate in Agel | Ultimate (TypeScript, `c6c568f`) |
+| | UltimateAgel | Ultimate (TypeScript, `c6c568f`) |
 |---|---|---|
 | Harness source, web UI included | 3 331 lines of Agel (2 523 without comments and blank lines), of which 1 667 are the web server, renderer, Markdown, HTTP, built-in extensions and the `openai` provider; 448 lines of CSS and JavaScript (33 KB); 60 lines of agent and skill definitions | 6 301 (server) + 5 267 (lib) + 16 302 (web) lines of TypeScript and TSX, plus 98 665 in `extensions/`. The whole repository, tests included, is 149 686 lines of `.ts` |
 | Runtime | One host binary: Rust `agel-host` 1.18 MB, or Nim `agel` 340 KB | Node.js (256 MB installed for 26.14.0) plus `node_modules` (664 MB) |

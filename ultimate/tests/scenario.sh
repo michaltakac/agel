@@ -1,5 +1,5 @@
 #!/bin/sh
-# End-to-end scenario for Ultimate in Agel on the scripted provider:
+# End-to-end scenario for UltimateAgel on the scripted provider:
 # @ultimate remembers a fact and starts an isolated branch; the coordinator
 # reads, asks a scout subagent, edits, commits and submits; the lander
 # merges, runs the check and lands on main; @ultimate wakes, runs codemode,
