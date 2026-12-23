@@ -572,13 +572,19 @@
 ; Blocks: (key version entry tools); an assistant entry gathers the tool
 ; results that follow it.
 (def conv-blocks (fn (c) (reverse (blocks-loop (entries-of c) nil))))
+;; (redraw-call! c call): a record changed what a finished call's card
+;; shows (a script's line, a late answer); its block counts as new.
+(def *block-bumps* (dict))
+(def redraw-call! (fn (c call)
+  (let ((en (find-first (fn (en) (if (= (entry-role en) 'assistant) (any? (fn (k) (= (car k) call)) (second (entry-payload en))) #f)) (conv-field c 'entries))))
+    (if en (def *block-bumps* (assoc *block-bumps* (entry-id en) (+ 1 (or2 (get *block-bumps* (entry-id en)) 0)))) nil))))
 (def blocks-loop (fn (es acc)
   (if (empty? es) acc
       (let ((entry (car es)))
         (if (= (entry-role entry) 'assistant)
             (let ((tools (take-while (fn (x) (= (entry-role x) 'tool)) (cdr es))))
               (blocks-loop (drop (cdr es) (count tools))
-                           (cons (list (entry-id entry) (if (empty? tools) (entry-id entry) (entry-id (last tools))) entry tools) acc)))
+                           (cons (list (entry-id entry) (let ((v (if (empty? tools) (entry-id entry) (entry-id (last tools)))) (b (get *block-bumps* (entry-id entry)))) (if b (list v b) v)) entry tools) acc)))
             (if (= (entry-role entry) 'tool) (blocks-loop (cdr es) acc)
                 (blocks-loop (cdr es) (cons (list (entry-id entry) (entry-id entry) entry nil) acc))))))))
 (def take-while (fn (f xs) (if (empty? xs) nil (if (f (car xs)) (cons (car xs) (take-while f (cdr xs))) nil))))

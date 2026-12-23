@@ -326,7 +326,8 @@
           (let ((starter (conv-field c 'starter)))
             (tally (root-of c) (say (list "#" c " landed " (text-slice (get sub 'tip) 0 7) " on " (get sub 'target)
                                           " · divergence: " (get sub 'divergence))))
-            (if (has-work? c) (commit (list 'status c 'landed-open)) (begin (commit (list 'status c 'concluded)) (free-checkouts! c)))
+            ; a background command keeps it open until the run after its end
+            (if (if (has-work? c) #t (not (empty? (bg-of c)))) (commit (list 'status c 'landed-open)) (begin (commit (list 'status c 'concluded)) (free-checkouts! c)))
             (if (some? starter)
                 (begin (add-entry starter 'report (list (say (list "#" c " landed on " (get sub 'target) ": " (conv-field c 'title)))))
                        (if (conv-field starter 'ready) nil (commit (list 'ready starter #t))))

@@ -36,7 +36,7 @@ hasnt "$(get '/?surface=memory')" 'data-memory="tone"' "a forgotten memory"
 # ---- a person typing in the branch
 say_to 3 "What do you think?"
 wait_for '"Answer to the user."' "$j"
-injournal 'entry-at [0-9]* 2 note 3 "It answered the user in its own conversation (The thing): Answer to the user."' "the answer as a note"
+wait_for 'entry-at [0-9]* 2 note 3 "It answered the user in its own conversation (The thing): Answer to the user."' "$j"
 injournal 'entry-at [0-9]* 2 note 3 "\[Message from #3 (coordinator)\] FYIWORD"' "a message to the starter as a note"
 sleep 1
 grep -q '"Waiting."\|when it answers' "$j" && fail "the branch's chat woke @ultimate"
@@ -55,7 +55,7 @@ injournal 'conversations.answered {.*saw LATERWORD: yes' "the wake carries the a
 say_to 3 "And again."
 wait_for '"Again."' "$j"
 sleep 2
-[ "$(grep -c 'user "conversations.answered' "$j")" = 1 ] || fail "the one-shot fired twice"
+[ "$(grep -c '2 user "\[automations.fired\] .*conversations.answered' "$j")" = 1 ] || fail "the one-shot fired twice"
 
 # ---- a dismissed card answered later
 say_to 2 "Ask me."

@@ -14,7 +14,7 @@
 ```"
   "```call
 (codemode \"(map-list (fn (r) (list (get r \\\"kind\\\") (get r \\\"name\\\") (get r \\\"ok\\\"))) (trace (dict \\\"conversation\\\" 2 \\\"limit\\\" 500)))\")
-(codemode \"(let ((t (get (last (trace (dict \\\"conversation\\\" 3))) \\\"trace\\\"))) (let ((sub (find-first (fn (r) (= (get r \\\"name\\\") \\\"subagent\\\")) (get (car (trace-tree t)) \\\"children\\\")))) (cat \\\"under subagent: \\\" (get (car (get sub \\\"children\\\")) \\\"caller\\\"))))\")
+(codemode \"(let ((t (get (last (trace (dict \\\"conversation\\\" 3))) \\\"trace\\\"))) (let ((sub (find-first (fn (r) (= (get r \\\"name\\\") \\\"subagent\\\")) (get (car (trace-tree t)) \\\"children\\\")))) (cat \\\"under subagent: \\\" (get (find-first (fn (r) (= (get r \\\"kind\\\") \\\"model\\\")) (get sub \\\"children\\\")) \\\"caller\\\"))))\")
 (codemode \"(map-list (fn (x) (get x \\\"id\\\")) (conversations-of (dict \\\"after\\\" 1 \\\"limit\\\" 1)))\")
 (codemode \"(map-list (fn (x) (get x \\\"text\\\")) (entries-of 3 (dict \\\"kinds\\\" (list \\\"assistant\\\"))))\")
 (codemode \"(get (car (search-in \\\"Say hi\\\" (dict \\\"conversation\\\" 3))) \\\"excerpt\\\")\")

@@ -197,7 +197,7 @@
 
 (def *codemode-asked* (dict))  ; call id -> request texts, in order
 (def codemode-asked! (fn (call text) (def *codemode-asked* (assoc *codemode-asked* call (append (get-or *codemode-asked* call nil) (list text))))))
-(defrecord 'codemode-summary (fn (args) (put-in 'codemode-lines (second args) (list (third args) (fourth args)))))
+(defrecord 'codemode-summary (fn (args) (begin (put-in 'codemode-lines (second args) (list (third args) (fourth args))) (redraw-call! (car args) (second args)))))
 (def codemode-line (fn (call) (get (map-of 'codemode-lines) call)))
 
 (def scrub-text (fn (t)

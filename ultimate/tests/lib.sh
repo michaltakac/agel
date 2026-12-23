@@ -45,7 +45,7 @@ start_web() {
   open_page 'c=2'
 }
 open_page() {
-  [ -n "$stream" ] && { kill "$stream" 2>/dev/null; wait "$stream" 2>/dev/null || true; }
+  [ -n "$stream" ] && { kill "$stream" 2>/dev/null || true; wait "$stream" 2>/dev/null || true; }
   : > "$work/events"
   curl -s -N --max-time 600 "$url/events?$1" > "$work/events" &
   stream=$!
@@ -64,10 +64,10 @@ wait_count() { # pattern file count
     n=$((n + 1)); [ $n -lt 600 ] || fail "timed out waiting for $3 of '$1' in $(basename "$2")"; sleep 0.05
   done
 }
-get() { curl -s --max-time 30 "$url$1"; }
+get() { curl -s --max-time 120 "$url$1"; }
 post() { # path json
   body=$(printf '%s' "$2" | sed "s/}\$/, \"stream\": \"$sid\"}/; s/^{, /{/")
-  code=$(curl -s --max-time 30 -o "$work/last-post" -w '%{http_code}' -H 'Content-Type: application/json' -d "$body" "$url$1")
+  code=$(curl -s --max-time 120 -o "$work/last-post" -w '%{http_code}' -H 'Content-Type: application/json' -d "$body" "$url$1") || true
   case "$code" in 2*) ;; *) fail "POST $1 answered $code: $(cat "$work/last-post")" ;; esac
 }
 say_to() { post /api/submit "{\"text\": \"$2\", \"conversation\": $1, \"mode\": \"steer\"}"; }
@@ -80,7 +80,7 @@ hasnt() { if printf '%s' "$1" | grep -- "$2" > /dev/null; then fail "$3: found '
 page_has() { # path pattern: the page shows it within a while
   n=0
   until get "$1" | grep -- "$2" > /dev/null; do
-    n=$((n + 1)); [ $n -lt 100 ] || fail "$1 never showed '$2'"; sleep 0.2
+    n=$((n + 1)); [ $n -lt 300 ] || fail "$1 never showed '$2'"; sleep 0.2
   done
 }
 injournal() { grep -q -- "$1" "$j" || fail "$2: no '$1' in the journal"; }

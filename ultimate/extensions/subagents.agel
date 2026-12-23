@@ -302,13 +302,20 @@
                "<span data-fields class=\"agent-move\"><input type=\"hidden\" name=\"agent\"" (attr "value" n) ">"
                (select-html "family" (map-list (fn (f) (list f (family-title f))) (third (families))) (or2 (get-or a "family" nil) "default"))
                "<button type=\"button\" class=\"btn small\" title=\"Put it on this family\" data-collect data-post=\"/api/agent-move\">move</button></span></div>")))))
+;; Asking every provider whether it is logged in is slow, and this list
+;; draws once per second while it is open: a select is kept for a minute.
+(def *kept-selects* (dict))
+(def kept-model-select (fn (chosen)
+  (let ((hit (get *kept-selects* chosen)))
+    (if (if hit (< (- (clock/ms) (car hit)) 60000) #f) (second hit)
+        (let ((html (model-select "model" chosen (list "" "The default family's")))) (def *kept-selects* (assoc *kept-selects* chosen (list (clock/ms) html))) html)))))
 (def agents-list-html (fn ()
   (let ((pins (filter (fn (n) (some? (get-or (get *agents* n) "model" nil))) (sort-names (map-keys *agents*)))))
     (str (list "<div class=\"agents-head\"><span class=\"muted\">Definitions by the model family they run on.</span><button type=\"button\" class=\"btn small\" data-post=\"/api/agent-open\" data-arg-agent=\"\" data-arg-mode=\"new\">New</button></div>"
                (str (map-list (fn (f)
                  (let ((spec (family-spec f)))
                    (str (list "<section class=\"agent-fam\" data-agent-family=\"" (e f) "\"><div class=\"agent-fam-head\" data-fields><input type=\"hidden\" name=\"family\"" (attr "value" f) ">" (family-dot f) "<b>" (e (family-title f)) "</b>"
-                              (if (= f "default") (str (list "<small class=\"muted\">" (e (model-label *model*)) "</small>")) (model-select "model" (or2 (get-or spec "model" nil) "") (list "" "The default family's")))
+                              (if (= f "default") (str (list "<small class=\"muted\">" (e (model-label *model*)) "</small>")) (kept-model-select (or2 (get-or spec "model" nil) "")))
                               (select-html "thinking" (cons (list "" "default") (map-list (fn (t) (list t t)) thinking-levels)) (or2 (get-or spec "thinking" nil) ""))
                               "<button type=\"button\" class=\"btn small\" data-collect data-post=\"/api/agents-family\">Save</button></div>"
                               (str (map-list agent-row (agents-on f))) "</section>"))))

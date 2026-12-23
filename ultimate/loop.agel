@@ -115,7 +115,7 @@
       (def *turn-us* (+ *turn-us* (- (clock/us) start)))
       (if (empty? calls)
           (begin (commit (list 'ready c #f))
-                 (if (= (conv-field c 'status) 'landed-open) (begin (commit (list 'status c 'concluded)) (free-checkouts! c)) nil)
+                 (if (if (= (conv-field c 'status) 'landed-open) (empty? (bg-of c)) #f) (begin (commit (list 'status c 'concluded)) (free-checkouts! c)) nil)
                  (deliver-finished c)
                  (fire 'turn-end c))
           nil)))))

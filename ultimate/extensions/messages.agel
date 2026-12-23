@@ -70,7 +70,7 @@
               (let ((text (text/join (append lines (if (= note "") nil (list (cat "Note: " note)))) "\n\n")))
                 (if (= text "") nil
                     (begin (commit (list 'late-answer id text))
-                           (def *block-cache* (dict))
+                           (redraw-call! c id)
                            (submit! c (str (list "Answer to the card you asked earlier, which I had dismissed (“" (get (car qs) 'q) "”):\n" text)) "steer")))))))))))
 (def dismissed-answer? (fn (c id)
   (any? (fn (en) (if (= (entry-role en) 'tool) (if (= (car (entry-payload en)) id) (dismissed-card? (entry-payload en)) #f) #f)) (conv-field c 'entries))))
