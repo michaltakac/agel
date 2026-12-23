@@ -89,7 +89,7 @@
           nil))))))))))))
 
 (def remember (fn (caller ops)
-  (if (not (= caller *standing*)) (fail "only @ultimate keeps the memory")
+  (if (not (= (acts-for caller) *standing*)) (fail "only @ultimate keeps the memory")
       (let ((root (root-of caller)))
         (let ((outcome (fold (fn (acc op)
                                (if (some? (second acc)) acc
@@ -135,7 +135,7 @@
 (def intent-of (fn (title prompt) (if (= (or2 title "") "") (cut (first-line prompt) 80) (cut title 60))))
 
 (def start-branch (fn (caller prompt title isolated images)
-  (if (not (= (conv-field caller 'kind) 'standing)) (fail "only a standing agent starts branches; use subagent for bounded work")
+  (if (not (= (conv-field (acts-for caller) 'kind) 'standing)) (fail "only a standing agent starts branches; use subagent for bounded work")
       (let ((root (root-of caller)) (source caller) (at (entry-id (last-entry caller))))
         (let ((b (new-conv 'branch "coordinator" (intent-of title prompt) source nil caller nil)))
           (tally root (say (list "#" b " started by #" caller " from #" source "/" at ": " (intent-of title prompt))))
@@ -279,7 +279,7 @@
                                 (fail (say (list "a subagent may message only its parent, #" (conv-field caller 'owner))))
                                 (if (refuse-blind to images) (fail (refuse-blind to images))
                                 (let ((down (started-by? caller to))
-                                      (steer (if (nil? steer-arg) (if (= caller *standing*) #t (if (= (conv-field to 'kind) 'subagent) (= (conv-field to 'owner) caller) #f)) steer-arg)))
+                                      (steer (if (nil? steer-arg) (if (= (acts-for caller) *standing*) #t (if (= (conv-field to 'kind) 'subagent) (= (conv-field to 'owner) caller) #f)) steer-arg)))
                                   (if down (begin (commit (list 'unwatch caller to)) (commit (list 'watch caller to #t))) nil)
                                   (let ((how (deliver-message caller to text steer images)))
                                     (ok (say (list "Sent to #" to " (" (conv-field to 'title) "): " how (images-along images) "."
@@ -403,13 +403,15 @@
 ;; Concluding stops the tree's runs, tells extensions (previews stop), and
 ;; removes its clean, landed checkouts; one with work not landed is kept.
 (def conclude (fn (caller ids)
-  (let ((problem (find-first (fn (c) (if (not (conv-exists? c)) #t (not (= (conv-field c 'kind) 'branch)))) ids)))
-    (if (some? problem) (fail (say (list "#" problem " is not a branch; only branches are concluded")))
+  (let ((problem (find-first (fn (c) (if (not (conv-exists? c)) #t (not (member? (conv-field c 'kind) '(branch thread))))) ids)))
+    (if (some? problem) (fail (say (list "#" problem " is not a branch or a thread; only those are concluded")))
         (begin (each (fn (c) (commit (list 'status c 'concluded)) (commit (list 'ready c #f))
                        (tally (root-of c) (say (list "#" c " concluded by #" caller)))
                        (each (fn (k) (if (= k caller) nil (begin (if (busy? k) (stop! k) nil) (fire 'conclude k)))) (conv-tree c))
                        (each (fn (w) (if (clean-landed? w) (release-checkout! w) nil)) (tree-checkouts c)))
-                     ids)
+                     (filter (fn (c) (not (thread? c))) ids))
+               ; a thread closes alone: its branches go on, reporting to its source
+               (each (fn (c) (close-thread! c caller)) (filter thread? ids))
                (ok (say (list "Concluded " (text/join (map-list (fn (c) (cat "#" (int->text c))) ids) ", ")))))))))
 
 ;; Any input that starts a run in a concluded conversation resumes it and its
@@ -417,7 +419,7 @@
 (def resume-for-input! (fn (c)
   (if (nil? c) nil
       (begin (if (= (conv-field c 'status) 'concluded) (commit (list 'status c 'open)) nil)
-             (let ((up (or2 (conv-field c 'owner) (conv-field c 'parent)))) (if (if up (conv-exists? up) #f) (resume-for-input! up) nil))))))
+             (let ((up (or2 (conv-field c 'owner) (conv-field c 'parent)))) (if (if up (if (conv-exists? up) (not (thread? up)) #f) #f) (resume-for-input! up) nil))))))
 
 ;; At boot: checkouts under <home>/worktrees whose conversation is gone or
 ;; concluded are removed when clean and landed; any with work stay.
@@ -470,7 +472,7 @@
   (fn (ctx args) (note (get ctx 'conv) (car args) (arg-text args 1 "note"))))
 (deftool "notify" #f "- (notify id [wake]): be told when conversation id finishes; wake #f makes it a note."
   (fn (ctx args) (notify (get ctx 'conv) (car args) (if (= (count args) 1) #t (second args)))))
-(deftool "conclude" #f "- (conclude id ...): conclude finished branches."
+(deftool "conclude" #f "- (conclude id ...): conclude finished branches, or close a thread: its branches report to its source from then on."
   (fn (ctx args) (conclude (get ctx 'conv) args)))
 (deftool "resume" #f "- (resume id ...): reopen concluded branches."
   (fn (ctx args) (resume (get ctx 'conv) args)))

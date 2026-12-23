@@ -19,7 +19,7 @@ case "$host" in /*) ;; *) host="$root/$host" ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-images.XXXXXX")
 work=$(cd "$work" && pwd -P)
 pid=
-trap 'st=$?; [ -z "$pid" ] || { kill $pid; wait $pid; } 2>/dev/null || true; [ -n "${KEEP:-}" ] || rm -rf "$work"; exit $st' EXIT
+trap 'st=$?; [ -z "$pid" ] || { kill $pid; wait $pid; } 2>/dev/null || true; pkill -f "$work/" 2>/dev/null || true; [ -n "${KEEP:-}" ] || rm -rf "$work"; exit $st' EXIT
 export ULTIMATE_TODAY=2026-01-01 HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi" FAKE_CLAUDE_LOG="$work/claude.log"
 unset AWS_BEARER_TOKEN_BEDROCK AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY 2>/dev/null || true
 export PATH="$here/images:$PATH"
@@ -129,9 +129,9 @@ grep -q 'images: scripted/gpt-oss-20b reads no images; start the subagent on a m
 grep -q 'notes.png: not a PNG, JPEG, GIF or WebP image' "$j" || fail "a file that is no image"
 grep -q 'original 3200x1000, displayed at 1600x500' "$j" || fail "a large image was not shrunk with a note"
 grep -q 'saw Multiply coordinates by 2.00: yes' "$j" || fail "the note did not reach the model"
-page=$(curl -s "$url/?conversation=2")
-for f in "$user" "$pic" "$big"; do printf '%s' "$page" | grep -q "src=\"/api/image?f=$f\"" || fail "$f is not on the page"; done
-printf '%s' "$page" | grep -q 'What is this?<span class="file-chips">' || fail "the attachment is not a chip"
+curl -s "$url/?conversation=2" > "$work/page"
+for f in "$user" "$pic" "$big"; do grep -q "src=\"/api/image?f=$f\"" "$work/page" || fail "$f is not on the page"; done
+grep -q 'What is this?<span class="file-chips">' "$work/page" || fail "the attachment is not a chip"
 curl -s "$url/api/image?f=$user" | grep -q "width=\"50\" height=\"20\".*data:image/png;base64,$(base64 < "$work/user.png" | tr -d '\n' | cut -c1-60)" || fail "the page's image"
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$url/api/image?f=../journal-1x1.png")" = 404 ] || fail "a path outside the images folder"
 # over 8 MB is refused; folders older than 30 days go when the harness opens

@@ -71,5 +71,29 @@ speak "Hi." robot | grep -q 'Unknown voice' || fail "an unknown voice was accept
 post /api/choose '{"key": "speech-voice", "value": "gemini"}' > /dev/null
 curl -s "$url/api/speech" | grep -q '"voice":"gemini"' || fail "the voice choice did not stick"
 grep -q 'sk-test\|g-test' "$work/out" && fail "a key was logged"
+speak "Hi." system | grep -q 'The system voice plays only in a browser' || fail "the system voice was spoken on the server"
+speak "Hi." elsewhere:one | grep -q 'Voice provider elsewhere is not installed or is off' || fail "a missing provider was not refused"
+speak "Hi." openai:robot | grep -q 'OpenAI has no voice robot' || fail "an unknown voice of a provider was accepted"
+stop
+
+# ---- 3. a user's own voice: a local program, chosen, spoken with no page open
+mkdir -p "$work/user/extensions"
+cat > "$work/user/extensions/my-voice.agel" <<'EOF'
+(defextension "my-voice" "A local voice." #t)
+(defvoice (dict 'id "my-voice" 'label "My voice" 'voices '(("low" "Low") ("high" "High")) 'local #t 'mime "audio/wav"
+  'command (fn (text voice) (list "printf" "%s" (cat "WAVE:" (cat voice (cat ":" text)))))))
+(defaction "say-hello" (fn (body page) (speak! "Good morning." nil (fn (audio why) (commit (list 'feed 1 'notice nil 'info (if audio (str (list "spoke " (get audio 'mime) " " (get audio 'data))) why) nil))))))
+EOF
+start
+curl -s "$url/api/speech" | grep -q '"id":"my-voice","label":"My voice","voices":\[{"id":"low","label":"Low"},{"id":"high","label":"High"}\],"voice":"low","ready":true,"local":true' || fail "the voice is not listed: $(curl -s "$url/api/speech")"
+r=$(speak "It works." my-voice:high)
+[ "$(printf '%s' "$r" | sed -n 's/.*"audio":"\([^"]*\)".*/\1/p' | base64 -d)" = "WAVE:high:It works." ] || fail "the local voice: $r"
+printf '%s' "$r" | grep -q '"mime":"audio/wav"' || fail "its audio is not labelled: $r"
+post /api/choose '{"key": "speech-voice", "value": "my-voice"}' > /dev/null
+post /api/say-hello '{}' > /dev/null
+wait_for "spoke audio/wav $(printf 'WAVE:low:Good morning.' | base64)" "$work/home/journal.agel"
+post /api/choose '{"key": "ext:my-voice", "value": false}' > /dev/null
+post /api/say-hello '{}' > /dev/null
+wait_for 'Voice provider my-voice is not installed or is off\|Unknown voice: my-voice' "$work/home/journal.agel"
 stop
 echo "read-aloud: ok"

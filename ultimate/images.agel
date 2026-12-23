@@ -83,8 +83,8 @@
 
 ; ---- the model's side
 
-; The catalogue has no input column, so text-only models are known by
-; family name; settings "textOnlyModels" adds ids and "imageModels" overrides.
+; pi.dev's rows say whether a model takes images; the shipped ones do not,
+; so there text-only models are known by family name; settings "textOnlyModels" adds ids and "imageModels" overrides.
 (def text-only-names (list "deepseek" "gpt-oss" "glm-4.5" "glm-4.6" "glm-4.7" "glm-5" "minimax-m2" "qwen3-coder" "qwen3-32b" "qwen3-235b" "qwen3-next"
                            "kimi-k2-" "kimi-k2:" "llama-3.1" "llama-3.3" "llama3-1" "llama3-3" "codestral" "devstral" "magistral" "voxtral" "nova-micro"
                            "nemotron-3" "nemotron-nano-9b" "nemotron-super" "ling-3" "gpt-3.5" "palmyra" "mercury"))
@@ -95,9 +95,9 @@
         (any? (fn (x) (contains? m x)) text-only-names)))))
 (def reads-images? (fn (c) (reads-images-model? (conv-model-full c))))
 (def reads-images-model? (fn (full)
-  (let ((id (model-id full)))
+  (let ((id (model-id full)) (row (if (prov-catalog? (model-provider full)) (prov-model (model-provider full) (model-id full)) nil)))
     (let ((listed (fn (k) (let ((l (get-or *settings* k nil))) (if (member? full l) #t (member? id l))))))
-      (if (listed "imageModels") #t (if (listed "textOnlyModels") #f (not (text-only-model? id))))))))
+      (if (listed "imageModels") #t (if (listed "textOnlyModels") #f (if (if row (some? (nth row 10)) #f) (= (nth row 10) 1) (not (text-only-model? id)))))))))
 
 ; At most this many images go with a request, the newest; older ones drop
 ; out twenty at a time, so the cached start of the prompt seldom changes.

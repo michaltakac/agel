@@ -40,8 +40,8 @@
   "note" '(("to" "string" #t "a conversation id, or root") ("text" "string" #t "the note"))
   "notify" '(("id" "integer" #t "the conversation") ("wake" "boolean" #f "false makes it a note"))
   "memory" '(("query" "string" #f "a slug or text"))
-  "fetch" '(("url" "string" #t "the page"))
-  "search" '(("query" "string" #t "the search"))
+  "fetch" '(("url" "array" #t "one or more page URLs, up to 20") ("objective" "string" #f "what information to prioritize"))
+  "search" '(("query" "string" #t "a self-contained description of what to find") ("searchQueries" "array" #f "2-3 short keyword queries from different angles") ("maxResults" "integer" #f "1 to 20, default 10") ("afterDate" "string" #f "only published on or after YYYY-MM-DD"))
   "test" '(("command" "string" #t "the test command"))
   "reflect" '(("name" "string" #f "a name, or changes"))
   "decide" '(("text" "string" #t "the decision and its reason"))
@@ -61,7 +61,7 @@
 
 ;; Tools whose form is (name first key value ...): every parameter after the
 ;; first is an option by name. A missing first is its default.
-(def native-keyed (dict "screenshot" "/"))
+(def native-keyed (dict "screenshot" "/" "search" ""))
 (def native-keyed-args (fn (name spec input)
   (let ((given (flatten1 (map-list (fn (p) (if (nil? (get-or input (car p) nil)) nil (list (text-symbol (car p)) (json->agel (get input (car p)))))) (cdr spec)))))
     (cons (json->agel (get-or input (car (car spec)) (get native-keyed name))) given))))
@@ -212,12 +212,13 @@
 
 (def native-spawn (fn (c system key sess sent start resume)
   (warm-close! c)
-  (let ((sid (if resume (get sess "sid") (new-uuid c)))
+  ; a thread's first turn forks its source's session (threads.agel)
+  (let ((sid (if (if resume (nil? (get-or sess "fork" nil)) #f) (get sess "sid") (new-uuid c))) (fork (if resume (get-or sess "fork" nil) nil))
         (prompt (if resume (let ((d (native-delta c (get sess "sent")))) (if (= (text/trim d) "") "(continue)" d)) (transcript c))))
-    (let ((h (proc/open (native-argv c system (if resume "--resume" "--session-id") sid) (conv-cwd c))))
+    (let ((h (proc/open (if fork (native-argv-with c system "--resume" fork (list "--fork-session" "--session-id" sid)) (native-argv c system (if resume "--resume" "--session-id") sid)) (conv-cwd c))))
       (native-initialize! h)
       (proc/write h (native-message c prompt))
-      (save-session! c (if resume (assoc (assoc sess "sent" sent) "bytes" (+ (get-or sess "bytes" 0) (size prompt)))
+      (save-session! c (if resume (assoc (assoc (assoc (dissoc sess "fork") "sid" sid) "sent" sent) "bytes" (+ (get-or sess "bytes" 0) (size prompt)))
                            (assoc (assoc (assoc key "sid" sid) "sent" sent) "bytes" (size prompt))))
       (def *prompt-bytes* (+ *prompt-bytes* (size prompt)))
       (def *warm* (assoc *warm* c (dict 'h h 'key key 'sid sid 'line "" 'err "" 'calls nil 'resumed resume 'system system 'sent sent)))

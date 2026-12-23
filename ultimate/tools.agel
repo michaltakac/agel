@@ -222,15 +222,24 @@
     (ok (clip (if (= (type-of value) 'string) value (agel/print value)) 51200)))))
 
 ;; one step: run the script; answer, fail, or start the next call
+; (defcodemode-end (fn (call) text)): what a finished script's answer adds
+; (classify's usage line). *codemode-call* is the running script's call id.
+(def *codemode-call* nil)
+(def *codemode-ends* nil)
+(def defcodemode-end (fn (f) (def *codemode-ends* (append *codemode-ends* (list (owned f))))))
+(def codemode-end (fn (ctx answer)
+  (list (cat (car answer) (str (map-list (fn (f) (f (get ctx 'call))) (live-fns *codemode-ends*)))) (second answer))))
+
 (def codemode-step (fn (ctx source results)
+  (def *codemode-call* (get ctx 'call))
   (let ((r (codemode-run source results)))
-    (if (get r 'ok) (codemode-value r)
+    (if (get r 'ok) (codemode-end ctx (codemode-value r))
         (if (= (text-of (get r 'kind)) "codemode/tool")
             (if (< 199 (count results)) (fail "codemode: more than 200 tool calls in one script")
                 (let ((called (codemode-call (assoc ctx 'done results) (get r 'message))))
                   (if (pending? called) (list 'waiting (second called) results)
                       (codemode-step ctx source (append results (list called))))))
-            (fail (say (list (get r 'kind) ": " (get r 'message)))))))))
+            (codemode-end ctx (fail (say (list (get r 'kind) ": " (get r 'message))))))))))
 
 ;; the tool's operation: steps until the script answers, polling each
 ;; asynchronous call it waits on

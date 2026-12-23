@@ -298,6 +298,7 @@
             (str (list "<details data-standing-subagents class=\"ml-5\"" (if (any? busy? kids) " open" (if (< (count kids) 4) " open" "")) "><summary class=\"flex h-6 cursor-pointer list-none items-center gap-1 rounded-md px-1 font-mono text-[10.5px] text-muted-foreground hover:text-foreground\">" (icon "chevron-right" "size-3 transition-transform")
                        "Sub-agents <span class=\"text-muted-foreground/60 tabular-nums\">· " (count kids) "</span></summary>"
                        "<div class=\"ml-1 border-l border-border/60\">" (child-rows *standing* 0 page) "</div></details>"))))
+      (sidebar-threads *standing* page)
       (if (empty? inbox) ""
           (str (list "<a href=\"?surface=inbox\" data-nav data-inbox-sidebar aria-label=\"Show Inbox\" class=\"shrink-0 justify-center rounded-md text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 mx-2 flex w-[calc(100%-1rem)] items-center gap-1.5 py-1.5 pr-2 pl-9 text-left font-normal focus-visible:ring-1 hover:bg-sidebar-accent/50\">" (icon "inbox" "size-3 shrink-0 text-amber-700 dark:text-amber-300")
                      "<span class=\"min-w-0 flex-1 truncate font-mono text-[10.5px] text-amber-700 dark:text-amber-300\">Inbox · " (count inbox) "</span>"
@@ -517,7 +518,7 @@
                            (str (list "<details class=\"steps\"><summary class=\"flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground hover:text-foreground\">" (icon "chevron-right" "size-3 shrink-0 transition-transform")
                                       (if (= (count results) (count calls)) "worked" "working") " · " folded " step" (if (= folded 1) "" "s") "</summary>" cards "</details>"))
                            cards))
-                   asks
+                   asks (thread-links c (entry-id entry))
                    "</div>")))))))
 
 ; Ultimate's own prompts to @ultimate (onboarding, the dream's wake-ups)
@@ -551,13 +552,14 @@
         (str (list "<div class=\"entry tally mono\"" (attr "id" id) " style=\"font-size:12px\">" (md (text-of (car p))) "</div>"))
     (if (= role 'system)
         (let ((text (text-of (car p))))
+          (if (thread-told? entry) (str (list "<div hidden" (attr "id" id) "></div>"))
           (if (starts-with? text "[lineage.rewound]")
               (str (list "<details class=\"entry rewound-note\"" (attr "id" id) "><summary class=\"divider\">↶ " "Went back to message #" (let ((at (or2 (text/find text "entry " 0) 0))) (e (text-slice text (+ at 6) (or2 (text/find text "." at) (+ at 6))))) " · what the model was told" "</summary>"
                          "<div class=\"card-body md\">" (md (text-slice text 18 (size text))) "</div></details>"))
           (if (if (starts-with? text "Build changed: ") (contains? text " → ") #f) (build-divider text id)
           (if (starts-with? text "The model failed")
               (str (list "<div class=\"card error entry\"" (attr "id" id) "><div class=\"card-head\">ⓘ The provider returned an error</div><div class=\"card-body\"><pre class=\"mono\" style=\"white-space:pre-wrap;margin:0;font-size:12px\">" (e text) "</pre></div></div>"))
-              (str (list "<div class=\"divider entry" (if (starts-with? text "Paused for ") " text-amber-700 dark:text-amber-300" (if (starts-with? text "Ultimate played by itself") " text-amber-700 dark:text-amber-300" "")) "\"" (attr "id" id) (if (starts-with? text "Paused for ") " data-pause-note" (if (starts-with? text "Ultimate played by itself") " data-pause-autoplayed" "")) ">" (e (first-line text)) "</div>"))))))
+              (str (list "<div class=\"divider entry" (if (starts-with? text "Paused for ") " text-amber-700 dark:text-amber-300" (if (starts-with? text "Ultimate played by itself") " text-amber-700 dark:text-amber-300" "")) "\"" (attr "id" id) (if (starts-with? text "Paused for ") " data-pause-note" (if (starts-with? text "Ultimate played by itself") " data-pause-autoplayed" "")) ">" (e (first-line text)) "</div>")))))))
         (let ((r (get *role-renderers* role)))
           (if r (r c entry) (str (list "<div class=\"entry\"" (attr "id" id) ">" (e (agel/print entry)) "</div>"))))))))))))
 
@@ -565,7 +567,8 @@
 
 ; Blocks: (key version entry tools); an assistant entry gathers the tool
 ; results that follow it.
-(def conv-blocks (fn (c) (reverse (blocks-loop (entries-of c) nil))))
+;; a thread shows its own entries; the history it was forked with is its source's
+(def conv-blocks (fn (c) (reverse (blocks-loop (reverse (own-entries c)) nil))))
 (def blocks-loop (fn (es acc)
   (if (empty? es) acc
       (let ((entry (car es)))
@@ -583,7 +586,7 @@
 (def block-open? (fn (c b)
   (let ((entry (third b)))
     (if (= (entry-role entry) 'assistant)
-        (if (< (count (fourth b)) (count (second (entry-payload entry)))) #t
+        (if (if (has-threads? c (entry-id entry)) #t (< (count (fourth b)) (count (second (entry-payload entry))))) #t
             ;; an extension's card (goal's proposal) follows state beyond the block
             (any? (fn (call) (has-key? *tool-views* (call-name call))) (second (entry-payload entry))))
         #f))))
@@ -642,7 +645,7 @@
 (def remember-window (fn (model w) (def *windows* (assoc *windows* model w)) w))
 (def window-id (fn (model)
   (let ((m (let ((at (text/find model "/" 0))) (if at (text-slice model (+ at 1) (size model)) model))))
-    (if (= m "haiku") "claude-haiku-5-5" (if (= m "sonnet") "claude-sonnet-5-5" (if (= m "opus") "claude-opus-5-5" (if (= m "fable") "claude-fable-5-2" m)))))))
+    (if (= m "haiku") "claude-haiku-5-5" (if (= m "sonnet") "claude-sonnet-5-6" (if (= m "opus") "claude-opus-5-6" (if (= m "fable") "claude-fable-5-2" m)))))))
 (def catalog-window (fn (id)
   (let ((row (find-first (fn (r) (= (car r) id)) (fold (fn (acc p) (append acc (fifth p))) nil pi-catalog))))
     (if row (nth row 7) 200000))))
@@ -659,7 +662,7 @@
                      "</div></div></details>"))))))))
 
 (def render-composer (fn (c page)
-  (let ((busy (busy? c)) (side (= (get page 'target) "side")))
+  (let ((busy (busy? c)) (side (= (get page 'target) "side")) (threaded (if (= (get page 'target) "thread") (= (conv-field c 'kind) 'standing) #f)))
     (str (list
       "<div class=\"composer-wrap mx-auto w-full max-w-(--reading-width,46rem) px-3 sm:px-6 pb-2\" id=\"composer-wrap\" data-ui=\"composer\">"
       (plan-pill c)
@@ -672,15 +675,19 @@
           "")
       "<div data-ui=\"composer-top\" class=\"relative flex min-w-0 items-center gap-2 pb-1.5 font-mono text-[11px]\"><div class=\"ml-auto flex min-w-41 items-center gap-2\">"
       "<span data-ui=\"side-chat-hint\" class=\"min-w-0 truncate text-muted-foreground/70 pointer-coarse:hidden\">" (kbd "Tab") " " (if side "back to the conversation" "side chat") "</span>"
+      (if (= (conv-field c 'kind) 'standing)
+          (str (list "<button type=\"button\" data-ui=\"thread-switch\" aria-pressed=\"" (if threaded "true" "false") "\" title=\"Each message starts a thread forked from this conversation\" data-post=\"/api/target\" data-arg-target=\"" (if threaded "normal" "thread")
+                     "\" class=\"flex h-5 shrink-0 items-center gap-1 rounded-full px-2 text-[10.5px] " (if threaded "bg-background text-foreground shadow-xs" "bg-muted/60 text-muted-foreground/70") "\">" (icon "message-square" "size-2.5") "Thread</button>")) "")
       "<button type=\"button\" data-post=\"/api/target\" data-arg-target=\"" (if side "normal" "side") "\"" (if side " data-pressed" "") " aria-label=\"Composer target · Tab switches\" data-ui=\"side-chat-switch\" class=\"inline-flex items-center justify-center whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 group/side-mode relative h-5 shrink-0 gap-0 rounded-full bg-muted/60 p-0.5 font-mono text-[10.5px] font-normal data-pressed:bg-muted/60 data-pressed:text-inherit\">"
       "<span style=\"transition-timing-function:cubic-bezier(0.2, 0.8, 0.2, 1)\" class=\"absolute top-0.5 bottom-0.5 left-0.5 w-[4.75rem] rounded-full bg-background shadow-xs transition-transform duration-300 motion-reduce:transition-none group-data-pressed/side-mode:translate-x-[4.75rem]\"></span>"
       "<span class=\"relative z-10 w-[4.75rem] text-center whitespace-nowrap transition-colors " (if side "text-muted-foreground/70" "text-foreground") "\">Normal</span>"
       "<span class=\"relative z-10 flex w-[4.75rem] items-center justify-center gap-1 whitespace-nowrap transition-colors " (if side "text-foreground" "text-muted-foreground/70") "\">" (icon "git-fork" "size-2.5") "Side chat</span></button></div></div>"
-      "<form class=\"composer group/keel relative flex w-full flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors focus-within:border-foreground/25\" data-ui=\"prompt-box\" data-form=\"" (if side "/api/side" "/api/submit") "\" data-clear" (attr "data-arg-conversation" c) ">"
+      "<form class=\"composer group/keel relative flex w-full flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors focus-within:border-foreground/25\" data-ui=\"prompt-box\" data-form=\"" (if side "/api/side" (if threaded "/api/thread-start" "/api/submit")) "\" data-clear" (attr "data-arg-conversation" c) ">"
       "<input type=\"hidden\" name=\"mode\" value=\"steer\">"
       "<div class=\"grid\"><textarea id=\"composer-text\" name=\"text\" rows=\"1\" data-enter data-slot=\"textarea\" style=\"field-sizing: content;\" class=\"min-w-0 border-input placeholder:text-muted-foreground/60 focus-visible:border-ring focus-visible:ring-ring/40 aria-invalid:border-error data-disabled:opacity-60 h-auto py-2 block min-h-0 w-full resize-none rounded-none border-0 bg-transparent font-sans outline-none [grid-area:1/1] focus-visible:border-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-60 max-h-80 px-3.5 pt-3 pb-1 text-[14px]\" placeholder=\""
+      (if threaded "Start a thread: one question, taken further beside this conversation…"
       (if side "Talk a tangent through without taking over this conversation…"
-          (if busy "Steer the run, or queue a follow-up…" (if (= c *standing*) "Ask Ultimate anything, paste a screenshot, or tap ⌘+⇧+Space to dictate…" (e (cat "Message " (conv-title c))))))
+          (if busy "Steer the run, or queue a follow-up…" (if (= c *standing*) "Ask Ultimate anything, paste a screenshot, or tap ⌘+⇧+Space to dictate…" (e (cat "Message " (conv-title c)))))))
       "\"></textarea></div>"
       "<div class=\"@container flex items-center justify-between gap-2 px-2 pt-1 pb-2\"><div class=\"flex min-w-0 items-center gap-1 overflow-hidden\">" (model-chip c) "</div>"
       "<div class=\"flex max-w-full min-w-0 shrink-0 items-center gap-0.5\">"

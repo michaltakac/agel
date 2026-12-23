@@ -21,6 +21,8 @@ if "--mcp-config" not in args:
     log.write((text if "--input-format" in args else json.dumps({"plain": text})) + "\n")
     out({"type": "result", "is_error": False, "usage": USAGE, "result": "Done." if "[result " in text else 'Reading.\n```call\n(read "pic.png")\n```'})
     sys.exit(0)
+log.write(json.dumps({"args": args}) + "\n")
+log.flush()
 for line in sys.stdin:
     log.write(line)
     log.flush()

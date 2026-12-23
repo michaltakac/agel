@@ -47,7 +47,9 @@
             (if (empty? allowed) *tool-order*
                 (filter (fn (name) (if (member? name allowed) #t (granted? name (get-or agent "name" "")))) *tool-order*))))))
 
-(def system-prompt (fn (c)
+; A thread is sent its source's prompt, byte for byte (threads.agel).
+(def system-prompt (fn (c) (system-prompt-of (let ((t (conv-field c 'thread))) (if t (get t 'source) c)))))
+(def system-prompt-of (fn (c)
   (let ((agent (agent-def (conv-field c 'agent))))
     (str (list
       "<identity>\nYou are " (get agent "name") ", an agent of UltimateAgel, a coding agent that runs on the Agel "
@@ -117,7 +119,7 @@
 ; entries after upto. The texts in the cache are newest first, as entries are.
 (def compacted-transcript (fn (c comp budget cache)
   (let ((texts (after-compaction (conv-field c 'entries) (second cache) (car comp) nil)))
-    (let ((head (cat "[summary]\nEarlier entries, summarized when the transcript was compacted (read them in full with (codemode \"(entries " (cat (int->text c) ")\")):\n"))))
+    (let ((head (cat "[summary]\nEarlier entries, summarized when the transcript was compacted (read them in full with (codemode \"(entries " (cat (int->text (let ((t (conv-field c 'thread))) (if (if t (<= (car comp) (get t 'at)) #f) (get t 'source) c))) ")\")):\n"))))
       (let ((summary (cat head (second comp))))
         (if (< (+ (size summary) (sum (map-list size texts))) (+ budget 1)) (unlines (cons summary (reverse texts)))
             (cat (cat summary "\n") (transcript-loop texts (- budget (size summary)) nil 0 c))))))))
@@ -245,7 +247,9 @@
     (if (nil? at) m (if (known-provider? (text-slice m 0 at)) (text-slice m (+ at 1) (size m)) m)))))
 (def conv-provider (fn (c) (model-provider (conv-model-full c))))
 (def conv-model (fn (c) (model-id (conv-model-full c))))
-(def conv-effort (fn (c) (let ((v (if (nil? c) nil (choice (cat "effort:" (int->text c)) nil)))) (if (nil? v) (or2 (choice "effort" nil) "") v))))
+(def conv-effort (fn (c)
+  (let ((v (if (nil? c) nil (choice (cat "effort:" (int->text c)) nil))))
+    (clamp-effort (conv-model-full c) (if (nil? v) (or2 (choice "effort" nil) "") v)))))
 
 (def claude-start (fn (c system prompt start) (claude-start-argv c (claude-argv c system) prompt start nil #f)))
 ; A prompt with images goes in as one stream-json user message.
@@ -325,7 +329,7 @@
                      (save-session! c (assoc (assoc (assoc key "sid" sid) "sent" sent) "bytes" (size prompt)))
                      (def *prompt-bytes* (+ *prompt-bytes* (size prompt)))
                      (list (session-argv c system "--session-id" sid) prompt)))))
-      (if (session-usable? sess key)
+      (if (if (session-usable? sess key) (nil? (get-or sess "fork" nil)) #f)
           (let ((delta (cat (session-delta c (get sess "sent")) "\n[assistant]\n")))
             (save-session! c (assoc (assoc sess "sent" sent) "bytes" (+ (get-or sess "bytes" 0) (size delta))))
             (def *prompt-bytes* (+ *prompt-bytes* (size delta)))

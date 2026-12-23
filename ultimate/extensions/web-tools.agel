@@ -1,7 +1,11 @@
-; web: lets agents read web pages (`fetch`, through curl, no key) and search
-; the web (`search`, through the Parallel API; needs the PARALLEL_API_KEY
-; secret), as the original's "parallel" extension does.
-(defextension "web" "fetch reads a web page; search searches the web (Parallel API key)." #t)
+; web: search the web (`search`) and read web pages (`fetch`) through the
+; Parallel API, as the original's "parallel" extension (web_search and
+; web_fetch): ranked pages with excerpts, and clean text of pages that need
+; JavaScript and of PDFs. Needs the PARALLEL_API_KEY secret. Without it, and
+; for this machine's own addresses, fetch reads one page through curl with
+; its tags removed. Output is capped at 50 KB or 2000 lines.
+; ULTIMATE_PARALLEL_TEST_URL replaces the API's base, for local fakes only.
+(defextension "web" "fetch reads web pages and PDFs; search searches the web (Parallel API key)." #t)
 (defsecret "PARALLEL_API_KEY" "parallel.ai API key for web search and fetch" "https://platform.parallel.ai")
 
 ; HTML to readable text: drop scripts and styles, tags, collapse blank lines.
@@ -15,31 +19,143 @@
     (let ((t2 (strip-between (text/replace-all (text/replace-all (text/replace-all t "<br" "\n<br") "</p>" "\n</p>") "</h" "\n</h") "<" ">")))
       (unlines (filter (fn (l) (not (= l ""))) (map-list text/trim (lines (text/replace-all (text/replace-all (text/replace-all t2 "&amp;" "&") "&lt;" "<") "&gt;" ">")))))))))
 
-(deftool "fetch" #t "- (fetch url): a web page as text (scripts, styles and tags removed), up to 40 KB."
-  (fn (ctx args)
-    (let ((url (arg-text args 0 "fetch")))
-      (if (not (if (starts-with? url "https://") #t (starts-with? url "http://"))) (fail "fetch takes an http or https URL.")
-          (proc-op (list "curl" "-sSL" "--max-time" "30" "-A" "Mozilla/5.0 (Ultimate)" "-w" "\n%{http_code} %{content_type}" url) nil nil
-                   (fn (out err code)
-                     (if (not (= code 0)) (fail (cat "curl: " (clip err 500)))
-                         (let ((i (last-newline out (- (size out) 1))))
-                           (let ((meta (text-slice out (+ i 1) (size out))) (body (text-slice out 0 i)))
-                             (let ((status (car (split-once meta " "))) (type (or2 (second (split-once meta " ")) "")))
-                               (list (str (list "[" status " " type "]\n" (clip (if (contains? type "html") (html->text body) body) 40000)))
-                                     (not (starts-with? status "2")))))))))))))
+(def parallel-cap (fn (t)
+  (let ((ls (text/split t "\n")))
+    (let ((few (if (< 1999 (count ls)) (unlines (take ls 1999)) t)))
+      (if (if (= few t) (< (size t) 51201) #f) t
+          (cat (cut few 51150) "\n[Output truncated to 50KB / 2000 lines.]"))))))
 
-(deftool "search" #t "- (search query): search the web; titles, URLs and excerpts of the top results."
-  (fn (ctx args)
-    (let ((key (secret "PARALLEL_API_KEY")) (q (arg-text args 0 "search")))
-      (if (nil? key) (fail "Web search needs a Parallel API key: add the PARALLEL_API_KEY secret (Secrets panel).")
-          (proc-op (curl-argv "POST" "https://api.parallel.ai/v1beta/search" (list (cat "x-api-key: " key) "content-type: application/json") "x")
-                   nil (json-emit (dict "objective" q "search_queries" (list q) "max_results" 8 "max_chars_per_result" 1500))
-                   (fn (out err code)
-                     (let ((r (curl-result out)))
-                       (if (not (= (car r) 200)) (fail (str (list "Parallel answered " (car r) ": " (clip (second r) 500))))
-                           (let ((results (get-or (json-parse (second r)) "results" nil)))
-                             (ok (unlines (map-list (fn (x) (str (list "- " (get-or x "title" "") "\n  " (get-or x "url" "") "\n  "
-                                                                       (clip (text/join (map-list text-of (get-or x "excerpts" nil)) " … ") 1500))))
-                                                    results))))))))))))
+; One call to the Parallel API: (then answer) once it comes, else a failure
+; worded as the original's.
+(def parallel-call (fn (path body then)
+  (let ((key (secret "PARALLEL_API_KEY")))
+    (if (nil? key) (fail "Missing PARALLEL_API_KEY: add it in the Secrets panel (⌘K → Secrets).")
+        (proc-op (append (list "curl" "-sS" "--max-time" "120") (cdr (drop (curl-argv "POST" (cat (or2 (env/get "ULTIMATE_PARALLEL_TEST_URL") "https://api.parallel.ai/v1") path)
+                                                                          (list "accept: application/json" "content-type: application/json" (cat "x-api-key: " key)) "x") 4)))
+                 nil (json-emit body)
+                 (fn (out err code)
+                   (if (= code 28) (fail "Parallel API request timed out after 120 seconds.")
+                   (if (not (= code 0)) (fail "Could not reach the Parallel API.")
+                       (let ((r (curl-result (text/replace-all out key "[redacted]"))))
+                         (let ((j (json-or-nil (second r))) (status (car r)))
+                           (if (not (= status 200)) (fail (parallel-refusal status j))
+                               (if (if j (= (type-of (get-or j "session_id" nil)) 'string) #f) (then j)
+                                   (fail "Parallel API returned an unexpected response shape.")))))))))))))
+(def parallel-refusal (fn (status j)
+  (let ((err (or2 (json-map (if j (get-or j "error" nil) nil)) (dict))))
+    (if (member? status '(401 403)) (str (list "PARALLEL_API_KEY was rejected (HTTP " status "). Replace it in the Secrets panel (⌘K → Secrets)."))
+    (if (= status 429) "Parallel API rate limit exceeded. Wait and try again."
+        (str (list (clip (text-of (get-or err "message" (str (list "Parallel API request failed with HTTP " status ".")))) 500)
+                   (if (get-or err "ref_id" nil) (str (list " (reference: " (get err "ref_id") ")")) ""))))))))
+(def json-map (fn (v) (if (= (type-of v) 'map) v nil)))
+(def parallel-warnings (fn (j)
+  (let ((ws (filter (fn (w) (= (type-of w) 'map)) (or2 (get-or j "warnings" nil) nil))))
+    (if (empty? ws) "" (str (list "Warnings:\n" (unlines (map-list (fn (w) (cat "- " (clip (text-of (get-or w "message" "")) 1000))) ws)) "\n\n"))))))
+(def excerpts-of (fn (x) (text/join (map-list text-of (or2 (get-or x "excerpts" nil) nil)) "\n\n")))
+(def published-line (fn (x) (if (get-or x "publish_date" nil) (cat "\nPublished: " (get x "publish_date")) "")))
+
+(def web-date? (fn (t) (if (= (size t) 10) (if (= (text-slice t 4 5) "-") (= (text-slice t 7 8) "-") #f) #f)))
+(def web-search (fn (ctx args)
+  (let ((q (arg-text args 0 "search")) (o (option-args "search" (cdr args) (list "searchQueries" "maxResults" "afterDate"))))
+    (let ((queries (let ((v (get-or o "searchQueries" nil))) (if (nil? v) (list q) (if (= (type-of v) 'list) (map-list text-of v) (list (text-of v)))))) (n (get-or o "maxResults" 10)) (after (get-or o "afterDate" nil)))
+      (if (if (= (type-of n) 'int) (if (< 0 n) (< 20 n) #t) #t) (fail "search: maxResults is 1 to 20")
+      (if (< 5 (count queries)) (fail "search: at most 5 searchQueries")
+      (if (if after (not (web-date? after)) #f) (fail "search: afterDate is YYYY-MM-DD")
+          (parallel-call "/search"
+            (dict "objective" q "search_queries" queries "mode" "turbo" "max_chars_total" 40000 "client_model" (conv-model (get ctx 'conv))
+                  "advanced_settings" (fields (dict "max_results" n) (if after (list "source_policy" (dict "after_date" after)) nil)))
+            (fn (j)
+              (let ((rs (or2 (get-or j "results" nil) nil)))
+                (ok (parallel-cap (str (list "Found " (count rs) " results for: " q "\n\n" (parallel-warnings j)
+                                             (text/join (map-list (fn (i) (let ((x (nth rs i)))
+                                                                            (str (list (+ i 1) ". " (or2 (get-or x "title" nil) "Untitled page") "\nURL: " (get-or x "url" "") (published-line x) "\n" (excerpts-of x)))))
+                                                                  (range 0 (count rs)))
+                                                        "\n\n---\n\n")))))))))))))))
+
+(def web-url? (fn (u) (if (= (type-of u) 'string) (if (starts-with? u "https://") #t (starts-with? u "http://")) #f)))
+(def url-host (fn (u) (let ((rest (or2 (second (split-once u "://")) u))) (car (text/split (car (text/split (car (text/split rest "/")) "?")) ":")))))
+(def here-url? (fn (u) (let ((h (url-host u))) (if (member? h (list "localhost" "[" "0.0.0.0")) #t (if (starts-with? h "127.") #t (ends-with? h ".localhost"))))))
+(def web-fetch (fn (ctx args)
+  (let ((urls (let ((u (car args))) (if (= (type-of u) 'list) u (list u)))) (objective (second args)))
+    (if (if (empty? urls) #t (if (< 20 (count urls)) #t (not (all? web-url? urls)))) (fail "fetch takes an http or https URL, or a list of up to 20.")
+        (if (if (nil? (secret "PARALLEL_API_KEY")) #t (any? here-url? urls))
+            (if (= (count urls) 1) (plain-fetch (car urls)) (fail "Fetching several pages at once needs the PARALLEL_API_KEY secret, and public pages; fetch them one at a time."))
+            (parallel-call "/extract"
+              (fields (dict "urls" urls "max_chars_total" 40000 "client_model" (conv-model (get ctx 'conv))) (if (nil? objective) nil (list "objective" (text-of objective))))
+              (fn (j)
+                (let ((rs (or2 (get-or j "results" nil) nil)) (errs (or2 (get-or j "errors" nil) nil)))
+                  (list (parallel-cap (str (list
+                          (if (empty? errs) "" (str (list "Fetch errors:\n" (unlines (map-list (fn (x) (str (list "- " (get-or x "url" "") " — " (get-or x "error_type" "error")
+                                                                                                                 (if (get-or x "http_status_code" nil) (str (list " (HTTP " (get x "http_status_code") ")")) "")))) errs)) "\n\n")))
+                          (parallel-warnings j)
+                          (if (empty? rs) "No page content was extracted."
+                              (text/join (map-list (fn (x) (str (list "## " (or2 (get-or x "title" nil) (get-or x "url" "")) "\n\nSource: " (get-or x "url" "") (published-line x) "\n\n"
+                                                                      (let ((full (get-or x "full_content" nil))) (if full full (excerpts-of x))))))
+                                                   rs)
+                                         "\n\n---\n\n")))))
+                        (if (empty? rs) (not (empty? errs)) #f))))))))))
+(def plain-fetch (fn (url)
+  (proc-op (list "curl" "-sSL" "--max-time" "30" "-A" "Mozilla/5.0 (Ultimate)" "-w" "\n%{http_code} %{content_type}" url) nil nil
+           (fn (out err code)
+             (if (not (= code 0)) (fail (cat "curl: " (clip err 500)))
+                 (let ((i (last-newline out (- (size out) 1))))
+                   (let ((meta (text-slice out (+ i 1) (size out))) (body (text-slice out 0 i)))
+                     (let ((status (car (split-once meta " "))) (type (or2 (second (split-once meta " ")) "")))
+                       (list (str (list "[" status " " type "]\n" (clip (if (contains? type "html") (html->text body) body) 40000)))
+                             (not (starts-with? status "2")))))))))))
+
+(deftool "fetch" #t "- (fetch url [objective]) or (fetch (url ...) [objective]): public web pages (up to 20) as clean text, JavaScript-rendered pages and PDFs included; objective says what to prioritize. For raw files, APIs, JSON feeds and localhost use curl through bash. Up to 50 KB."
+  (fn (ctx args) (web-fetch ctx args)))
+(deftool "search" #t "- (search query [searchQueries (\"keywords\" ...) maxResults 10 afterDate \"2026-01-31\"]): search the web; ranked pages with titles, URLs, dates and excerpts. query is a self-contained description of what to find; searchQueries are 2-3 short keyword queries from different angles. For a known page use fetch."
+  (fn (ctx args) (web-search ctx args)))
 (grant "fetch" 'all)
 (grant "search" 'all)
+
+; ---- the cards, as the original's: a line while they succeed (query or
+; address, top domains, how many), opening to titles, dates and excerpts or
+; the pages' text. They ask nothing of the web; a link loads when followed.
+
+; The result text's items: (title url date body)
+(def web-item (fn (t title-mark url-mark)
+  (let ((at (text/find t url-mark 0)))
+    (if (nil? at) nil
+        (let ((rest (text-slice t (+ at (size url-mark)) (size t))))
+          (let ((after (text-after-line rest)))
+            (let ((dated (starts-with? after "Published: ")))
+              (list (let ((line (last (lines (text/trim (text-slice t 0 at)))))) (or2 (second (split-once line title-mark)) line)) (first-line rest)
+                    (if dated (first-line (text-after after "Published: ")) nil)
+                    (text/trim (if dated (text-after-line after) after))))))))))
+(def web-items (fn (name text)
+  (filter some? (map-list (fn (t) (if (= name "search") (web-item t ". " "\nURL: ") (web-item t "## " "\nSource: "))) (text/split text "\n\n---\n\n")))))
+(def web-domains (fn (items) (text/join (take (dedupe (map-list (fn (x) (url-host (second x))) items)) 3) ", ")))
+(def few-lines (fn (t n) (unlines (take (filter (fn (l) (not (= (text/trim l) ""))) (lines t)) n))))
+(def web-item-html (fn (name x open)
+  (str (list "<div class=\"web-item\"><a" (attr "href" (second x)) " target=\"_blank\" rel=\"noopener noreferrer\">" (e (clip (car x) 200)) "</a> <span class=\"muted\">" (e (url-host (second x))) (if (third x) (cat " · " (e (third x))) "") "</span>"
+             (if (= name "search") (str (list "<div class=\"web-excerpt\">" (e (cut (few-lines (fourth x) 3) 600)) "</div>"))
+                 (str (list "<details" (if open " open" "") "><summary class=\"muted\">page text</summary><div class=\"web-page\">" (e (cut (fourth x) 20000)) "</div></details>")))
+             "</div>"))))
+(def web-count (fn (n word) (say (list n " " word (if (= n 1) "" "s")))))
+(def web-card (fn (name call result)
+  (let ((lead (tool-lead name (cdr (second call)))) (text (text-of (third result))) (failed (fourth result)))
+    (let ((items (if failed nil (web-items name text))) (warned (count (filter (fn (l) (starts-with? l "- ")) (if (contains? text "Warnings:\n") (lines (car (split-once (or2 (second (split-once text "Warnings:\n")) "") "\n\n"))) nil))))
+          (errors (if (starts-with? text "Fetch errors:\n") (lines (car (split-once (text-after text "Fetch errors:\n") "\n\n"))) nil)) (key (contains? text "PARALLEL_API_KEY")))
+      (str (list "<details class=\"tool web-card " (if failed "failed\" open" "done\"") " data-web-card><summary><span class=\"icon\">" (tool-icon (if failed 'failed 'done)) "</span><b>" (if (= name "search") "web search" "web fetch") "</b>"
+                 "<span class=\"lead\">" (e lead) (if (empty? items) "" (cat " · " (e (web-domains items)))) "</span>"
+                 "<span class=\"dur\">" (text/join (filter (fn (x) (not (= x "")))
+                                                         (list (if failed "" (web-count (count items) (if (= name "search") "result" "page")))
+                                                               (if (empty? errors) "" (str (list (count errors) " failed"))) (if (= warned 0) "" (web-count warned "warning")))) " · ") "</span>"
+                 (if (if failed key #f) (str (list "<button type=\"button\" class=\"btn\" data-post=\"/api/panel\" data-arg-tab=\"secrets\">" (if (contains? text "rejected") "Replace key" "Add key") "</button>")) "")
+                 "</summary><div class=\"web-items\">"
+                 (if (if failed #t (empty? items)) (str (list "<pre class=\"out\">" (e (tail-text text 8000)) "</pre>"))
+                     (str (list (str (map-list (fn (l) (str (list "<div class=\"warn-text\">" (e l) "</div>"))) errors))
+                                (str (map-list (fn (x) (web-item-html name x (= (count items) 1))) items)))))
+                 "</div></details>"))))))
+(def *web-cards* (dict))
+(def web-view (fn (name)
+  (fn (c call result)
+    (if (nil? result) nil
+        (let ((hit (get-or *web-cards* (car call) nil)))
+          (if hit hit (let ((html (web-card name call result))) (def *web-cards* (assoc *web-cards* (car call) html)) html)))))))
+(deftoolview "search" (web-view "search"))
+(deftoolview "fetch" (web-view "fetch"))
+(defcss ".web-items{padding:8px 10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px}.web-item a{color:var(--foreground);text-decoration:underline}.web-excerpt{color:var(--muted-foreground);white-space:pre-wrap;overflow-wrap:anywhere}.web-page{max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding-top:6px}")

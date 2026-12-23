@@ -35,6 +35,7 @@ extensions/health.agel
 extensions/presence.agel
 extensions/classify.agel
 extensions/phase.agel
+extensions/speech.agel
 extensions/read-aloud.agel
 extensions/dictation.agel
 extensions/share.agel
@@ -83,6 +84,7 @@ extensions/durable.agel
 extensions/cloud.agel
 extensions/showme.agel
 extensions/talk.agel
+extensions/threads.agel
 extensions/dream.agel
 extensions/summaries.agel
 extensions/row-menu.agel
