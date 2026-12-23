@@ -5,6 +5,8 @@
 //! A frame is `~`, a kind, a socket, a two-byte length, that many bytes, and
 //! a CRC-16 of all but the `~`. Either side may have `WINDOW` bytes of data
 //! per socket on the way; the reader gives credit back as the data is read.
+//! Each side says when it closes a socket, and its number is free again when
+//! both have: what is still on the way must not reach its successor.
 //! A frame that fails its CRC resets both sides: every socket closes.
 #![no_std]
 #![no_main]
@@ -66,6 +68,8 @@ enum Stage {
     /// The relay's, for this port, not yet accepted.
     Waiting(u16),
     Open,
+    /// The world is done with it; the relay may not be.
+    Closing,
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +79,8 @@ struct Socket {
     held: bool,
     /// The other side has closed it.
     over: bool,
+    /// The other side knows that this one has.
+    told: bool,
     start: usize,
     length: usize,
     /// Bytes this side may still send.
@@ -87,6 +93,7 @@ const FREE: Socket = Socket {
     stage: Stage::Free,
     held: false,
     over: false,
+    told: false,
     start: 0,
     length: 0,
     credit: WINDOW,
@@ -280,11 +287,34 @@ impl Link {
         for socket in &mut self.sockets {
             if socket.held {
                 socket.over = true;
+                socket.told = true;
                 socket.stage = Stage::Open;
             } else {
                 *socket = FREE;
             }
         }
+    }
+
+    /// Finish closing a socket: say so, once there is room to, and free its
+    /// number when the relay has said so too.
+    fn settle(&mut self, socket: usize) {
+        if self.sockets[socket].stage != Stage::Closing {
+            return;
+        }
+        if !self.sockets[socket].told {
+            self.sockets[socket].told = self.send(CLOSED, socket, &[]);
+        }
+        if self.sockets[socket].told && self.sockets[socket].over {
+            self.sockets[socket] = FREE;
+        }
+    }
+
+    fn close(&mut self, socket: usize) {
+        let state = &mut self.sockets[socket];
+        state.held = false;
+        state.length = 0;
+        state.stage = Stage::Closing;
+        self.settle(socket);
     }
 
     fn frame_arrived(&mut self, kind: u8, socket: usize, bytes: &[u8]) {
@@ -323,23 +353,23 @@ impl Link {
         };
         match kind {
             OPENED if state.stage == Stage::Connecting => state.stage = Stage::Open,
-            ARRIVED if socket >= OURS && bytes.len() == 2 && !state.held => {
+            ARRIVED if socket >= OURS && bytes.len() == 2 && state.stage == Stage::Free => {
                 *state = FREE;
                 state.stage = Stage::Waiting(u16::from_le_bytes([bytes[0], bytes[1]]));
             }
-            CLOSED => {
+            CLOSED if state.stage != Stage::Free => {
+                state.over = true;
                 if state.held {
-                    state.over = true;
                     state.stage = Stage::Open;
                 } else {
-                    *state = FREE;
+                    self.close(socket);
                 }
             }
             CREDIT if bytes.len() == 2 => {
                 let credit = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
                 state.credit = (state.credit + credit).min(WINDOW);
             }
-            BYTES if state.stage != Stage::Free => {
+            BYTES if matches!(state.stage, Stage::Open | Stage::Waiting(_)) => {
                 let buffer = incoming(socket);
                 for byte in bytes.iter().take(WINDOW - state.length) {
                     buffer[(state.start + state.length) % WINDOW] = *byte;
@@ -374,13 +404,6 @@ impl Link {
             .get(socket)
             .is_some_and(|state| state.held)
             .then_some(socket)
-    }
-
-    fn close(&mut self, socket: usize) {
-        if !self.sockets[socket].over {
-            self.send(CLOSED, socket, &[]);
-        }
-        self.sockets[socket] = FREE;
     }
 
     fn receive(&mut self, socket: usize, most: usize) -> [u64; 4] {
@@ -572,6 +595,9 @@ pub extern "C" fn notified(channel: Channel) {
     let link = link();
     link.take_input();
     link.pump();
+    for socket in 0..net::SOCKETS {
+        link.settle(socket);
+    }
     if channel == UART {
         sys::irq_ack(UART);
     }

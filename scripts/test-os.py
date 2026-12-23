@@ -210,6 +210,16 @@ def main():
         machine.wait(lambda: 'data-ui="wordmark"' in get("/"))
         step("UltimateAgel serves its UI from an seL4 protection domain, %d s after power-on" % (time.time() - started))
 
+        # Connections that come and go, half of them hung up on half way, must
+        # leave the network as it was: each page still arrives whole.
+        for turn in range(60):
+            with socket.create_connection(("127.0.0.1", UI), timeout=PATIENCE) as visitor:
+                visitor.sendall(b"GET /%s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" % (b"" if turn % 2 else b"favicon.svg"))
+                visitor.recv(100)
+        if "</html>" not in get("/"):
+            fail("a page did not arrive whole after many short connections")
+        step("sixty connections, half cut off mid-page, and the next page is whole")
+
         ask(machine, "Make me a counter for glasses of water.", "Your counter is on the Programs page.")
         page = get("/?surface=programs")
         if 'data-program="tally"' not in page or "Another glass" not in page:

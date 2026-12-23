@@ -31,8 +31,8 @@ call=$(grep -o 'data-arg-key="call:c[^"]*"' "$work/events" | head -1 | sed 's/da
 post /api/sys-toggle "{\"key\": \"$call\"}"
 wait_for 'data-trace="T2\.' "$work/events"
 # 20 s of quiet close the runs: the scouts read finished and fold
-n=0; until get '/?surface=system' | grep -q '+4 finished'; do n=$((n + 1)); [ $n -lt 80 ] || fail "finished scouts do not fold"; sleep 0.5; done
-expect "$(get '/?surface=system')" 'data-folded-under="3" hidden' "the folded scouts"
+n=0; until page=$(get '/?surface=system') && printf '%s' "$page" | grep -q '+4 finished'; do n=$((n + 1)); [ $n -lt 80 ] || fail "finished scouts do not fold"; sleep 0.5; done
+expect "$page" 'data-folded-under="3" hidden' "the folded scouts"
 post /api/sys-window '{"window": "2h"}'
 wait_for 'data-arg-window="2h" aria-checked="true"' "$work/events"
 

@@ -73,6 +73,8 @@ class Relay:
         self.poll = selectors.DefaultSelector()
         self.poll.register(line.number, selectors.EVENT_READ, ("line", None))
         self.listeners, self.connections = {}, {}
+        # Closed here, but not yet by Agel OS: these numbers are not free.
+        self.closed = set()
 
     def say(self, *words):
         if not self.quiet:
@@ -144,6 +146,14 @@ class Relay:
     def reset(self):
         for number in list(self.connections):
             self.drop(number)
+        self.closed.clear()
+
+    def finish(self, number):
+        """Close a connection and say so; its number is free when both have."""
+        if not self.connections[number]["closing"]:
+            self.closed.add(number)
+        self.drop(number)
+        self.send(b"X", number)
 
     def drop(self, number):
         state = self.connections.pop(number)
@@ -155,7 +165,7 @@ class Relay:
         wanted = 0
         if state["opening"] or state["pending"]:
             wanted |= selectors.EVENT_WRITE
-        if state["credit"] > 0 and not state["opening"]:
+        if state["credit"] > 0 and not state["opening"] and not state["closing"]:
             wanted |= selectors.EVENT_READ
         if wanted == state["registered"]:
             return
@@ -177,7 +187,7 @@ class Relay:
     def arrived(self, listener, port):
         connection, _ = listener.accept()
         for number in range(OURS, SOCKETS):
-            if number not in self.connections:
+            if number not in self.connections and number not in self.closed:
                 self.add(number, connection, False)
                 self.send(b"N", number, struct.pack("<H", port))
                 return
@@ -197,7 +207,7 @@ class Relay:
                     del state["pending"][:sent]
                     self.send(b"A", number, struct.pack("<H", sent))
                     if state["closing"] and not state["pending"]:
-                        self.drop(number)
+                        self.finish(number)
                         return
             if mask & selectors.EVENT_READ:
                 data = state["socket"].recv(min(FRAME, state["credit"]))
@@ -208,8 +218,7 @@ class Relay:
         except BlockingIOError:
             pass
         except OSError:
-            self.drop(number)
-            self.send(b"X", number)
+            self.finish(number)
 
     def serve(self, kind, number, data):
         state = self.connections.get(number)
@@ -243,7 +252,9 @@ class Relay:
         elif state and kind == b"X":
             state["closing"] = True
             if not state["pending"]:
-                self.drop(number)
+                self.finish(number)
+        elif kind == b"X":
+            self.closed.discard(number)
 
     def listen(self, port):
         if port in self.listeners:
