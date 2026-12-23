@@ -1,0 +1,68 @@
+; settings: one full-screen page (the Settings tab, or the palette's Open
+; settings) where every extension's configuration lives, each in a section
+; that folds, with a one-line summary of its state, as the original's.
+; An extension adds one with
+;   (defsettings id title order (fn () summary-text) (fn (page) html))
+; Which sections are open is a choice, so it holds across reloads and tabs.
+; /api/settings-open?id=X shows the page with that section open, in view.
+; A section may be an existing dialog or panel drawn in place.
+(defextension "settings" "The Settings page: every extension's configuration in one place." #t)
+
+(def *settings-sections* nil)
+(def defsettings (fn (id title order summary body)
+  (def *settings-sections* (append (filter (fn (s) (not (= (car s) id))) *settings-sections*) (list (list id title order summary body *current-ext*))))))
+(def settings-sections (fn () (sort-by third (filter (fn (s) (ext-on? (sixth s))) *settings-sections*))))
+(def settings-open (fn () (or2 (choice "settings-open" nil) nil)))
+(def settings-section-html (fn (s page)
+  (let ((open (member? (car s) (settings-open))))
+    (str (list "<section class=\"set-sec\" id=\"set-" (car s) "\" data-settings-section=\"" (car s) "\"" (if open " data-open" "") "><button type=\"button\" class=\"set-head\" aria-expanded=\"" (if open "true" "false") "\" data-post=\"/api/settings-toggle\" data-arg-id=\"" (car s) "\">"
+               (icon "chevron-right" "size-3.5 shrink-0") "<b>" (e (second s)) "</b><span class=\"muted\">" (if open "" (ext-render (list (fn () (e (text-of ((fourth s)))))) nil)) "</span></button>"
+               (if open (str (list "<div class=\"set-body\">" (ext-render (list (fifth s)) (list page)) "</div>")) "") "</section>")))))
+(defsurface "settings" (fn (page)
+  (str (list "<main id=\"main\" class=\"flex min-w-0 flex-1 flex-col\"><header id=\"conv-head\" class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-3\"><span class=\"text-[13px] font-medium\">Settings</span></header>"
+             "<div id=\"settings-scroll\" class=\"min-h-0 flex-1 overflow-y-auto\"><div class=\"set-page\">" (str (map-list (fn (s) (settings-section-html s page)) (settings-sections))) "</div></div></main>"))))
+(defaction "settings-toggle" (fn (body page)
+  (let ((id (arg body "id")) (open (settings-open)))
+    (choose! "settings-open" (if (member? id open) (remove-value id open) (append open (list id)))))))
+(defaction "settings-open" (fn (body page)
+  (let ((id (or2 (arg body "id") "")))
+    (if (if (= id "") #f (not (member? id (settings-open)))) (choose! "settings-open" (append (settings-open) (list id))) nil)
+    (if (has-key? page 'conn)
+        (begin (set-page page 'dialog "") (set-page page 'surface "settings")
+               (net/send (get page 'conn) (patch "url" "" "?surface=settings"))
+               (net/send (get page 'conn) (patch "event" "settings-open" id)))
+        nil))))
+(defcommand "Ultimate" "Open settings" "post:/api/settings-open" "⌘ ,")
+(defkey "mod+," "post:/api/settings-open")
+(defclient "(() => {
+  let want = null;
+  const go = () => { if (!want) return; const s = document.getElementById('set-' + want); if (s) { want = null; s.scrollIntoView({ block: 'start' }); s.querySelector('.set-head')?.focus({ preventScroll: true }); } };
+  Ultimate.on('settings-open', (id) => { want = id; go(); });
+  Ultimate.onPatch(go);
+})();")
+(defcss ".set-page{max-width:860px;margin:0 auto;padding:16px 20px 80px}.set-sec{border-bottom:1px solid var(--border)}.set-head{display:flex;align-items:center;gap:8px;width:100%;padding:12px 2px;text-align:left;font-size:13.5px}.set-head .muted{margin-left:auto;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.set-sec[data-open]>.set-head>svg{transform:rotate(90deg)}.set-body{padding:0 2px 18px 22px}.set-body .overlay{position:static;display:block;padding:0;background:none;overflow:visible}.set-body .dialog{width:auto;max-width:none;padding:0;border:0;box-shadow:none;background:none}.set-body .dialog>.close,.set-body .dialog>h2{display:none}")
+
+; ---- the sections
+
+; without acp, whose status starts a shell: this is asked on every render
+(def ready-models (fn () (filter (fn (g) (if (= (car g) "claude-code") (if (= *claude-auth* 'unknown) #f (car *claude-auth*)) (if (member? (car g) (list "scripted" "acp")) #f (car ((fourth g)))))) *model-groups*)))
+(def panel-body (fn (key page) (let ((t (find-first (fn (t) (= (car t) key)) (live-panels)))) (if t (ext-render (list (third t)) (list page)) ""))))
+(defsettings "models" "Models & logins" 10 (fn () (let ((n (count (ready-models)))) (str (list (plural-of n "provider") " ready · " (if (= *model* "") "default model" *model*))))) (fn (page) (ext-dialog "logins" page)))
+; The CLI's own login and plan; login and logout stay external
+(def claude-status-text (fn () (if (= *claude-auth* 'unknown) "not checked" (second *claude-auth*))))
+(defsettings "claude-code" "Claude Code" 15 claude-status-text
+  (fn (page) (str (list "<p data-claude-status>" (e (claude-status-text)) "</p><p class=\"muted\">Install the CLI with <code>npm install -g @anthropic-ai/claude-code</code> and run <code>claude auth login</code>. PI_CLAUDE_CODE_COMMAND names another CLI, PI_CLAUDE_CODE_CONFIG_DIR its config directory.</p>"
+                        "<button type=\"button\" class=\"btn small\" data-post=\"/api/claude-refresh\">Refresh status</button>"))))
+(defaction "claude-refresh" (fn (body page) (begin (def *claude-auth* 'unknown) (def *claude-installed* 'unknown) (claude-code-status) (repaint!))))
+(defcommand "Models" "Claude Code setup…" "post:/api/settings-open?id=claude-code" "")
+(defsettings "agents" "Agents & model families" 20 (fn () (str (list (count (map-keys *agents*)) " agents" (if (empty? *agent-errors*) "" (str (list " · " (count *agent-errors*) " failed to load")))))) (fn (page) (str (list (ext-dialog "families" page) (render-agents)))))
+(defsettings "extensions" "Extensions" 30 (fn () (str (list (count (filter (fn (x) (ext-on? (car x))) *extensions*)) " on of " (count *extensions*) (if (empty? *ext-load-errors*) "" (str (list " · " (count *ext-load-errors*) " failed to load")))))) (fn (page) (panel-body "extensions" page)))
+(defsettings "secrets" "Secrets" 40 (fn () (let ((n (count (missing-secrets)))) (if (= n 0) "all set" (str (list (plural-of n "secret") " missing"))))) (fn (page) (panel-body "secrets" page)))
+(defsettings "tailscale" "Tailscale" 50 (fn () (if (= (ts-get 'state) "disabled") "off" (if (= (ts-get 'state) "ready") *ts-url* (get-or ts-titles (ts-get 'state) (ts-get 'state)))))
+  (fn (page) (if (= (ts-get 'state) "disabled") "<p class=\"muted\">Reach this project from your phone and other devices on your tailnet.</p><button type=\"button\" class=\"btn small primary\" data-post=\"/api/tailscale\">Serve on my tailnet</button>" (ts-card))))
+(defsettings "mcp" "MCP servers" 55 (fn () (let ((n (mcp-names))) (if (empty? n) "none" (str (list (count (filter (fn (x) (= (mcp-get x 'state) 'connected)) n)) " of " (count n) " connected"))))) (fn (page) (if (empty? (mcp-names)) "<p class=\"muted\">No servers: add mcpServers to ~/.ultimate/settings.json.</p>" (mcp-rows))))
+(defsettings "memory" "Memory" 60 (fn () (plural-of (count (map-keys (or2 (conv-field *root* 'memory) (dict)))) "entry")) (fn (page) "<p><a href=\"?surface=memory\" data-nav>Open the project's memory</a></p>"))
+(defsettings "automations" "Automations" 70 (fn () (str (list (count (filter automation-on? (automations))) " armed"))) (fn (page) (render-automations)))
+(defsettings "shortcuts" "Keyboard shortcuts" 80 (fn () (let ((n (count (map-keys (key-overrides))))) (if (= n 0) "defaults" (str (list n " changed"))))) (fn (page) (ext-dialog "shortcuts" page)))
+(defsettings "update" "Update" 90 (fn () (if (upd-preview?) "off in a preview" (let ((c (upd-chip))) (cat (second c) (third c))))) (fn (page) (if (upd-preview?) "<p class=\"muted\">A preview shares its clone and never updates it.</p>" (cat (upd-body) (upd-auto-row)))))
+(defsettings "setup" "Setup on this machine" 5 (fn () (let ((n (count (setup-warnings)))) (if (= n 0) "nothing missing" (plural-of n "issue")))) (fn (page) (setup-list)))

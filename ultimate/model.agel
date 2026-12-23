@@ -87,7 +87,11 @@
     (if (= role 'report) (cat "[report]\n" (car p))
     (if (= role 'system) (cat "[system]\n" (car p))
     (if (= role 'tally) (cat "[tally]\n" (car p))
-        ""))))))))))
+        (let ((f (get-or *role-texts* role nil))) (if f (f p) ""))))))))))))
+; (defroletext 'role (fn (payload) text)): what the model reads of an
+; extension's own entry kind; without one it reads nothing.
+(def *role-texts* (dict))
+(def defroletext (fn (role f) (def *role-texts* (assoc *role-texts* role f))))
 
 ; Older entries are left out once the transcript passes the budget; the
 ; model is told how to read them (codemode `(entries id)`). Nothing is lost:
@@ -227,8 +231,8 @@
 ; with every call (about 170k tokens on a machine with many servers).
 (def claude-argv (fn (c system)
   (let ((model (conv-model c)) (effort (conv-effort c)))
-    (append (list "claude" "-p" "--output-format" "stream-json" "--verbose" "--include-partial-messages"
-                  "--no-session-persistence" "--tools" "" "--strict-mcp-config" "--system-prompt" system)
+    (append (append (claude-cli c) (list "-p" "--output-format" "stream-json" "--verbose" "--include-partial-messages"
+                                         "--no-session-persistence" "--tools" "" "--strict-mcp-config" "--system-prompt" system))
             (append (if (= model "") nil (list "--model" model))
                     (if (= effort "") nil (list "--effort" effort)))))))
 
@@ -291,7 +295,7 @@
     (str (list (hex-of ms 8) "-" (hex-of (+ (* c 4099) *uuid-count*) 4) "-4" (hex-of us 3) "-8" (hex-of (/ us 4096) 3) "-" (hex-of (+ (* us 7919) (* c 104729) *uuid-count*) 12))))))
 
 (def session-key (fn (c system)
-  (dict "system" system "model" (conv-model c) "cwd" (conv-cwd c) "compacted" (agel/print (let ((rw (conv-field c 'rewound))) (if (some? rw) (list (conv-field c 'compacted) rw) (conv-field c 'compacted)))) "native" (native-claude? c))))
+  (dict "system" system "model" (conv-model c) "cwd" (cat (conv-cwd c) (claude-env-text c)) "compacted" (agel/print (let ((rw (conv-field c 'rewound))) (if (some? rw) (list (conv-field c 'compacted) rw) (conv-field c 'compacted)))) "native" (native-claude? c))))
 (def session-usable? (fn (sess key)
   (if (nil? sess) #f
       (if (= (get-or sess "system" "") (get key "system"))
@@ -307,8 +311,8 @@
 
 (def session-argv (fn (c system flag sid)
   (let ((model (conv-model c)) (effort (conv-effort c)))
-    (append (list "claude" "-p" "--output-format" "stream-json" "--verbose" "--include-partial-messages"
-                  flag sid "--tools" "" "--strict-mcp-config" "--system-prompt" system)
+    (append (append (claude-cli c) (list "-p" "--output-format" "stream-json" "--verbose" "--include-partial-messages"
+                                         flag sid "--tools" "" "--strict-mcp-config" "--system-prompt" system))
             (append (if (= model "") nil (list "--model" model))
                     (if (= effort "") nil (list "--effort" effort)))))))
 

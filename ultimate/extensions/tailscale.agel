@@ -12,6 +12,13 @@
 ; The status line's tailnet item opens a popover: the URL with copy and
 ; open, who may open it, or a problem with its hint and Check again.
 ; TAILSCALE_COMMAND names another CLI. Off until turned on here.
+;
+; The registry is changed under a lock directory beside it. Starting also
+; recovers what a dead owner left: its mapping goes when nothing answers at
+; its loopback target, and an entry whose folder is gone, or a preview's
+; ("temporary"), goes too. A mapping someone else made on our port is a
+; port conflict, never replaced. An instance preview publishes under its own
+; home while this one is served, and its port is freed when it stops.
 (defextension "tailscale" "Serve this Ultimate on your tailnet with tailscale serve (needs Tailscale)." #t)
 
 (def ts-cmd (fn () (let ((c (env/get "TAILSCALE_COMMAND"))) (if (if c (not (= c "")) #f) c "tailscale"))))
@@ -41,13 +48,61 @@
     (if (= (type-of a) 'list) a (if (ts-get 'owner) (list (ts-get 'owner)) nil)))))
 
 ;; the registry: {"ports": {"<project>": {"port": n, "owner": "pid:token"}}}
-(def ts-registry-path (fn () (path-join *user-dir* "tailscale.json")))
+(def ts-registry-path (fn () (let ((p (or2 (env/get "ULTIMATE_TAILSCALE_REGISTRY") ""))) (if (= p "") (path-join *user-dir* "tailscale.json") p))))
+; an instance preview's address is its home's, not the project's
+(def ts-preview? (fn () (not (= (or2 (env/get "ULTIMATE_INSTANCE_OWNER") "") ""))))
+(def ts-key (fn () (if (ts-preview?) *home* *project*)))
+(def pid-alive? (fn (pid) (if (nil? (text->int pid)) #f (= 0 (get (run-cli (list "ps" "-p" pid) nil nil 3000) 'code)))))
+(def entry-pid (fn (entry) (car (text/split (text-of (or2 (get-or entry "owner" nil) "")) ":"))))
+; (work) under the registry's lock, or nil when another process keeps it
+(def ts-locked (fn (work) (ts-lock-loop (cat (ts-registry-path) ".lock") work 60)))
+(def ts-lock-loop (fn (dir work tries)
+  (let ((r (proc/run (list "sh" "-c" "mkdir -p \"$(dirname \"$1\")\"; mkdir \"$1\" 2>/dev/null && printf %s \"$2\" > \"$1/pid\"" "sh" dir (own-pid)) nil nil 5000)))
+    (if (= (get r 'code) 0)
+        (let ((out (with-handler (* p) (list 'failed p) (list 'ok (work)))))
+          (fs/remove dir)
+          (if (= (car out) 'ok) (second out) (signal (get (second out) 'kind) (get (second out) 'message))))
+        (let ((holder (text/trim (or2 (fs/read (cat dir "/pid")) ""))))
+          (if (= tries 0) nil
+              (begin (if (if (= holder "") #f (not (pid-alive? holder))) (fs/remove dir) (clock/sleep-ms 50))
+                     (ts-lock-loop dir work (- tries 1)))))))))
+; what `tailscale serve` maps now: port -> (loopback target port or nil)
+(def ts-mappings (fn ()
+  (let ((r (ts-run (list "serve" "status" "--json"))))
+    (let ((j (or2 (json-or-nil (or2 (get r 'out) "")) (dict))))
+      (let ((web (or2 (get-or j "Web" nil) (dict))) (funnel (or2 (get-or j "AllowFunnel" nil) (dict))))
+        (fold (fn (acc authority)
+                (let ((port (text->int (last (text/split authority ":")))) (handlers (or2 (get-or (get web authority) "Handlers" nil) (dict))))
+                  (let ((proxy (if (= (map-keys handlers) (list "/")) (text-of (or2 (get-or (get handlers "/") "Proxy" nil) "")) "")))
+                    (let ((target (if (get-or funnel authority nil) nil (if (starts-with? proxy "http://127.0.0.1:") (text->int (text-after proxy "http://127.0.0.1:")) nil))))
+                      (if port (assoc acc port (list target)) acc)))))
+              (fold (fn (acc p) (if (text->int p) (assoc acc (text->int p) (list nil)) acc)) (dict) (map-keys (or2 (get-or j "TCP" nil) (dict))))
+              (map-keys web)))))))
+(def ts-answers? (fn (port) (let ((c (net/connect "127.0.0.1" port))) (if (nil? c) #f (begin (net/close c) #t)))))
+; the registry without what dead owners left behind
+(def ts-recover (fn (ports maps)
+  (fold (fn (acc k)
+          (let ((entry (get ports k)))
+            (if (if (= k (ts-key)) #t (if (get-or entry "owner" nil) (pid-alive? (entry-pid entry)) #f)) acc
+                (let ((target (car (get-or maps (get entry "port") (list nil)))))
+                  (if (if target (not (ts-answers? target)) #f) (ts-run (list "serve" (cat "--https=" (int->text (get entry "port"))) "off")) nil)
+                  (if (if (get-or entry "temporary" #f) #t (if (get-or entry "owner" nil) (not (fs/dir? k)) #f)) (dissoc acc k) acc)))))
+        ports (map-keys ports))))
+; another entry's address, and freeing it: a stopped preview's
+(def ts-url-of (fn (key)
+  (let ((entry (get-or (if (= (ts-get 'state) "ready") (ts-registry) (dict)) key nil)))
+    (if (if entry (get-or entry "owner" nil) nil) (str (list "https://" (ts-get 'host) ":" (get entry "port"))) nil))))
+(def ts-release! (fn (key)
+  (if (has-key? (ts-registry) key)
+      (begin (ts-run (list "serve" (cat "--https=" (int->text (get (get (ts-registry) key) "port"))) "off"))
+             (ts-locked (fn () (begin (ts-write-registry (dissoc (ts-registry) key)) #t))))
+      nil)))
 (def ts-registry (fn () (with-handler (* p) (dict) (let ((m (get-or (json-parse (fs/read (ts-registry-path))) "ports" (dict)))) (if (= (type-of m) 'map) m (dict))))))
 (def ts-write-registry (fn (ports) (fs/write (ts-registry-path) (json-emit (dict "ports" ports)))))
-(def ts-port-for (fn (ports)
-  (let ((mine (get-or ports *project* nil)))
+(def ts-port-for (fn (ports maps)
+  (let ((mine (get-or ports (ts-key) nil)))
     (if mine (get mine "port")
-        (let ((taken (map-list (fn (k) (get (get ports k) "port")) (map-keys ports))))
+        (let ((taken (append (map-keys maps) (map-list (fn (k) (get (get ports k) "port")) (map-keys ports)))))
           (find-first (fn (p) (not (member? p taken))) (range 4747 4847)))))))
 (def ts-owner-token (fn ()
   (let ((r (proc/run (list "sh" "-c" "echo $PPID:$(od -An -N6 -tx1 /dev/urandom | tr -d ' \\n')") nil nil 3000)))
@@ -67,22 +122,31 @@
   (let ((st (ts-status)))
     (if (= (car st) 'problem) (ts-problem! (second st) (third st))
         (if (= (second st) "") (ts-problem! "error" "Tailscale lists no DNS name for this machine; enable MagicDNS.")
-            (let ((ports (ts-registry)))
-              (let ((port (ts-port-for ports)))
-                (let ((r (ts-run (list "serve" "--bg" (cat "--https=" (int->text port)) (int->text (net/port *listener*))))))
+            (let ((served (ts-locked (fn () (ts-serve! st)))))
+              (if served served (ts-problem! "error" "Another Ultimate is changing the port registry; wait a moment and check again."))))))))
+(def ts-serve! (fn (st)
+            (let ((maps (ts-mappings)))
+             (let ((ports (ts-recover (ts-registry) maps)))
+              (let ((port (ts-port-for ports maps)))
+                (let ((held (get-or maps port nil)))
+                (let ((r (if (if held (if (nil? (car held)) #t (if (= (car held) (net/port *listener*)) #f (ts-answers? (car held)))) #f) (dict 'code 1 'out "" 'err "already in use")
+                             (ts-run (list "serve" "--bg" (cat "--https=" (int->text port)) (int->text (net/port *listener*)))))))
                   (if (not (= (get r 'code) 0)) (ts-serve-problem (text-of (cat (or2 (get r 'err) "") (or2 (get r 'out) ""))) port)
                       (begin
-                        (ts-write-registry (assoc ports *project* (dict "port" port "owner" (ts-owner-token))))
+                        (ts-write-registry (assoc ports (ts-key) (fields (dict "port" port "owner" (ts-owner-token)) (if (ts-preview?) (list "temporary" #t) nil))))
                         (def *ts* (dict 'state "ready" 'host (second st) 'port port 'owner (third st) 'checked (clock/ms)
                                         'hint (if (if (nil? (third st)) (empty? (ts-allow)) #f) "Tailscale did not list this machine's owner yet; no one is allowed until it does." nil)))
                         (def *ts-url* (str (list "https://" (second st) ":" port)))
                         (io/print (str (list "Ultimate: " *ts-url* " (remote)\n")))
                         (choose! "tailscale" #t)
-                        "ready"))))))))))
+                        "ready")))))))))
 (def ts-stop (fn ()
-  (if (ts-get 'port) (ts-run (list "serve" (cat "--https=" (int->text (ts-get 'port))) "off")) nil)
-  (let ((ports (ts-registry)))
-    (if (has-key? ports *project*) (ts-write-registry (assoc ports *project* (dissoc (get ports *project*) "owner"))) nil))
+  (ts-locked (fn ()
+    (let ((ports (ts-registry)) (target (if (ts-get 'port) (get-or (ts-mappings) (ts-get 'port) nil) nil)))
+      ; a mapping that no longer leads here is someone else's by now
+      (if (if (ts-get 'port) (if target (= (car target) (net/port *listener*)) #t) #f) (ts-run (list "serve" (cat "--https=" (int->text (ts-get 'port))) "off")) nil)
+      (if (has-key? ports (ts-key)) (ts-write-registry (assoc ports (ts-key) (dissoc (get ports (ts-key)) "owner"))) nil)
+      #t)))
   (if *ts-url* (io/print (str (list "Ultimate: " *ts-url* " is no longer served\n"))) nil)
   (def *ts* (dict 'state "disabled")) (def *ts-url* nil) (choose! "tailscale" #f)))
 
@@ -114,14 +178,107 @@
                           (ts-login-ok? (header request "tailscale-user-login")))))))))))
 (set-remote-admit! (fn (request) (if (ext-on? "tailscale") (ts-admit? request) #f)))
 
-(on 'boot (fn (x) (if (choice "tailscale" #f) (ts-start) nil)))
+(on 'boot (fn (x) (if (or2 (choice "tailscale" #f) (= (env/get "ULTIMATE_PREVIEW_PUBLISH") "1")) (ts-start) nil)))
 (defaction "tailscale" (fn (body page) (if (= (ts-get 'state) "disabled") (ts-start) (ts-stop))))
 (defaction "tailscale-retry" (fn (body page) (ts-start)))
 (defroute "/api/tailscale-status" (fn (request)
   (json-response 200 (dict "state" (ts-get 'state) "url" *ts-url* "allow" (ts-allow) "owner" (ts-get 'owner) "hint" (ts-get 'hint)))))
 
+; ---- the address as a QR code: byte mode, level L, versions 1 to 5, mask 0
+(def bxor (fn (a b) (bxor-loop a b 1 0)))
+(def bxor-loop (fn (a b bit acc)
+  (if (if (= a 0) (= b 0) #f) acc
+      (bxor-loop (/ a 2) (/ b 2) (* bit 2) (if (= (rem-of a 2) (rem-of b 2)) acc (+ acc bit))))))
+(def *gf* nil)   ; (exp log): powers of two modulo 285, and back
+(def gf-tables (fn ()
+  (if *gf* nil
+      (def *gf* (let ((r (fold (fn (acc i) (let ((v (third acc)))
+                                             (let ((d (* v 2))) (list (assoc (car acc) i v) (assoc (second acc) v i) (if (< d 256) d (bxor d 285))))))
+                               (list (dict) (dict) 1) (range 0 255))))
+                  (list (car r) (second r)))))
+  *gf*))
+(def gf-mul (fn (a b) (if (if (= a 0) #t (= b 0)) 0 (let ((g (gf-tables))) (get (car g) (rem-of (+ (get (second g) a) (get (second g) b)) 255))))))
+(def qr-generator (fn (n)
+  (fold (fn (poly i) (let ((root (get (car (gf-tables)) i)))
+                       (qr-add (append poly (list 0)) (cons 0 (map-list (fn (c) (gf-mul c root)) poly)) nil)))
+        (list 1) (range 0 n))))
+(def qr-add (fn (a b acc) (if (empty? a) (reverse acc) (qr-add (cdr a) (cdr b) (cons (bxor (car a) (if (empty? b) 0 (car b))) acc)))))
+(def pad-zeros (fn (xs n) (append xs (map-list (fn (i) 0) (range 0 (max2 0 (- n (count xs))))))))
+; the error correction words: the remainder of data * x^n by the generator
+(def qr-ecc (fn (data n)
+  (let ((gen (qr-generator n))) (qr-divide (append data (map-list (fn (i) 0) (range 0 n))) gen (count data)))))
+(def qr-divide (fn (msg gen steps)
+  (if (= steps 0) msg
+      (let ((lead (car msg)))
+        (qr-divide (if (= lead 0) (cdr msg) (cdr (qr-add msg (pad-zeros (map-list (fn (g) (gf-mul g lead)) gen) (count msg)) nil))) gen (- steps 1))))))
+(def qr-words (fn (bytes capacity)
+  (let ((n (count bytes)))
+    (let ((nibbles (append (list 4 (/ n 16) (rem-of n 16)) (append (flatten1 (map-list (fn (b) (list (/ b 16) (rem-of b 16))) bytes)) (list 0)))))
+      (let ((words (qr-pair nibbles nil)))
+        (append words (map-list (fn (i) (if (= (rem-of i 2) 0) 236 17)) (range 0 (- capacity (count words))))))))))
+(def qr-pair (fn (ns acc) (if (empty? ns) (reverse acc) (qr-pair (cdr (cdr ns)) (cons (+ (* 16 (car ns)) (second ns)) acc)))))
+(def abs-of (fn (n) (if (< n 0) (- 0 n) n)))
+(def qr-block (fn (m n top left dark? from to)
+  (fold (fn (m dr) (fold (fn (m dc) (let ((r (+ top dr)) (c (+ left dc)))
+                                      (if (if (< -1 r) (if (< r n) (if (< -1 c) (< c n) #f) #f) #f) (assoc m (+ (* r n) c) (dark? dr dc)) m)))
+                         m (range from to)))
+        m (range from to))))
+(def qr-frame (fn (version n)
+  (let ((finder (fn (dr dc) (if (if (< -1 dr) (if (< dr 7) (if (< -1 dc) (< dc 7) #f) #f) #f) (let ((d (max2 (abs-of (- dr 3)) (abs-of (- dc 3))))) (not (= d 2))) #f)))
+        (put (fn (m r c v) (assoc m (+ (* r n) c) v)))
+        (bit (fn (i) (= (text-slice "111011111000100" (- 14 i) (- 15 i)) "1"))))
+    (let ((m (fold (fn (m i) (put (put m 6 i (= (rem-of i 2) 0)) i 6 (= (rem-of i 2) 0))) (dict) (range 0 n))))
+      (let ((m (qr-block (qr-block (qr-block m n 0 0 finder -1 8) n 0 (- n 7) finder -1 8) n (- n 7) 0 finder -1 8)))
+        (let ((m (if (= version 1) m (let ((a (- n 7))) (qr-block m n a a (fn (dr dc) (not (= (max2 (abs-of dr) (abs-of dc)) 1))) -2 3)))))
+          (let ((m (fold (fn (m i) (put (put m (if (< i 6) i (if (< i 8) (+ i 1) 8)) (if (< i 8) 8 (if (= i 8) 7 (- 14 i))) (bit i))
+                                        (if (< i 8) 8 (+ (- n 15) i)) (if (< i 8) (- n (+ i 1)) 8) (bit i)))
+                         m (range 0 15))))
+            (put m (- n 8) 8 #t))))))))
+(def qr-fill (fn (m n bits) (qr-columns m n bits (- n 1))))
+(def qr-columns (fn (m n bits right)
+  (if (< right 1) m
+      (let ((right (if (= right 6) 5 right)))
+        (let ((up (= (rem-of (/ (+ right 1) 2) 2) 0)))
+          (let ((r (fold (fn (acc i) (let ((y (if up (- n (+ i 1)) i)))
+                                       (qr-cell (qr-cell acc n y right) n y (- right 1))))
+                         (list m bits) (range 0 n))))
+            (qr-columns (car r) n (second r) (- right 2))))))))
+(def qr-cell (fn (acc n y x)
+  (let ((at (+ (* y n) x)))
+    (if (has-key? (car acc) at) acc
+        (let ((b (if (empty? (second acc)) 0 (car (second acc)))))
+          (list (assoc (car acc) at (= 1 (if (= (rem-of (+ x y) 2) 0) (- 1 b) b))) (if (empty? (second acc)) nil (cdr (second acc)))))))))
+(def byte-bits (fn (b) (map-list (fn (d) (rem-of (/ b d) 2)) (list 128 64 32 16 8 4 2 1))))
+; the code's rows of #t and #f, or nil when the text is too long
+(def qr-rows (fn (text)
+  (let ((bytes (byte-list text)))
+    (let ((size (find-first (fn (s) (<= (+ (count bytes) 2) (second s))) (list (list 1 19 7) (list 2 34 10) (list 3 55 15) (list 4 80 20) (list 5 108 26)))))
+      (if (nil? size) nil
+          (let ((n (+ 17 (* 4 (car size)))) (words (qr-words bytes (second size))))
+            (let ((m (qr-fill (qr-frame (car size) n) n (flatten1 (map-list byte-bits (append words (qr-ecc words (third size))))))))
+              (map-list (fn (r) (map-list (fn (c) (get m (+ (* r n) c))) (range 0 n))) (range 0 n)))))))))
+(def *qr-svg* (list nil ""))
+(def qr-svg (fn (text)
+  (if (= (car *qr-svg*) text) (second *qr-svg*)
+      (let ((rows (qr-rows text)))
+        (let ((n (count rows)))
+          (let ((svg (if (nil? rows) ""
+                         (str (list "<svg class=\"ts-qr\" role=\"img\" aria-label=\"QR code\" viewBox=\"0 0 " (+ n 8) " " (+ n 8) "\" shape-rendering=\"crispEdges\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/><path fill=\"#000\" d=\""
+                                    (str (map-list (fn (r) (str (map-list (fn (c) (if (nth (nth rows r) c) (str (list "M" (+ c 4) " " (+ r 4) "h1v1h-1z")) "")) (range 0 n)))) (range 0 n)))
+                                    "\"/></svg>")))))
+            (def *qr-svg* (list text svg))
+            svg))))))
 (def ts-titles (dict "not-installed" "Tailscale is not installed" "not-running" "Tailscale is not running" "not-operator" "Needs operator rights"
                      "https-disabled" "HTTPS certificates are off" "port-conflict" "The port is taken" "error" "Tailscale failed" "starting" "Starting…"))
+(def ts-card (fn ()
+  (let ((state (ts-get 'state)))
+    (str (list "<div class=\"ts-card\">"
+                   (if (= state "ready")
+                       (str (list (qr-svg *ts-url*) "<div class=\"ts-url mono\">" (e *ts-url*) "</div><div class=\"ts-row\"><button type=\"button\" class=\"btn small\" onclick=\"navigator.clipboard&&navigator.clipboard.writeText('" (e *ts-url*) "')\">Copy</button><a class=\"btn small\" target=\"_blank\" rel=\"noopener\"" (attr "href" *ts-url*) ">Open</a><button type=\"button\" class=\"btn small ghost\" data-post=\"/api/tailscale-retry\">Check again</button></div>"
+                                  "<div class=\"muted\" data-ts-allow>" (let ((a (ts-allow))) (if (empty? a) "No one is allowed yet." (cat "Allowed: " (e (text/join a ", "))))) " · tailnet only</div>" (ts-hint-html (ts-get 'hint))))
+                       (str (list "<b>" (e (get-or ts-titles state state)) "</b>" (ts-hint-html (ts-get 'hint))
+                                  (if (= state "starting") "" "<div class=\"ts-row\"><button type=\"button\" class=\"btn small\" data-post=\"/api/tailscale-retry\">Check again</button></div>"))))
+                   "<div class=\"ts-row\"><button type=\"button\" class=\"btn small ghost\" data-post=\"/api/tailscale\">Stop serving</button></div></div>")))))
 (def ts-hint-html (fn (hint)
   (if (nil? hint) ""
       (if (contains? hint "Run: ")
@@ -131,12 +288,6 @@
 (defstatus (fn ()
   (let ((state (ts-get 'state)))
     (if (= state "disabled") ""
-        (str (list "<details class=\"ts-pop\" data-tailscale=\"" state "\"><summary title=\"Tailscale\"><span class=\"ts-dot " (if (= state "ready") "ok" (if (= state "starting") "" "warn")) "\"></span>tailnet</summary><div class=\"ts-card\">"
-                   (if (= state "ready")
-                       (str (list "<div class=\"ts-url mono\">" (e *ts-url*) "</div><div class=\"ts-row\"><button type=\"button\" class=\"btn small\" onclick=\"navigator.clipboard&&navigator.clipboard.writeText('" (e *ts-url*) "')\">Copy</button><a class=\"btn small\" target=\"_blank\" rel=\"noopener\"" (attr "href" *ts-url*) ">Open</a></div>"
-                                  "<div class=\"muted\" data-ts-allow>" (let ((a (ts-allow))) (if (empty? a) "No one is allowed yet." (cat "Allowed: " (e (text/join a ", "))))) " · tailnet only</div>" (ts-hint-html (ts-get 'hint))))
-                       (str (list "<b>" (e (get-or ts-titles state state)) "</b>" (ts-hint-html (ts-get 'hint))
-                                  (if (= state "starting") "" "<div class=\"ts-row\"><button type=\"button\" class=\"btn small\" data-post=\"/api/tailscale-retry\">Check again</button></div>"))))
-                   "<div class=\"ts-row\"><button type=\"button\" class=\"btn small ghost\" data-post=\"/api/tailscale\">Stop serving</button></div></div></details>"))))))
-(defcss ".ts-pop{position:relative;display:inline-block}.ts-pop>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px}.ts-pop>summary::-webkit-details-marker{display:none}.ts-dot{display:inline-block;width:6px;height:6px;border-radius:9999px;background:var(--muted-foreground)}.ts-dot.ok{background:var(--success)}.ts-dot.warn{background:var(--warning)}.ts-card{position:absolute;bottom:22px;right:0;z-index:50;min-width:280px;max-width:360px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--popover,var(--card));box-shadow:0 8px 24px rgba(0,0,0,.25);display:grid;gap:8px;font-size:12px;white-space:normal}.ts-row{display:flex;gap:6px}.ts-url{word-break:break-all}.ts-cmd{font-family:var(--font-mono,monospace);font-size:11px;padding:1px 6px;margin-left:4px;border:1px solid var(--border);border-radius:4px;background:var(--muted)}")
+        (str (list "<details class=\"ts-pop\" data-tailscale=\"" state "\"><summary title=\"Tailscale\"><span class=\"ts-dot " (if (= state "ready") "ok" (if (= state "starting") "" "warn")) "\"></span>tailnet</summary>" (ts-card) "</details>"))))))
+(defcss ".ts-qr{width:176px;height:176px;border-radius:6px;justify-self:center}.ts-pop{position:relative;display:inline-block}.ts-pop>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px}.ts-pop>summary::-webkit-details-marker{display:none}.ts-dot{display:inline-block;width:6px;height:6px;border-radius:9999px;background:var(--muted-foreground)}.ts-dot.ok{background:var(--success)}.ts-dot.warn{background:var(--warning)}.ts-card{position:absolute;bottom:22px;right:0;z-index:50;min-width:280px;max-width:360px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--popover,var(--card));box-shadow:0 8px 24px rgba(0,0,0,.25);display:grid;gap:8px;font-size:12px;white-space:normal}.set-body .ts-card{position:static;box-shadow:none;border:0;padding:0;background:none}.ts-row{display:flex;gap:6px}.ts-url{word-break:break-all}.ts-cmd{font-family:var(--font-mono,monospace);font-size:11px;padding:1px 6px;margin-left:4px;border:1px solid var(--border);border-radius:4px;background:var(--muted)}")
 (defcommand "Ultimate" "Tailscale: serve on my tailnet, or stop" "post:/api/tailscale" "")

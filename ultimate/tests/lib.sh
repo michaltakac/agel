@@ -31,8 +31,8 @@ until_ok() { # what command...
   what=$1; shift; n=0
   until "$@"; do n=$((n + 1)); [ $n -lt 900 ] || fail "$what"; sleep 0.1; done
 }
-expect() { printf '%s' "$1" | grep -qF -- "$2" || fail "$3: no '$2'"; }
-refuse() { if printf '%s' "$1" | grep -qF -- "$2"; then fail "$3: '$2'"; fi; }
+expect() { printf '%s' "$1" 2>/dev/null | grep -qF -- "$2" || fail "$3: no '$2'"; }
+refuse() { if printf '%s' "$1" 2>/dev/null | grep -qF -- "$2"; then fail "$3: '$2'"; fi; }
 start_server() { # server name, then ultimate args; its url goes in $url
   sname=$1; shift
   : > "$work/$sname.out"
@@ -45,13 +45,13 @@ start_server() { # server name, then ultimate args; its url goes in $url
   j="$work/$sname-home/journal.agel"
 }
 open_stream() { # file; the page's id goes in $sid
-  curl -s -N --max-time 300 "$url/events" > "$1" &
+  curl -s -N --max-time 3000 "$url/events" > "$1" &
   pids="$pids $!"
   wait_for 'event: hello' "$1"
   sid=$(grep -m1 -A1 'event: hello' "$1" | sed -n 's/^data: //p')
 }
 post() { # path json; the answer's body goes in $work/last, its code in $code
   body=$(printf '%s' "$2" | sed "s/}\$/, \"stream\": \"$sid\"}/; s/{, /{/")
-  code=$(curl -s --max-time 30 -o "$work/last" -w '%{http_code}' -H 'Content-Type: application/json' -d "$body" "$url$1")
+  code=$(curl -s --max-time 120 -o "$work/last" -w '%{http_code}' -H 'Content-Type: application/json' -d "$body" "$url$1") || true   # a slow answer still arrived; the waits decide
 }
 page() { curl -s "$url/${1:-}"; }

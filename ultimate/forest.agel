@@ -296,7 +296,7 @@
       nil)))
 
 (def open-isolate (fn (child parent)
-  (let ((from (conv-cwd parent)) (dir (str (list *home* "/worktrees/" child))) (branch (say (list "ultimate/" child))))
+  (let ((from (conv-cwd parent)) (dir (str (list *home* "/worktrees/" child))) (branch (cat (workspace-prefix) (int->text child))))
     (let ((base (git-out from (list "rev-parse" "HEAD"))))
       (if (fs/dir? dir) nil (git-out from (list "worktree" "add" "-q" "-b" branch dir base)))
       (commit (list 'workspace child dir branch base (git-out from (list "rev-parse" "--abbrev-ref" "HEAD"))))
@@ -392,7 +392,8 @@
                                 (if (if ws (fs/dir? (get ws 'dir)) #f) (list (checkout-state k ws)) nil)))
                       (conv-tree c)))))
 (def clean-landed? (fn (w) (if (= (nth w 3) 0) (= (nth w 4) 0) #f)))
-(def release-checkout! (fn (w) (git-out *project* (list "worktree" "remove" (second w)))))
+; a copied home (an instance preview) never frees the checkouts of the home it came from
+(def release-checkout! (fn (w) (if (starts-with? (second w) (path-join *home* "")) (git-out *project* (list "worktree" "remove" (second w))) nil)))
 
 ;; Concluding stops the tree's runs, tells extensions (previews stop), and
 ;; removes its clean, landed checkouts; one with work not landed is kept.

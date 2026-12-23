@@ -21,10 +21,14 @@
         (signal 'git/failed (say (list "git " (text/join args " ") ": " (text/trim (cat (get run 'out) (get run 'err))))))))))
 (def git-ok? (fn (dir args) (= (get (git dir args) 'code) 0)))
 
-(def lander-target (fn () (get-or (setting "lander") "target" "main")))
+; An instance preview lands on its own branch, ultimate/<hash>-preview, and
+; its workspaces are ultimate/<hash>-N, so it never meets this project's.
+(def preview-branch (fn () (let ((b (env/get "ULTIMATE_PREVIEW_BRANCH"))) (if (= b "") nil b))))
+(def workspace-prefix (fn () (let ((b (preview-branch))) (if (if b (ends-with? b "preview") #f) (text-slice b 0 (- (size b) 7)) "ultimate/"))))
+(def lander-target (fn () (or2 (preview-branch) (get-or (setting "lander") "target" "main"))))
 
 (def open-workspace (fn (c)
-  (let ((dir (str (list *home* "/worktrees/" c))) (branch (say (list "ultimate/" c))) (target (lander-target)))
+  (let ((dir (str (list *home* "/worktrees/" c))) (branch (cat (workspace-prefix) (int->text c))) (target (lander-target)))
     (let ((base (git-out *project* (list "rev-parse" target))))
       (if (fs/dir? dir) nil (git-out *project* (list "worktree" "add" "-q" "-b" branch dir base)))
       (commit (list 'workspace c dir branch base target))
@@ -156,7 +160,7 @@
 ;; leaves the landing in place and says so.
 (def push-target (fn (target)
   (let ((remote (get-or (setting "lander") "push" nil)))
-    (if (if remote (not (= remote "")) #f)
+    (if (if (preview-branch) #f (if remote (not (= remote "")) #f))
         (let ((run (git *project* (list "push" remote (str (list "refs/heads/" target ":refs/heads/" target))))))
           (if (= (get run 'code) 0) (say (list " · pushed to " remote))
               (say (list " · not pushed to " remote ": " (clip (text/trim (cat (get run 'out) (get run 'err))) 400)))))

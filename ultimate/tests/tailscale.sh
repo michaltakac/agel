@@ -32,7 +32,8 @@ cat > "$work/fake/tailscale" <<'SH'
 echo "$*" >> "$TS_FAKE/calls"
 case "$1" in
   status) cat "$TS_FAKE/status.json" ;;
-  serve) if [ -f "$TS_FAKE/serve-fail" ]; then cat "$TS_FAKE/serve-fail" >&2; exit 1; fi ;;
+  serve) if [ "$2" = status ]; then cat "$TS_FAKE/serve.json" 2>/dev/null; exit 0; fi
+         if [ -f "$TS_FAKE/serve-fail" ]; then cat "$TS_FAKE/serve-fail" >&2; exit 1; fi ;;
 esac
 SH
 chmod +x "$work/fake/tailscale"
@@ -79,6 +80,7 @@ expect "$st" '"allow":["owner@example.com"]' "the owner is allowed by default"
 page=$(curl -s "$url/")
 expect "$page" 'data-tailscale="ready"' "the status popover"
 expect "$page" 'Allowed: owner@example.com' "who may open it"
+expect "$page" '<svg class="ts-qr"' "the QR code"
 # ---- tailscale.allow in user settings replaces the owner
 printf '{"tailscale":{"allow":["ada@example.com"]}}' > "$work/user/settings.json"
 [ "$(remote ada@example.com "$url/")" = 200 ] || fail "an allowed login was refused"
@@ -99,4 +101,24 @@ expect "$page" 'Check again' "Check again"
 rm "$work/fake/serve-fail"
 post /api/tailscale-retry '{}'
 n=0; until curl -s "$url/api/tailscale-status" | grep -q '"state":"ready"'; do n=$((n + 1)); [ $n -lt 200 ] || fail "Check again did not recover"; sleep 0.05; done
+# ---- a mapping someone else made on this port is a conflict, and stays
+post /api/tailscale '{}'
+n=0; until curl -s "$url/api/tailscale-status" | grep -q '"state":"disabled"'; do n=$((n + 1)); [ $n -lt 200 ] || fail "it did not stop"; sleep 0.05; done
+printf '{"TCP":{"4748":{"HTTPS":true}},"Web":{"box.tail1.ts.net:4748":{"Handlers":{"/":{"Path":"/srv/files"}}}}}' > "$work/fake/serve.json"
+: > "$work/fake/calls"
+post /api/tailscale '{}'
+n=0; until curl -s "$url/api/tailscale-status" | grep -q 'port-conflict'; do n=$((n + 1)); [ $n -lt 200 ] || fail "no port-conflict: $(curl -s "$url/api/tailscale-status")"; sleep 0.05; done
+grep -q 'https=4748' "$work/fake/calls" && fail "a foreign mapping was touched: $(cat "$work/fake/calls")"
+# ---- what dead owners left: a mapping to nothing goes, a live one and a kept port stay
+printf '{"ports":{"%s":{"port":4748},"%s":{"port":4790,"owner":"999999:aa"},"/gone/folder":{"port":4791,"owner":"999999:bb"},"/a/preview":{"port":4792,"owner":"999999:cc","temporary":true},"/live":{"port":4793,"owner":"%s:dd"}}}' "$work/project" "$work/user" "$$" > "$work/user/tailscale.json"
+printf '{"TCP":{"4790":{"HTTPS":true}},"Web":{"box.tail1.ts.net:4790":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:1"}}},"box.tail1.ts.net:4791":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:%s"}}},"box.tail1.ts.net:4793":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:1"}}}}}' "$port" > "$work/fake/serve.json"
+post /api/tailscale-retry '{}'
+n=0; until curl -s "$url/api/tailscale-status" | grep -q '"state":"ready"'; do n=$((n + 1)); [ $n -lt 200 ] || fail "it did not serve again"; sleep 0.05; done
+grep -q 'https=4790 off' "$work/fake/calls" || fail "a dead owner's mapping stayed: $(cat "$work/fake/calls")"
+grep -q 'https=4791 off\|https=4793 off' "$work/fake/calls" && fail "a mapping that still leads somewhere, or a live owner's, was removed"
+reg=$(cat "$work/user/tailscale.json")
+expect "$reg" "\"$work/user\":{\"port\":4790" "a project keeps its port"
+expect "$reg" '"/live"' "a live owner stays"
+printf '%s' "$reg" | grep -q '/gone/folder\|/a/preview' && fail "entries of gone folders and previews stayed: $reg"
+[ ! -e "$work/user/tailscale.json.lock" ] || fail "the registry's lock stayed"
 echo "tailscale: ok"

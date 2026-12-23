@@ -1,22 +1,189 @@
-; manager: the Extensions panel. Each extension can be turned off live;
-; its panels, status items, buttons, prompt text and hooks drop out at once.
+; manager: the Extensions panel, as the original's. It shows whether this
+; project's own setup (its .ultimate/) is used here, with a way to change it
+; and to copy its choices everywhere, and every extension with its source,
+; what decides whether it runs, and a switch. A switch saves in the user
+; directory's settings.json, or in the project's when that scope is picked
+; (only while its setup is in use). An extension turned off drops its
+; panels, status items, buttons, prompt text and hooks at once. A row opens
+; in place to what the extension registers. The manager itself is always on.
+; It also reloads the settings files when one of them changes ('settings).
 (defextension "manager" "The Extensions panel: turn extensions on and off." #t)
 
-(defpanel "extensions" "Extensions" (fn (page)
-  (str (list "<div class=\"muted\" style=\"margin-bottom:8px\">" (count *extensions*) " extensions. Off ones keep their records; their UI, prompt text and hooks stop.</div>"
-             (str (map-list (fn (er) (str (list "<div class=\"ext-row\" data-ext-load-error><div><b class=\"text-red-600\">Load error</b><div class=\"muted\">" (e (car er)) ": " (e (second er)) "</div></div></div>"))) *ext-load-errors*))
-             (str (map-list (fn (x)
-                              (let ((on (ext-on? (car x))))
-                                (str (list "<div class=\"ext-row\"><div><b>" (e (car x)) "</b><div class=\"muted\">" (e (second x)) "</div></div>"
-                                           (if (= (car x) "manager") ""
-                                               (str (list "<button class=\"btn small" (if on " primary" "") "\" data-post=\"/api/ext-toggle\"" (attr "data-arg-name" (car x)) ">" (if on "On" "Off") "</button>")))
-                                           "</div>"))))
-                            *extensions*))))))
+; ---- settings files, edited in place
+;
+; An object's fields as (key raw-value-text), so an edit keeps every other
+; value exactly as written.
+(def json-raw-fields (fn (text)
+  (let ((at (json-ws text 0)))
+    (if (if (< at (size text)) (= (text-byte text at) 123) #f) (json-raw-loop text (json-ws text (+ at 1)) nil)
+        (signal 'settings "Settings must be a JSON object")))))
+(def json-raw-loop (fn (s i acc)
+  (if (= (text-byte s i) 125) (reverse acc)
+      (let ((key (json-string s (+ i 1) nil)))
+        (let ((from (json-ws s (+ (json-ws s (second key)) 1))))
+          (let ((to (second (json-value s from))))
+            (let ((next (json-ws s to)) (acc2 (cons (list (car key) (text-slice s from to)) acc)))
+              (if (= (text-byte s next) 44) (json-raw-loop s (json-ws s (+ next 1)) acc2) (reverse acc2)))))))))
+(def json-raw-emit (fn (fs indent)
+  (if (empty? fs) "{}"
+      (str (list "{\n" (text/join (map-list (fn (f) (str (list indent "  " (json-quote (car f)) ": " (second f)))) fs) ",\n") "\n" indent "}")))))
+(def raw-put (fn (fs key raw)
+  (if (any? (fn (f) (= (car f) key)) fs) (map-list (fn (f) (if (= (car f) key) (list key raw) f)) fs) (append fs (list (list key raw))))))
+(def raw-of (fn (fs key) (let ((f (find-first (fn (f) (= (car f) key)) fs))) (if f (second f) nil))))
+; (edit fields) answers the new fields of the settings file at path
+(def edit-settings! (fn (path edit)
+  (let ((text (or2 (fs/read path) "")))
+    (fs/write path (cat (json-raw-emit (edit (json-raw-fields (if (= (text/trim text) "") "{}" text))) "") "\n"))
+    (settings-saved!))))
+; choices: ((name on) ...) into extensions.enable and .disable
+(def edit-extension-lists! (fn (path choices)
+  (edit-settings! path (fn (fs)
+    (let ((lists (json-raw-fields (or2 (raw-of fs "extensions") "{}"))))
+      (let ((names (fn (key) (or2 (json-parse (or2 (raw-of lists key) "[]")) nil))))
+        (let ((moved (fold (fn (acc c)
+                             (if (second c) (list (dedupe (append (car acc) (list (car c)))) (remove-value (car c) (second acc)))
+                                 (list (remove-value (car c) (car acc)) (dedupe (append (second acc) (list (car c)))))))
+                           (list (names "enable") (names "disable")) choices))
+              (raw (fn (ns) (str (list "[" (text/join (map-list json-quote ns) ", ") "]")))))
+          (raw-put fs "extensions" (json-raw-emit (raw-put (raw-put lists "enable" (raw (car moved))) "disable" (raw (second moved))) "  ")))))))))
+(def user-settings-path (fn () (path-join *user-dir* "settings.json")))
+(def project-settings-path (fn () (path-join *project* ".ultimate/settings.json")))
 
+; ---- reloading: a layer's settings.json changed on disk
+
+(def settings-texts (fn () (map-list (fn (l) (or2 (fs/read (path-join (second l) "settings.json")) "")) (layers))))
+(def *settings-texts* nil)
+; Reads the layers again and tells the extensions, unless a file does not parse.
+(def settings-saved! (fn ()
+  (def *settings-texts* (settings-texts))
+  (let ((before (map-list (fn (x) (list (car x) (ext-on? (car x)))) *switches*)))
+    (if (with-handler (* p) (begin (notice! 'error (cat "A settings file does not read, the earlier settings stay: " (text-of (get p 'message)))) #f)
+          (begin (load-layers) #t))
+        (begin
+          (apply-choices)
+          (def *palette-html* nil) (def *keymap-json* nil)
+          (each (fn (b) (if (= (second b) (ext-on? (car b))) nil (switched! (car b) (ext-on? (car b))))) (dedupe before))
+          (fire 'settings nil)
+          (repaint!))
+        nil))))
+(on 'boot (fn (x) (def *settings-texts* (settings-texts))))
+(on 'tick (fn (now) (if (= *settings-texts* (settings-texts)) nil (settings-saved!))))
+
+; ---- the project's own setup
+
+(def md-names (fn (dir suffix) (map-list (fn (f) (text-slice f 0 (- (size f) (size suffix)))) (filter (fn (f) (ends-with? f suffix)) (or2 (fs/list dir) nil)))))
+(def project-adds (fn ()
+  (let ((dir (path-join *project* ".ultimate")))
+    (let ((lists (get-or (or2 (json-or-nil (or2 (fs/read (path-join dir "settings.json")) "")) (dict)) "extensions" nil)))
+      (let ((names (fn (k) (let ((v (if (= (type-of lists) 'map) (get-or lists k nil) nil))) (if (= (type-of v) 'list) v nil)))))
+        (dict 'extensions (md-names (path-join dir "extensions") ".agel") 'agents (md-names (path-join dir "agents") ".md")
+              'skills (md-names (path-join dir "skills") "/") 'enable (names "enable") 'disable (names "disable")
+              'readme (fs/read (path-join dir "README.md"))))))))
+; Saves the choice and applies it: the project's settings, agents, skills
+; and extension files load, or stay out. A project extension that is
+; already loaded goes quiet; what it redefined stays until a restart.
+(def decide-project! (fn (local)
+  (let ((before *trusted*) (all (or2 (json-or-nil (or2 (fs/read (trust-path)) "")) (dict))))
+    (fs/write (trust-path) (cat (json-emit (assoc all (trust-key) local)) "\n"))
+    (def *trusted* local)
+    (if (if local (not before) #f) (load-layer-extensions) nil)
+    (settings-saved!))))
+(def set-extension! (fn (name on scope)
+  (if (if (= scope "project") (not *trusted*) #f) (signal 'settings "Choose this project's local setup before changing project extensions") nil)
+  (commit (list 'choose (cat "ext:" name) nil))
+  (edit-extension-lists! (if (= scope "project") (project-settings-path) (user-settings-path)) (list (list name on)))))
+(def project-choices (fn ()
+  (let ((adds (project-adds))) (append (map-list (fn (n) (list n #t)) (get adds 'enable)) (map-list (fn (n) (list n #f)) (get adds 'disable))))))
+(def adopt-project! (fn ()
+  (if (not *trusted*) (signal 'settings "Choose this project's local setup before adopting project extensions") nil)
+  (let ((choices (project-choices))) (if (empty? choices) nil (edit-extension-lists! (user-settings-path) choices)))))
+
+(def ext-error! (fn (work) (with-handler (* p) (json-response 409 (dict "error" (get p 'message))) (begin (work) nil))))
+(defaction "ext-decide" (fn (body page) (ext-error! (fn () (decide-project! (= (arg body "local") "yes"))))))
+(defaction "ext-adopt" (fn (body page) (ext-error! (fn () (begin (adopt-project!) (toast! (str (list "Copied " (count (project-choices)) " choices into " (short-path (user-settings-path))))))))))
+(defaction "ext-scope" (fn (body page) (set-page page 'ext-scope (arg body "scope"))))
 (defaction "ext-toggle" (fn (body page)
   (let ((name (arg body "name")))
-    (choose! (cat "ext:" name) (not (ext-on? name)))
-    (def *palette-html* nil) (def *keymap-json* nil))))
+    (if (= name "manager") nil
+        (ext-error! (fn () (set-extension! name (if (arg body "on") (= (arg body "on") "yes") (not (ext-on? name))) (or2 (arg body "scope") (or2 (get page 'ext-scope) "user")))))))))
+(defaction "ext-open" (fn (body page)
+  (let ((name (arg body "name")) (open (or2 (get page 'ext-open) nil)))
+    (set-page page 'ext-open (if (member? name open) (remove-value name open) (cons name open))))))
+; About this setup, and the status line's reminders: ask @ultimate
+(defaction "project-help" (fn (body page)
+  (submit! *standing* (if (= (arg body "card") "git") "Help me set up git for this folder." "Help me decide whether to use this project's setup.") "followUp")
+  (set-page page 'view *standing*) (set-page page 'surface "agent")))
 
-(defcommand "Ultimate" "Extensions…" "post:/api/panel?tab=extensions" "")
-(defcss ".ext-row{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)} .ext-row .muted{font-size:12px} .btn.small{padding:2px 10px;font-size:12px}")
+; ---- the panel
+
+; (defextdetails (fn (name) html)): more in an extension's open row
+(def *ext-details* nil)
+(def defextdetails (fn (f) (def *ext-details* (append *ext-details* (list (owned f))))))
+(def offers-of (fn (name kind) (dedupe (reverse (map-list third (filter (fn (o) (if (= (car o) name) (= (second o) kind) #f)) *offers*))))))
+(def ext-secrets-of (fn (name) (map-list car (filter (fn (d) (member? name (fourth d))) (declared-secrets)))))
+(def ext-source (fn (name)
+  (let ((file (get-or *ext-files* name nil))) (if (nil? file) 'builtin (if (starts-with? file (path-join *project* ".ultimate/")) 'project 'user)))))
+(def ext-file-path (fn (name) (or2 (get-or *ext-files* name nil) (path-join *clone* (str (list "extensions/" name ".agel"))))))
+(def ext-kinds (list (list 'panel "panels") (list 'surface "surfaces") (list 'command "commands") (list 'dialog "dialogs") (list 'action "actions")
+                     (list 'document "documents") (list 'event "records") (list 'hook "hooks") (list 'prompt "prompt")))
+(def ext-details (fn (name)
+  (fields (dict "name" name "source" (ext-source name) "layer" (car (ext-decision name)) "enabled" (ext-on? name)
+                "path" (ext-file-path name) "tools" (offers-of name 'tool) "secrets" (ext-secrets-of name))
+          (flatten1 (map-list (fn (k) (list (second k) (offers-of name (car k)))) ext-kinds)))))
+(defroute "/api/ext-details" (fn (request)
+  (let ((name (get-or (get request 'query) "name" "")))
+    (if (any? (fn (x) (= (car x) name)) *extensions*) (json-response 200 (ext-details name))
+        (json-response 404 (dict "error" (cat "Unknown extension " (json-quote name))))))))
+(def ext-field (fn (label html) (str (list "<div class=\"ext-field\"><span>" label "</span><div>" html "</div></div>"))))
+(def tool-first-line (fn (name)
+  (let ((doc (text/trim (text-of (or2 (get-or (or2 (get *tools* name) (dict)) 'doc nil) "")))))
+    (clip (first-line (if (starts-with? doc "- ") (text-slice doc 2 (size doc)) doc)) 220))))
+(def ext-open-html (fn (name)
+  (let ((tools (offers-of name 'tool)) (secrets (ext-secrets-of name)))
+    (let ((lists (filter (fn (l) (not (empty? (second l)))) (map-list (fn (k) (list (second k) (offers-of name (car k)))) ext-kinds)))
+          (none (append (if (empty? tools) (list "tools") nil) (append (if (empty? secrets) (list "secrets") nil)
+                        (map-list second (filter (fn (k) (empty? (offers-of name (car k)))) ext-kinds))))))
+      (str (list "<div class=\"ext-details\" data-ext-details=\"" (e name) "\">"
+                 (if (empty? tools) "" (ext-field (str (list "tools " (count tools))) (str (map-list (fn (t) (str (list "<div><b>" (e t) "</b> <span class=\"muted\">" (e (tool-first-line t)) "</span></div>"))) tools))))
+                 (str (map-list (fn (l) (ext-field (car l) (e (text/join (map-list text-of (second l)) " · ")))) lists))
+                 (if (empty? secrets) ""
+                     (ext-field "secrets" (str (map-list (fn (s) (let ((set (some? (secret s))))
+                                                                   (str (list "<div>" (e s) " · " (if set "set" "missing") " <button class=\"btn small\" data-post=\"/api/secret-edit\"" (attr "data-arg-name" s) ">" (if set "Replace" "Add") "</button></div>")))) secrets))))
+                 (ext-render (live-fns *ext-details*) (list name))
+                 (ext-field "folder" (str (list "<span class=\"mono\">" (e (short-path (ext-file-path name))) "</span>")))
+                 (if (empty? none) "" (str (list "<div class=\"muted ext-none\">no " (e (text/join none ", ")) "</div>")))
+                 "</div>"))))))
+(def ext-layer-tip (dict 'core "always on, whatever the settings say" 'here "switched on this instance only" 'project "this project's .ultimate/settings.json"
+                         'user "your ~/.ultimate/settings.json" 'folder "extension folders of yours and of this project are on by default" 'default "the built-in's default"))
+(def ext-row-html (fn (x page)
+  (let ((name (car x)) (on (ext-on? (car x))) (layer (car (ext-decision (car x)))) (source (ext-source (car x))) (open (member? (car x) (or2 (get page 'ext-open) nil)))
+        (err (find-first (fn (er) (= (car er) (ext-file-path (car x)))) *ext-load-errors*)))
+    (str (list "<div class=\"ext-row\" data-ext=\"" (e name) "\" data-source=\"" source "\" data-layer=\"" layer "\"><div class=\"ext-main\" data-post=\"/api/ext-open\"" (attr "data-arg-name" name) " role=\"button\" aria-expanded=\"" (if open "true" "false") "\">"
+               "<b>" (e name) "</b> <span class=\"ext-tag\" title=\"" (e (get ext-layer-tip layer)) "\">" (if (= source 'builtin) "" (str (list source " · "))) layer "</span><div class=\"muted\">" (e (second x)) "</div>"
+               (if err (str (list "<div class=\"text-red-600\">" (e (second err)) "</div>")) "") "</div>"
+               (if (= layer 'core) "<button class=\"btn small primary\" disabled title=\"The core tier is always on\">On</button>"
+                   (str (list "<button class=\"btn small" (if on " primary" "") "\" role=\"switch\" aria-checked=\"" (if on "true" "false") "\" data-post=\"/api/ext-toggle\"" (attr "data-arg-name" name) " data-arg-on=\"" (if on "no" "yes") "\">" (if on "On" "Off") "</button>")))
+               "</div>" (if open (ext-open-html name) ""))))))
+(def seg (fn (action key value label on) (str (list "<button class=\"btn small" (if on " primary" "") "\" aria-pressed=\"" (if on "true" "false") "\" data-post=\"/api/" action "\" data-arg-" key "=\"" value "\">" label "</button>"))))
+(def project-block (fn (page)
+  (let ((has (project-setup?)) (decided (project-decision)) (copies (count (project-choices))))
+    (str (list "<section class=\"ext-project\" data-project-setup=\"" (if has (if *trusted* "local" (if (nil? decided) "undecided" "global")) "none") "\"><b>Project</b> <span class=\"mono muted\">" (e (basename *project*)) "</span>"
+               "<p class=\"muted\">"
+               (if *trusted* "Using this folder's own setup: its extensions, settings, agents, and skills."
+               (if (not has) "This folder has no setup of its own. Choose this project's setup to keep changes to this folder only."
+               (if (nil? decided) "This folder has its own setup. Not chosen yet, so your global setup is in use."
+                   "Using your global setup; this folder's own setup stays off.")))
+               (if has " <a href=\"#\" data-post=\"/api/project-help\" data-arg-card=\"project\">About this setup</a>" "") "</p>"
+               (if (option "--trust") "<p class=\"muted\">This instance was started with --trust.</p>"
+                   (str (list "<div class=\"ext-seg\">" (seg "ext-decide" "local" "yes" "This project's setup" *trusted*) (seg "ext-decide" "local" "no" "Global setup" (if *trusted* #f (if has (some? decided) #t))) "</div>")))
+               (if *trusted* (str (list "<button class=\"btn small\" data-post=\"/api/ext-adopt\"" (if (= copies 0) " disabled title=\"Its settings turn no extensions on or off\"" (str (list " title=\"Copy its " copies " extension choices into ~/.ultimate/settings.json\""))) ">Use this project's setup everywhere</button>"
+                                        "<div class=\"ext-seg\"><span class=\"muted\">Switches save</span>" (seg "ext-scope" "scope" "user" "everywhere" (not (= (get page 'ext-scope) "project"))) (seg "ext-scope" "scope" "project" "in this project" (= (get page 'ext-scope) "project")) "</div>")) "")
+               "</section>")))))
+(defpanel "extensions" "Extensions" (fn (page)
+  (str (list (project-block page)
+             "<div class=\"muted\" style=\"margin:8px 0\">" (count *extensions*) " extensions. Off ones keep their records; their UI, prompt text and hooks stop.</div>"
+             (str (map-list (fn (er) (str (list "<div class=\"ext-row\" data-ext-load-error><div><b class=\"text-red-600\">Load error</b><div class=\"muted\">" (e (car er)) ": " (e (second er)) "</div></div></div>"))) *ext-load-errors*))
+             (str (map-list (fn (x) (ext-row-html x page)) *extensions*))))))
+
+(defcommand "Ultimate" "Extensions…" "post:/api/settings-open?id=extensions" "")
+(defcss ".ext-row{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)} .ext-row .muted{font-size:12px} .btn.small{padding:2px 10px;font-size:12px} .ext-main{cursor:pointer;min-width:0;flex:1} .ext-tag{font-family:var(--font-mono,monospace);font-size:10.5px;color:var(--muted-foreground)} .ext-details{padding:6px 0 10px 10px;border-bottom:1px solid var(--border);font-size:12px;display:grid;gap:4px} .ext-field{display:flex;gap:8px} .ext-field>span{width:72px;flex-shrink:0;color:var(--muted-foreground)} .ext-field>div{min-width:0;overflow-wrap:anywhere} .ext-none{opacity:.6} .ext-project{padding-bottom:10px;border-bottom:1px solid var(--border);font-size:12.5px} .ext-project p{margin:6px 0} .ext-seg{display:flex;gap:6px;align-items:center;margin:6px 0}")

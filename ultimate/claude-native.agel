@@ -48,6 +48,7 @@
   "goal-done" '(("summary" "string" #t "what was done, decided and left"))
   "debug" '(("what" "string" #t "inflight, records, choices, automations, extensions or conv") ("arg" "string" #f "n for records, the id for conv"))
   "screenshot" '(("url" "string" #t "the page") ("width" "integer" #f "pixels") ("height" "integer" #f "pixels"))
+  "mcp" '(("server" "string" #f "a configured server; omit to list them") ("tool" "string" #f "the tool to call; omit to list the server's tools") ("args" "string" #f "the tool's arguments, a JSON object as text") ("match" "string" #f "without tool: only the tools whose names match this regex"))
   "video" '(("source" "string" #t "a URL or a path") ("question" "string" #t "what to answer"))
   "antigravity" '(("task" "string" #t "the task"))
   "todo" '(("verb" "string" #t "add, done or list") ("text_or_id" "string" #f "the text for add, the id for done"))
@@ -103,8 +104,9 @@
 ; post-turn summary call otherwise holds each result back by a second or two.
 (def native-argv-with (fn (c system flag sid extra)
   (let ((model (conv-model c)) (effort (conv-effort c)))
-    (append (list "env" "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1" "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1" "claude" "-p" "--input-format" "stream-json" "--output-format" "stream-json"
-                  "--verbose" "--include-partial-messages" flag sid)
+    (append (append (list "env" (cat "CLAUDE_CODE_DISABLE_AUTO_MEMORY=" (or2 (env/get "CLAUDE_CODE_DISABLE_AUTO_MEMORY") "1")) "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+                    (append (claude-cli c) (list "-p" "--input-format" "stream-json" "--output-format" "stream-json"
+                                                 "--verbose" "--include-partial-messages" flag sid)))
             (append (append extra (list "--tools" "" "--strict-mcp-config"
                                         "--mcp-config" (json-emit (dict "mcpServers" (dict "ultimate" (dict "type" "sdk" "name" "ultimate"))))
                                         "--allowedTools" (text/join (map-list (fn (t) (cat native-prefix (get t "name"))) (native-manifest c)) ",")

@@ -1,0 +1,41 @@
+; open: links in Markdown that open a place in Ultimate, as the original's:
+; [Keyboard shortcuts](#open-shortcuts.open) becomes a small control with
+; the place's own title, and a click runs that palette command in the tab
+; it was clicked in. Only places in *open-places* (they show something and
+; change nothing) become links, and only while their extension is on; any
+; other #open- link is muted text. (places) in codemode lists them.
+(defextension "open" "Links in Markdown that open a place in Ultimate." #t)
+
+(def *open-places* nil)   ; (id title run extension)
+(def defplace (fn (id title run ext) (def *open-places* (append (filter (fn (p) (not (= (car p) id))) *open-places*) (list (list id title run ext))))))
+(def open-places (fn () (filter (fn (p) (ext-on? (fourth p))) *open-places*)))
+(def settings-place (fn (id title section ext) (defplace id title (cat "post:/api/settings-open?id=" section) ext)))
+(settings-place "settings.open" "Settings" "" "settings")
+(settings-place "models.open" "Models & logins" "models" "settings")
+(settings-place "families.open" "Agents & model families" "agents" "settings")
+(settings-place "manager.open" "Extensions" "extensions" "settings")
+(settings-place "secrets.open" "Secrets" "secrets" "secrets")
+(settings-place "tailscale.open" "Tailscale" "tailscale" "tailscale")
+(settings-place "mcp.open" "MCP servers" "mcp" "mcp")
+(settings-place "shortcuts.open" "Keyboard shortcuts" "shortcuts" "shortcuts")
+(settings-place "automations.open" "Automations" "automations" "automations")
+(settings-place "update.open" "Update" "update" "update")
+(settings-place "setup.open" "Setup on this machine" "setup" "setup")
+(defplace "model.pick" "Pick a model" "post:/api/dialog?name=getready" nil)
+(defplace "projects.open" "Go to project" "post:/api/dialog?name=projects" "projects")
+(defplace "launcher.open" "Launch a project" "post:/api/dialog?name=launcher" "launcher")
+(defplace "inbox.open" "Inbox" "nav:?surface=inbox" nil)
+(defplace "review.open" "Review" "nav:?surface=review" nil)
+(defplace "memory.open" "Memory" "nav:?surface=memory" nil)
+
+; label is escaped HTML; nil when the href is no #open- link
+(def open-link (fn (href label)
+  (if (not (starts-with? href "#open-")) nil
+      (let ((p (find-first (fn (p) (= (car p) (text-after href "#open-"))) (if (ext-on? "open") (open-places) nil))))
+        (if p (str (list "<button type=\"button\" class=\"open-place\"" (attr "data-open-place" (car p)) (attr "data-run" (third p)) (attr "title" (cat "Open " (second p))) ">" (e (second p)) " ↗</button>"))
+            (str (list "<span class=\"text-muted-foreground\" data-open-place data-unavailable title=\"This place isn't available here\">" label "</span>")))))))
+(defcodemode (fn () (str (list "(def places (fn () (quote " (agel/print (map-list (fn (p) (list (car p) (second p))) (open-places))) ")))"))))
+(defprompt (fn (c)
+  (if (member? "codemode" (agent-tools (agent-def (conv-field c 'agent))))
+      "<open_places>\nWhen the user asks where something is in Ultimate, or the next step is theirs in its UI (log in, add a secret, change a setting), offer the one place as a link they click instead of spelling out a path: `[Keyboard shortcuts](#open-shortcuts.open)`. Take the id from (codemode \"(places)\"), a list of (id title); never invent one, and offer at most one per answer, only when it helps. The link shows the place's real title and opens it in the tab the user clicks; it never runs by itself.\n</open_places>\n\n" "")))
+(defcss ".open-place{display:inline-flex;align-items:baseline;gap:2px;padding:0 4px;border-radius:4px;color:var(--brand);background:color-mix(in oklab,var(--brand) 10%,transparent);font:inherit;cursor:pointer}.open-place:hover{background:color-mix(in oklab,var(--brand) 20%,transparent)}")

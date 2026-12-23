@@ -536,7 +536,7 @@
                      (if (starts-with? text "[automation: ") (str (list "<div class=\"divider\">⏱ " (e (text-slice text 13 (or2 (text/find text "]" 0) 13))) "</div>")) "")
                      (let ((label (internal-label text)))
                        (if label (str (list "<div class=\"divider\">" (e label) "</div><details class=\"internal\"><summary>what @ultimate was told</summary><div class=\"bubble\">" (e text) "</div></details>"))
-                           (str (list "<div class=\"bubble\">" (e (strip-brief text)) "</div>"))))
+                           (let ((q (or2 (quote-card (strip-brief text)) (list "" (strip-brief text))))) (str (list "<div class=\"bubble\">" (car q) (project-refs (e (second q))) "</div>" (quote-button c entry "user"))))))
                      "</div>")))
     (if (= role 'note)
         (str (list "<div class=\"card note entry\"" (attr "id" id) "><div class=\"card-head\">✎ Note from <a class=\"mention\"" (nav-attrs (car p)) ">#" (car p) "</a>"
@@ -1172,7 +1172,7 @@
                                (list "Switch to System" "nav:?surface=system" "⌘ 3") (list "Switch to Review" "nav:?surface=review" "⌘ 4")
                                (list "Switch to Memory" "nav:?surface=memory" "⌘ 5")))
         (list "Models" (list (list "Pick a model" "post:/api/dialog?name=getready" "") (list "Get ready…" "post:/api/dialog?name=getready" "")
-                             (list "Walk me through Ultimate" "post:/api/onboard" "")))
+                             (list "Walk me through Ultimate" "post:/api/onboard?walkthrough=yes" "")))
         (list "Work" (list (list "Show open questions" "nav:?surface=inbox" "") (list "Show to-dos" "post:/api/panel?tab=todos" "")
                            (list "Side chat: open or hide" "post:/api/target?target=toggle" "Tab") (list "Automations…" "post:/api/panel?tab=automations" "")
                            (list "Show recent activity" "post:/api/panel?tab=activity" "") (list "Show agent definitions" "post:/api/panel?tab=agents" "")
@@ -1233,7 +1233,7 @@
 (def *claude-installed* 'unknown)
 (def claude-installed? (fn ()
   (if (= *claude-installed* 'unknown)
-      (def *claude-installed* (= 0 (get (proc/run (list "sh" "-c" "command -v claude") nil nil 5000) 'code)))
+      (def *claude-installed* (= 0 (get (proc/run (list "sh" "-c" "command -v \"$1\"" "sh" (last (claude-cli *standing*))) nil nil 5000) 'code)))
       nil)
   *claude-installed*))
 

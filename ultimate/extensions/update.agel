@@ -1,23 +1,353 @@
-; update: keeps the clone this instance runs from current. Every hour it
-; fetches the clone's upstream; when commits are waiting, a status item
-; offers Update, which fast-forwards the clone and swaps the core (under
-; ultimate-supervised, with self-test and rollback).
-(defextension "update" "Shows when the clone has upstream commits, and updates it with a core swap." #t)
+; update: keeps the clone this instance runs from current with its origin, by
+; fast-forward only, on the stable or the nightly channel, as the original's.
+;
+;   settings (user): {"update": {"channel": "stable" | "nightly",
+;                                "autoRestartWhenIdle": false}}
+;
+; stable (the default) follows the newest release tag (vX.Y.Z) merged into
+; origin's default branch, nightly the branch itself. A clone that is ahead
+; of the newest release waits for the next one, so nothing ever moves back.
+; When the clone is also the project ("dev"), it follows the branch.
+;
+; Every 5 minutes, and 30 s after start, the clone is compared with its
+; target; that is local. origin is fetched only when FETCH_HEAD is older than
+; an hour, so all the instances on one clone fetch once an hour between them.
+; Fetches and updates hold a lock in the git directory. All git work runs in
+; one shell script as a background job; it prints "key<TAB>value" lines.
+; A new range is summarized once by the summary model, kept in the git
+; directory for every instance. An update refuses (and changes nothing) for
+; local changes, another branch, a diverged clone, a landing in progress or
+; an incoming migrations/*.md guide, which @ultimate reads first (Upgrade).
+; After an update the core restarts: a swap under the supervisor.
+(defextension "update" "Shows when the clone has a new release or upstream commits, and updates it with a core swap." #t)
 
 (def *behind* 0)
-(def *update-checked* 0)
-(def check-update (fn ()
-  (def *update-checked* (clock/ms))
-  (start-job (list "sh" "-c" "git fetch -q 2>/dev/null; git rev-list --count HEAD..@{u} 2>/dev/null || echo 0") (path-join *clone* "..") nil
-             (fn (out err code) (def *behind* (or2 (text->int (text/trim out)) 0))))))
-(on 'boot (fn (x) (check-update)))
-(on 'tick (fn (now) (if (< 3600000 (- (clock/ms) *update-checked*)) (check-update) nil)))
+(def *update-checked* 0)        ; clock/ms of the last fetch this instance saw
+(def *upd* (dict))              ; the last state: text keys as the script prints them, lists for commits, files, migrations
+(def *upd-busy* nil)            ; 'checking or 'updating
+(def *upd-next* 30000)          ; clock/ms of the next check
+(def *upd-remotes* nil)         ; ((machine state-or-nil url) ...)
+(def upd (fn (k) (get-or *upd* k nil)))
+(def upd-preview? (fn () (ts-preview?)))
+(def clone-root (fn () (dirname-of *clone*)))
+(def upd-settings (fn () (let ((u (get-or (user-settings) "update" nil))) (if (= (type-of u) 'map) u (dict)))))
+(def upd-channel (fn () (if (= (get-or (upd-settings) "channel" nil) "nightly") "nightly" "stable")))
+(def *upd-dev* 'unknown)
+(def upd-dev? (fn () (if (= *upd-dev* 'unknown) (def *upd-dev* (= (real-dir *project*) (real-dir (clone-root)))) nil) *upd-dev*))
+
+; args: root channel(stable|nightly|dev) work(local|due|force|apply) allow-migration(1|0)
+(def update-script "cd \"$1\" || exit 1
+channel=$2; work=$3; allow=$4
+export GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=\"${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}\"
+say() { printf '%s\\t%s\\n' \"$1\" \"$2\"; }
+gd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { say error 'The clone is not a git repository.'; exit 0; }
+lock=$gd/ultimate-agel-update.lock
+take() {
+  mkdir \"$lock\" 2>/dev/null || { p=$(cat \"$lock/pid\" 2>/dev/null); [ -n \"$p\" ] && ! kill -0 \"$p\" 2>/dev/null && rm -rf \"$lock\" && mkdir \"$lock\" 2>/dev/null; } || return 1
+  echo $$ > \"$lock/pid\"; trap 'rm -rf \"$lock\"' EXIT
+}
+stamp() { perl -e 'print((stat shift)[9] || 0)' \"$(git rev-parse --path-format=absolute --git-path FETCH_HEAD)\"; }
+fetch() {
+  err=$(git fetch -q origin 2>&1) && return 0
+  url=$(git remote get-url origin)
+  case \"$url\" in
+    git@github.com:*) other=https://github.com/${url#git@github.com:} ;;
+    https://github.com/*) other=git@github.com:${url#https://github.com/} ;;
+    *) say error \"$(printf '%s' \"$err\" | head -1)\"; return 1 ;;
+  esac
+  git -c \"url.$other.insteadOf=$url\" fetch -q origin 2>/dev/null && return 0
+  say error \"$(printf '%s' \"$err\" | head -1)\"; return 1
+}
+case \"$work\" in
+  apply) take || { say refused 'Another Ultimate is updating this clone; try again in a moment.'; exit 0; }
+         fetch || { say refused 'origin could not be fetched.'; exit 0; } ;;
+  force) if take; then fetch; fi ;;
+  due) if [ $(( $(date +%s) - $(stamp) )) -ge 3600 ] && take; then [ $(( $(date +%s) - $(stamp) )) -ge 3600 ] && fetch; fi ;;
+esac
+origin=$(git symbolic-ref -q --short refs/remotes/origin/HEAD || { git rev-parse -q --verify refs/remotes/origin/main >/dev/null && echo origin/main; } || echo origin/master)
+git rev-parse -q --verify \"$origin^{commit}\" >/dev/null || { say error 'The clone has no origin branch.'; exit 0; }
+name=${origin#origin/}
+head=$(git rev-parse HEAD)
+branch=$(git symbolic-ref -q --short HEAD)
+say head \"$head\"; say branch \"$branch\"; say default \"$name\"; say fetched \"$(stamp)\"
+tag=$(git tag --merged \"$origin\" -l 'v[0-9]*' | grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$' | sed 's/^v//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+[ -n \"$tag\" ] && say latest \"v$tag\"
+say version \"$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null)\"
+target=$origin
+if [ \"$channel\" = stable ]; then
+  if [ -z \"$tag\" ]; then say waiting none; target=
+  elif [ \"$(git rev-list --count \"$origin..HEAD\")\" -gt 0 ]; then :
+  elif [ \"$(git rev-list --count \"v$tag..HEAD\")\" -gt 0 ]; then say waiting release; target=
+  else target=\"v$tag\"; say targettag \"v$tag\"; fi
+fi
+no=
+if [ -n \"$(git status --porcelain --untracked-files=no)\" ]; then no='The clone has uncommitted changes to tracked files.'
+elif [ -z \"$branch\" ]; then no=\"The clone is on a detached HEAD, not on $name.\"
+elif [ \"$branch\" != \"$name\" ]; then no=\"The clone is on $branch, not on $name.\"; fi
+[ -z \"$target\" ] && { [ -n \"$no\" ] && say refused \"$no\"; exit 0; }
+to=$(git rev-parse \"$target^{commit}\")
+set -- $(git rev-list --left-right --count \"HEAD...$to\")
+ahead=$1; behind=$2
+say ahead \"$ahead\"; say behind \"$behind\"; say target \"$target\"; say to \"$to\"
+[ -z \"$no\" ] && [ \"$ahead\" -gt 0 ] && [ \"$behind\" -gt 0 ] && { no=\"$name has diverged from origin: $ahead commits of its own, $behind new ones.\"; say diverged 1; }
+[ \"$behind\" -gt 0 ] || { [ -n \"$no\" ] && say refused \"$no\"; exit 0; }
+git log -5 --format='commit%x09%h %s' \"HEAD..$to\"
+git diff --name-only \"HEAD...$to\" | awk '{print \"file\\t\" $0}'
+guides=$(git diff --name-only --diff-filter=A \"HEAD...$to\" -- migrations/ | grep '\\.md$' | grep -v '^migrations/README\\.md$')
+[ -n \"$guides\" ] && printf '%s\\n' \"$guides\" | while IFS= read -r g; do say migration \"$g\"; done
+if [ \"$work\" = apply ]; then
+  if [ -n \"$no\" ]; then say refused \"$no\"
+  elif [ -n \"$guides\" ] && [ \"$allow\" != 1 ]; then say refused 'This update brings a migration guide; use Upgrade with @ultimate.'
+  elif out=$(git merge --ff-only -q \"$to\" 2>&1); then say applied \"$head\"
+  else say refused \"$(printf '%s' \"$out\" | head -1)\"; fi
+elif [ -n \"$no\" ]; then say refused \"$no\"; fi
+exit 0
+")
+(def upd-parse (fn (out)
+  (fold (fn (acc line)
+          (let ((kv (split-once line "\t")))
+            (if (nil? (second kv)) acc
+                (if (member? (car kv) (list "commit" "file" "migration"))
+                    (assoc acc (cat (car kv) "s") (append (get-or acc (cat (car kv) "s") nil) (list (second kv))))
+                    (assoc acc (car kv) (second kv))))))
+        (dict) (lines out))))
+(def upd-num (fn (k) (or2 (text->int (or2 (upd k) "0")) 0)))
+(def upd-run! (fn (work allow then)
+  (start-job (list "sh" "-c" update-script "sh" (clone-root) (if (upd-dev?) "dev" (upd-channel)) work (if allow "1" "0")) nil nil
+             (fn (out err code)
+               (let ((s (upd-parse out)))
+                 (def *upd* (if (has-key? s "head") s (assoc *upd* "error" (get-or s "error" (first-line (text/trim err))))))
+                 (def *behind* (upd-num "behind"))
+                 (if (< 0 (upd-num "fetched")) (def *update-checked* (- (clock/ms) (- (clock/epoch-ms) (* 1000 (upd-num "fetched"))))) nil)
+                 (def *upd-busy* nil)
+                 (then s)
+                 (repaint!))))))
+(def check-update (fn () (upd-check! "due")))
+(def upd-check! (fn (work)
+  (def *upd-next* (+ (clock/ms) 300000))
+  (if (if *upd-busy* #t (upd-preview?)) nil
+      (begin (def *upd-busy* 'checking) (repaint!)
+             (upd-run! work #f (fn (s) (begin (upd-summarize!) (upd-stale-check!))))))))
+(on 'boot (fn (x) (begin (def *upd-next* (+ (clock/ms) 30000)) (if (upd-preview?) nil (begin (core-print! (fn (h) (def *core-booted* h))) (upd-run! "local" #f (fn (s) nil)))))))
+(on 'tick (fn (now) (begin (if (< *upd-next* (clock/ms)) (if (paused?) nil (check-update)) nil) (upd-auto-restart!))))
+
+; ---- what the range brings, in the summary model's words, once a range
+
+(def upd-range (fn () (if (< 0 *behind*) (str (list (upd "head") ".." (upd "to"))) nil)))
+(def upd-summary-file (fn () (path-join (path-join (clone-root) ".git") "ultimate-agel-update-summary.json")))
+(def upd-summary (fn ()
+  (let ((m (or2 (json-or-nil (or2 (with-handler (* p) nil (fs/read (upd-summary-file))) "")) (dict))))
+    (if (if (upd-range) (= (get-or m "range" nil) (upd-range)) #f) (or2 (get-or m "lines" nil) nil) 'none))))
+(def upd-summary-system "You summarize an update to Ultimate, a coding agent app, for its user.
+You get the commit messages of the update, newest first. Answer with 2 to 4 lines, one per notable change, most
+useful first, each under 90 characters, in plain language about what the user gets (\"Review surface: comment on diff
+lines and send them to an agent\"). Group small fixes into one line. No bullets, numbering, commit hashes or preamble.")
+(def upd-bullet (fn (l) (let ((t (text/trim l))) (if (any? (fn (b) (starts-with? t b)) (list "- " "* " "• ")) (text/trim (second (split-once t " "))) t))))
+(def upd-asked* (list nil))
+(def upd-summarize! (fn ()
+  (let ((range (upd-range)) (model (summary-model)))
+    (if (if range (if (= (upd-summary) 'none) (if model (not (= range (car upd-asked*))) #f) #f) #f)
+        (start-job (list "git" "log" "--max-count=200" "--format=%s%n%n%b" range) (clone-root) nil
+                   (fn (out err code)
+                     (let ((side (summary-conv)))
+                       (if (has-key? *inflight* side) nil   ; asked again at the next check
+                           (begin
+                             (def upd-asked* (list range))
+                             (if (= (choice (cat "model:" (int->text side)) nil) model) nil (commit (list 'choose (cat "model:" (int->text side)) model)))
+                             (add-entry side 'user (list "[update summary]"))
+                             (let ((started (with-handler (* p) (list 'ready "") (provider-start side upd-summary-system (cut out 12000) (clock/us))))
+                                   (finish (fn (result)
+                                     (let ((ls (if (= (car result) 'failed) nil (take (filter (fn (l) (not (= l ""))) (map-list upd-bullet (lines (strip-calls (text-of (second result)))))) 4))))
+                                       (if (= (car result) 'failed) nil (begin (add-entry side 'assistant (list (unlines ls) nil)) (record-usage side)))
+                                       (fs/write (upd-summary-file) (json-emit (dict "range" range "lines" ls)))
+                                       (repaint!)))))
+                               (def *inflight* (assoc *inflight* side
+                                 (fields (if (pending? started) (assoc (second started) 'done finish) (dict 'handle nil 'poll (fn () (second started)) 'done finish))
+                                         (list 'kind 'ext 'started (clock/ms) 'us (clock/us))))))))))) nil))))
+
+; ---- the core on disk against the one that runs
+
+(def *core-booted* nil)
+(def *core-disk* nil)
+(def core-print! (fn (then)
+  (start-job (list "sh" "-c" "cd \"$1\" && { cat manifest web/*; while read -r f; do cat \"$f\"; done < manifest; } | git hash-object --stdin" "sh" *clone*) nil nil
+             (fn (out err code) (if (= code 0) (then (text/trim out)) nil)))))
+(def core-changed? (fn () (if (if *core-booted* *core-disk* nil) (not (= *core-booted* *core-disk*)) #f)))
+(def upd-stale-check! (fn () (core-print! (fn (h) (if (= h *core-disk*) nil (begin (def *core-disk* h) (repaint!)))))))
+(def restart-core! (fn ()
+  (if (option "--generation") (commit (list 'swap *standing*)) (toast! "This instance runs without the supervisor: stop it and start it again."))))
+
+; Settings update.autoRestartWhenIdle: thirty quiet seconds after the core on
+; disk changed, restart, once per change and at most every ten minutes. Never
+; while paused, landing, with previews running, or in a dev checkout.
+(def *upd-idle-since* nil)
+(def upd-attempt-file (fn () (path-join *home* "update-auto-restart.json")))
+(def upd-quiet? (fn ()
+  (if (any? busy? (conv-ids)) #f (if (not (empty? (st 'queue))) #f (if (paused?) #f (if *upd-busy* #f (not (any? instance-running? *instances*))))))))
+(def upd-settle-ms (fn () (or2 (text->int (or2 (env/get "ULTIMATE_UPDATE_SETTLE_MS") "")) 30000)))
+(def upd-auto-restart! (fn ()
+  (if (if (core-changed?) (if (option "--generation") (if (= (get-or (upd-settings) "autoRestartWhenIdle" #f) #t) (if (upd-preview?) #f (upd-quiet?)) #f) #f) #f)
+      (if (nil? *upd-idle-since*) (def *upd-idle-since* (clock/ms))
+          (if (< (- (clock/ms) *upd-idle-since*) (upd-settle-ms)) nil
+              (let ((last (or2 (json-or-nil (or2 (fs/read (upd-attempt-file)) "")) (dict))) (now (clock/epoch-ms)))
+                (if (if (= (get-or last "key" nil) *core-disk*) #t (if (< (- now (get-or last "at" 0)) 600000) #t (upd-dev?))) nil
+                    (begin (fs/write (upd-attempt-file) (json-emit (dict "at" now "key" *core-disk*)))
+                           (restart-core!))))))
+      (def *upd-idle-since* nil))))
+
+; ---- updating
+
+(defrecord 'update-event (fn (args) nil))   ; (update-event applied|refused at details)
+(def upd-event! (fn (kind details)
+  (commit (list 'update-event kind (clock/epoch-ms) details))
+  (domain-event! (cat "update." (symbol->text kind)) details)))
+(def upd-landing? (fn () (if (upd-dev?) (not (empty? (st 'queue))) #f)))
+(def upd-layers (fn (files)
+  (let ((hit (fn (prefixes) (any? (fn (f) (any? (fn (p) (starts-with? f p)) prefixes)) files))))
+    (filter some? (list (if (any? (fn (f) (if (starts-with? f "ultimate/") (not (starts-with? f "ultimate/tests/")) #f)) files) "core" nil)
+                        (if (hit (list "crates/" "seeds/nim/" "conformance/")) "host" nil)
+                        (if (any? (fn (f) (if (starts-with? f "ultimate/tests/") #t (not (any? (fn (p) (starts-with? f p)) (list "ultimate/" "crates/" "seeds/nim/" "conformance/"))))) files) "other" nil))))))
+; (then result): {"ok" #t from to commits layers} or {"ok" #f reason}
+(def upd-apply! (fn (allow then)
+  (if (upd-preview?) (then (dict "ok" #f "reason" "A preview never updates the clone it shares."))
+  (if *upd-busy* (then (dict "ok" #f "reason" "A check or an update is running; try again in a moment."))
+  (if (upd-landing?) (then (dict "ok" #f "reason" "The lander is landing into this clone; try again when it is done."))
+      (begin
+        (def *upd-busy* 'updating) (repaint!)
+        (upd-run! "apply" allow (fn (s)
+          (if (get-or s "applied" nil)
+              (let ((done (dict "root" (clone-root) "from" (get s "applied") "to" (get s "to") "commits" (upd-num "behind") "layers" (upd-layers (or2 (get-or s "files" nil) nil)))))
+                (upd-event! 'applied done)
+                (def *upd* (fields *upd* (list "behind" "0" "head" (get s "to") "updated" done "version" (or2 (get-or s "targettag" nil) (upd "version")))))
+                (def *behind* 0)
+                (upd-stale-check!)
+                (then (assoc done "ok" #t)))
+              (let ((why (or2 (get-or s "refused" nil) (or2 (get-or s "error" nil) (if (= (upd-num "behind") 0) "There is nothing to update to." "The update did not finish.")))))
+                (if (< 0 (upd-num "behind")) (upd-event! 'refused (dict "root" (clone-root) "reason" why)) nil)
+                (then (dict "ok" #f "reason" why))))))))))))
+(def upd-guides (fn ()
+  (let ((gs (or2 (upd "migrations") nil)))
+    (clip (str (map-list (fn (g) (str (list "\n<guide path=\"" g "\">\n" (get (git (clone-root) (list "show" (str (list (upd "to") ":" g)))) 'out) "\n</guide>\n"))) gs)) 24000))))
+; hands the guides, or the diverged branch, to @ultimate; once a range
+(def upd-hand-over! (fn (kind text)
+  (let ((key (str (list "update-" kind ":" (upd-range)))))
+    (if (choice key #f) nil (begin (choose! key #t) (submit! *standing* text "followUp"))))))
+(def upd-upgrade! (fn ()
+  (upd-hand-over! "upgrade"
+    (str (list "Upgrade Ultimate: the clone " (clone-root) " can move from " (or2 (upd "version") (text-slice (upd "head") 0 7)) " to " (or2 (upd "targettag") (upd "target")) " (" (upd-range) "), and the range brings migration guides. Read them against this machine and this project, prepare what they ask for, and tell the user what changes and what is at risk. Change nothing in the clone yourself. Once the user confirms, apply it with (update \"apply\" allow-migration #t), then call (restart) when it says so.\n"
+               (upd-guides))))))
+(def upd-merge! (fn ()
+  (upd-hand-over! "merge"
+    (str (list "Update Ultimate: " (upd "default") " in " (clone-root) " has diverged from origin, with " (upd "ahead") " commits of its own and " (upd "behind") " new ones on origin. Start a coordinator branch in its own worktree that merges " (upd "target") " with a normal merge (never a rebase, reset or force push), resolves the conflicts it safely can, asks the user about the rest, runs the checks and submits it for landing.")))))
+(def upd-can-merge? (fn () (if (upd "diverged") (upd-dev?) #f)))
+(def upd-needs (fn (layers) (text/join (filter some? (list (if (member? "core" layers) "a restart of every Ultimate running from this clone" nil) (if (member? "host" layers) "the host rebuilt (rebuild-host)" nil))) ", ")))
+(def upd-state-json (fn ()
+  (fields (dict "root" (clone-root) "channel" (if (upd-dev?) "dev" (upd-channel)) "preview" (upd-preview?) "behind" *behind* "busy" (if *upd-busy* (symbol->text *upd-busy*) nil)
+                "autoRestartWhenIdle" (= (get-or (upd-settings) "autoRestartWhenIdle" #f) #t) "restart" (core-changed?) "supervised" (some? (option "--generation"))
+                "commits" (upd "commits") "migrations" (upd "migrations") "layers" (upd-layers (or2 (upd "files") nil)))
+          (fold (fn (acc k) (if (upd k) (append acc (list k (upd k))) acc)) nil (list "head" "to" "version" "latest" "target" "targettag" "waiting" "ahead" "refused" "diverged" "error" "updated")))))
+(defroute "/api/update-state" (fn (request) (json-response 200 (upd-state-json))))
+
+(deftool "update" #f "- (update) shows how the Ultimate clone this runs from stands against its channel (stable releases or nightly); (update \"check\") fetches origin first; (update \"apply\" [allow-migration #t]) fast-forwards it. Apply only when the user asked; allow-migration only after its guides were read, prepared and confirmed."
+  (fn (ctx args)
+    (let ((op (text-of (or2 (car args) "state"))) (cell (mcp-serial)))
+      (let ((wait (fn () (pending (dict 'handle nil 'poll (fn () (let ((r (get-or *launch-answers* cell nil))) (if r (begin (def *launch-answers* (dissoc *launch-answers* cell)) r) nil))))))) (tell (fn (r) (def *launch-answers* (assoc *launch-answers* cell r)))))
+        (if (= op "state") (ok (json-emit (upd-state-json)))
+        (if *upd-busy* (fail "A check or an update is running; try again in a moment.")
+        (if (upd-preview?) (fail "A preview never updates the clone it shares.")
+        (if (= op "check") (begin (def *upd-busy* 'checking) (upd-run! "force" #f (fn (s) (tell (ok (json-emit (upd-state-json)))))) (wait))
+        (if (= op "apply")
+            (begin (upd-apply! (= (get-or (kv-args (cdr args) (dict)) "allow-migration" #f) #t)
+                               (fn (r) (tell (if (get r "ok") (ok (str (list "Updated " (get r "commits") " commits, " (text-slice (get r "from") 0 7) " → " (text-slice (get r "to") 0 7) (let ((n (upd-needs (get r "layers")))) (if (= n "") "" (cat ". It needs " n)))))) (fail (cat "Refused: " (get r "reason")))))))
+                   (wait))
+            (fail "update takes check or apply"))))))))))
+(grant "update" (list "ultimate"))
+
+; ---- actions
+
+(def upd-toast (fn (r) (toast! (if (get r "ok") (if (member? "core" (get r "layers")) "Updated. Restart to run the new core." "Updated.") (cat "Update refused: " (get r "reason"))))))
+(defaction "update" (fn (body page) (upd-apply! #f upd-toast)))
+(defpostroute "/api/update-apply" (fn (request)
+  (let ((cell (mcp-serial)))
+    (upd-apply! #f (fn (r) (def *launch-answers* (assoc *launch-answers* cell r))))
+    (dict 'poll (fn () (let ((r (get-or *launch-answers* cell nil))) (if (nil? r) nil (begin (def *launch-answers* (dissoc *launch-answers* cell)) (json-response (if (get r "ok") 200 409) r)))))))))
+(defaction "update-check" (fn (body page) (upd-check! "force")))
+(defaction "update-restart" (fn (body page) (restart-core!)))
+(defaction "update-upgrade" (fn (body page) (begin (upd-upgrade!) (set-page page 'dialog "") (set-page page 'view *standing*) (set-page page 'surface "agent"))))
+(defaction "update-merge" (fn (body page) (begin (if (upd-can-merge?) (upd-merge!) nil) (set-page page 'dialog "") (set-page page 'view *standing*) (set-page page 'surface "agent"))))
+(def upd-save! (fn (key raw)
+  (edit-settings! (user-settings-path) (fn (fs) (raw-put fs "update" (json-raw-emit (raw-put (json-raw-fields (or2 (raw-of fs "update") "{}")) key raw) "  "))))))
+(defaction "update-channel" (fn (body page) (begin (upd-save! "channel" (if (= (arg body "channel") "nightly") "\"nightly\"" "\"stable\"")) (upd-check! "due"))))
+(defaction "update-auto" (fn (body page) (upd-save! "autoRestartWhenIdle" (if (= (arg body "on") "yes") "true" "false"))))
+
+; ---- other machines (settings remotes): read while the popover or the settings section is open
+
+(def *upd-remotes-at* -100000)
+(def upd-remote-poll! (fn ()
+  (if (< (- (clock/ms) *upd-remotes-at*) 10000) nil
+      (begin
+        (def *upd-remotes-at* (clock/ms))
+        (each (fn (m) (upd-remote-try! (car m) (second m))) (remote-machines))))))
+(def upd-remote-set! (fn (machine state url) (def *upd-remotes* (append (filter (fn (r) (not (= (car r) machine))) *upd-remotes*) (list (list machine state url)))) (repaint!)))
+(def upd-remote-try! (fn (machine entries)
+  (if (empty? entries) (upd-remote-set! machine nil nil)
+      (let ((origin (url-origin (second (car entries)))))
+        (get-job (cat origin "/api/update-state") 5 (fn (j code) (if j (upd-remote-set! machine j origin) (upd-remote-try! machine (cdr entries)))))))))
+(defaction "update-remote" (fn (body page)
+  (let ((r (find-first (fn (r) (= (car r) (arg body "machine"))) *upd-remotes*)))
+    (if (if r (third r) nil)
+        (post-job (cat (third r) "/api/update-apply") (dict) 180 (fn (j code err) (begin (toast! (if (= code 0) (str (list "Updated " (car r))) (str (list (car r) ": " (if j (get-or j "reason" err) err))))) (def *upd-remotes-at* -100000))))
+        (toast! "That machine did not answer.")))))
+(def upd-remote-rows (fn ()
+  (upd-remote-poll!)
+  (str (map-list (fn (r)
+    (let ((s (second r)))
+      (str (list "<div class=\"upd-row\" data-update-machine=\"" (e (car r)) "\"><span>" (e (car r)) "</span><span class=\"muted\">"
+                 (if (nil? s) "no answer" (str (list (e (or2 (get-or s "version" nil) (cut (or2 (get-or s "head" nil) "") 7))) (if (< 0 (or2 (get-or s "behind" 0) 0)) (str (list " · " (get s "behind") " behind")) " · up to date"))))
+                 "</span>" (if (if s (< 0 (or2 (get-or s "behind" 0) 0)) #f)
+                               (if (get-or s "migrations" nil) (str (list "<a class=\"btn small\"" (attr "href" (cat (third r) "/?conversation=")) ">Upgrade on " (e (car r)) "</a>"))
+                                   (str (list "<button type=\"button\" class=\"btn small\" data-post=\"/api/update-remote\"" (attr "data-arg-machine" (car r)) ">Update</button>"))) "") "</div>"))))
+                 *upd-remotes*))))
+
+; ---- the status line, the popover and the Settings section
+
+(def upd-chip (fn ()
+  (let ((v (or2 (upd "version") "")) (dev (upd-dev?)))
+    (if (= *upd-busy* 'updating) (list "busy" "↻ updating…" "")
+    (if (core-changed?) (list "restart" "updated · restart" "")
+    (if (< 0 *behind*)
+        (list (if (if (upd "refused") (not (upd-can-merge?)) #f) "refused" "behind")
+              (str (list (if (if (upd "refused") (not (upd-can-merge?)) #f) "⚠ " "↓ ") (or2 (upd "targettag") (str (list *behind* " new"))))) (if (upd "migrations") " · upgrade" " · update"))
+        (list (if *upd-busy* "busy" "current") (str (list (if *upd-busy* "↻ " "✓ ") )) (if dev "dev" (if (= v "") "up to date" v)))))))))
 (defstatus (fn ()
-  (if (< 0 *behind*) (str (list "<a href=\"#\" data-post=\"/api/update\" data-update title=\"Updates to the Ultimate clone\" class=\"-mx-1 flex items-center gap-1.5 rounded-sm px-1 font-[family-name:inherit] text-[length:inherit] leading-[inherit] font-normal transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground text-muted-foreground/70\">" (icon "arrow-down" "size-3") *behind* " new<span class=\"max-md:hidden\"> · update</span></a>")) "")))
-(defaction "update" (fn (body page)
-  (let ((r (proc/run (list "git" "pull" "--ff-only" "-q") (path-join *clone* "..") nil 120000)))
-    (if (= (get r 'code) 0)
-        (begin (def *behind* 0) (toast! "Updated; swapping the core.") (commit (list 'swap *standing*)))
-        (toast! (cat "Update failed: " (clip (get r 'err) 200)))))))
+  (if (upd-preview?) ""
+      (let ((c (upd-chip)))
+        (str (list "<button type=\"button\" data-update=\"" (car c) "\" title=\"Updates to the Ultimate clone\" class=\"" status-chip-class (if (= (car c) "refused") " text-warning" (if (member? (car c) (list "behind" "restart")) " text-brand" "")) "\" data-popover-trigger=\"update\" data-post=\"/api/dialog\" data-arg-name=\"update\">"
+                   (e (second c)) "<span class=\"max-md:hidden\">" (e (third c)) "</span></button>"))))))
+(def upd-button (fn (action label primary) (str (list "<button type=\"button\" class=\"btn small" (if primary " primary" "") "\" data-post=\"/api/" action "\"" (if *upd-busy* " disabled" "") ">" label "</button>"))))
+(def upd-body (fn ()
+  (let ((refused (upd "refused")) (layers (upd-layers (or2 (upd "files") nil))) (lines2 (upd-summary)) (channel (upd-channel)))
+    (str (list "<div class=\"upd\"><div class=\"upd-row\"><b>" (e (or2 (upd "version") "Ultimate")) "</b><span class=\"muted mono\">" (e (short-path (clone-root))) "</span></div>"
+               (if (upd-dev?) "<div class=\"muted\">dev checkout: follows the branch</div>"
+                   (str (list "<div class=\"ext-seg\" data-update-channel=\"" channel "\">" (seg "update-channel" "channel" "stable" "Stable" (= channel "stable")) (seg "update-channel" "channel" "nightly" "Nightly" (= channel "nightly")) "</div>")))
+               (if (core-changed?) (str (list "<div>The core on disk changed since this one started.</div>" (upd-button "update-restart" "Restart now" #t))) "")
+               (if (= (upd "waiting") "release") (str (list "<div class=\"muted\">On nightly · will switch to stable at the next release (the newest is " (e (or2 (upd "latest") "")) ").</div>")) "")
+               (if (= (upd "waiting") "none") "<div class=\"muted\">origin has no release yet.</div>" "")
+               (if (= *behind* 0) (if (upd "waiting") "" "<div class=\"muted\">Up to date.</div>")
+                   (str (list "<div>" (e (or2 (upd "default") "main")) " is " *behind* " commit" (if (= *behind* 1) "" "s") " behind" (if (upd "targettag") (str (list " " (e (upd "targettag")))) "") ".</div>"
+                              (if (if (= lines2 'none) #t (empty? lines2)) "" (str (list "<ul data-update-summary>" (str (map-list (fn (l) (str (list "<li>" (e l) "</li>"))) lines2)) "</ul>")))
+                              "<ul class=\"mono muted\" data-update-commits>" (str (map-list (fn (c) (str (list "<li>" (e c) "</li>"))) (take (or2 (upd "commits") nil) (if (if (= lines2 'none) #t (empty? lines2)) 5 3)))) "</ul>"
+                              "<div class=\"muted\">Touches " (e (text/join layers ", ")) (let ((n (upd-needs layers))) (if (= n "") "" (cat "; needs " n))) ".</div>"
+                              (if (upd "migrations") (str (list "<div class=\"warn-text\">Brings " (e (text/join (upd "migrations") ", ")) ": @ultimate reads it first.</div>")) "")
+                              (if (if refused (not (upd-can-merge?)) #f) "" (if (upd-can-merge?) (upd-button "update-merge" "Update with @ultimate" #t) (if (upd "migrations") (upd-button "update-upgrade" "Upgrade with @ultimate" #t) (upd-button "update" "Update now" #t)))))))
+               (if refused (str (list "<div class=\"warn-text\" data-update-refused>" (e refused) "</div>")) "")
+               (if (upd "error") (str (list "<div class=\"warn-text\">" (e (upd "error")) "</div>")) "")
+               "<div class=\"upd-row\">" (upd-button "update-check" "Check now" #f) "<span class=\"muted\">" (if *upd-busy* "checking…" (if (< 0 (upd-num "fetched")) (str (list "fetched " (ago (* 1000 (upd-num "fetched"))))) "")) "</span></div>"
+               (upd-remote-rows) "</div>")))))
+(defdialog "update" (fn (page) (popover-box "update" "w-96 max-w-[calc(100vw-1rem)] p-3" (upd-body))))
+(def upd-auto-row (fn ()
+  (let ((on (= (get-or (upd-settings) "autoRestartWhenIdle" #f) #t)))
+    (str (list "<div class=\"upd-row\"><span>Auto-restart after updates, when idle</span><button type=\"button\" class=\"btn small" (if on " primary" "") "\" role=\"switch\" aria-checked=\"" (if on "true" "false") "\" data-post=\"/api/update-auto\" data-arg-on=\"" (if on "no" "yes") "\">" (if on "On" "Off") "</button></div>")))))
+(defcommand "Ultimate" "Update…" "post:/api/settings-open?id=update" "")
 (defcommand "Ultimate" "Check for updates" "post:/api/update-check" "")
-(defaction "update-check" (fn (body page) (check-update)))
+(defcss ".upd{display:grid;gap:8px;font-size:12px}.upd ul{margin:0;padding-left:16px;display:grid;gap:3px}.upd ul.mono{font-size:11px;list-style:none;padding:0}.upd-row{display:flex;align-items:center;gap:8px;justify-content:space-between}")

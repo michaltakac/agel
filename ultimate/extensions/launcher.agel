@@ -1,0 +1,285 @@
+; launcher: start, wake, stop and restart Ultimate on this machine or on a
+; machine in user settings `remotes`, as the original's. Starting opens an
+; existing folder, creates one (git init) or clones a repository, and may
+; send @ultimate a first prompt.
+;
+;   user settings: {"launcher": {"projectsDir": "~/Projects",
+;                                "allowedRoots": ["~"], "allowRemote": false}}
+;
+; new and clone make folders in projectsDir; an existing folder must lie
+; inside allowedRoots and outside ~/.ultimate. A request that came over the
+; tailnet, or was forwarded by another machine, needs allowRemote here.
+; Instances start under the supervisor, detached; stopping and restarting
+; asks the instance itself (/api/launcher-quit, /api/launcher-swap).
+; An operation runs as a chain of steps, each polled until it answers
+; (next STEP), (done RESULT) or signals.
+(defextension "launcher" "Launch, wake, stop and restart Ultimate instances on this machine or a configured remote." #t)
+
+(def launcher-fail (fn (text) (signal 'launcher text)))
+(def user-home (fn () (real-dir (or2 (env/get "HOME") "/"))))
+(def expand-home (fn (path) (if (= path "~") (user-home) (if (starts-with? path "~/") (path-join (user-home) (text-slice path 2 (size path))) (absolute path)))))
+(def launcher-settings (fn ()
+  (let ((l (or2 (get-or (user-settings) "launcher" nil) (dict))))
+    (if (= (type-of l) 'map) nil (launcher-fail "launcher in ~/.ultimate/settings.json must be an object"))
+    (let ((dir (or2 (get-or l "projectsDir" nil) "~/Projects")) (roots (or2 (get-or l "allowedRoots" nil) (list "~"))))
+      (if (= (type-of dir) 'string) nil (launcher-fail "launcher.projectsDir must be a path in ~/.ultimate/settings.json"))
+      (if (if (= (type-of roots) 'list) (all? (fn (r) (= (type-of r) 'string)) roots) #f) nil (launcher-fail "launcher.allowedRoots must be an array of paths in ~/.ultimate/settings.json"))
+      (dict 'dir (expand-home dir) 'roots (map-list expand-home roots) 'remote (= (get-or l "allowRemote" #f) #t))))))
+(def inside? (fn (parent path) (if (= parent path) #f (under-dir? path parent))))
+; the physical path of one that may not exist yet
+(def physical (fn (path)
+  (text/trim (get (proc/run (list "sh" "-c" "p=$1; t=; while [ ! -d \"$p\" ]; do t=/${p##*/}$t; p=${p%/*}; [ -n \"$p\" ] || p=/; done; cd \"$p\" && d=$(pwd -P) && printf '%s%s' \"${d%/}\" \"$t\"" "sh" path) nil nil 5000) 'out))))
+(def forbidden-dir? (fn (path)
+  (let ((own (list (path-join (user-home) ".ultimate") (path-join (user-home) ".ultimate-agel") (physical (or2 *user-dir* "/nonexistent")))))
+    (if (member? path (list "/" "")) #t (any? (fn (d) (under-dir? path d)) own)))))
+(def existing-root (fn (path s)
+  (let ((given (expand-home (or2 path ""))))
+    (if (if path (fs/dir? given) #f) nil (launcher-fail (cat "Not an existing project directory: " (cat (text-of path) "; choose an existing folder"))))
+    (let ((root (real-dir given)))
+      (if (if (= root (user-home)) #t (if (forbidden-dir? root) #t (not (any? (fn (r) (inside? (physical r) root)) (get s 'roots)))))
+          (launcher-fail (str (list "Cannot launch " root "; choose a project inside launcher.allowedRoots and outside ~/.ultimate"))) root)))))
+(def folder-name (fn (name)
+  (let ((n (or2 name "")))
+    (if (if (= (text/trim n) "") #t (if (< 128 (size n)) #t (if (contains? n "..") #t (if (member? (text-byte n 0) (list 45 46)) #t (any? (fn (b) (if (< b 32) #t (member? b (list 47 92 127)))) (byte-list n))))))
+        (launcher-fail "Choose a folder name of 1-128 characters, without slashes, \"..\", control characters, or a leading dot or dash") n))))
+; the repository path of an https://, ssh:// or git@host:path URL
+(def git-url-path (fn (url)
+  (let ((r (proc/run (list "grep" "-E" "-x" "-e" "https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9_/~.@%+-]+" "-e" "ssh://([A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9_/~.@%+-]+" "-e" "git@[A-Za-z0-9.-]+:[A-Za-z0-9_/~.@%+][A-Za-z0-9_/~.@%+-]*") nil (cat (text-of (or2 url "")) "\n") 5000)))
+    (if (if (= (get r 'code) 0) (= (count (lines (text/trim (get r 'out)))) 1) #f) (text/trim (get r 'out))
+        (launcher-fail "Use an https://, ssh://, or git@host:path Git URL with a valid host and repository path")))))
+(def repo-name (fn (url) (let ((n (last (filter (fn (p) (not (= p ""))) (text/split (text/replace-all url ":" "/") "/"))))) (if (ends-with? n ".git") (text-slice n 0 (- (size n) 4)) n))))
+; an empty folder to fill, in projectsDir
+(def new-folder! (fn (name s)
+  (let ((dir (physical (get s 'dir))) (n (folder-name name)))
+    (let ((target (path-join dir n)))
+      (if (if (forbidden-dir? dir) #t (forbidden-dir? target)) (launcher-fail (str (list "Cannot create projects inside " dir "; set launcher.projectsDir outside ~/.ultimate"))) nil)
+      (if (fs/exists? target) (launcher-fail (cat target " already exists; choose a different name or start the existing folder")) nil)
+      (fs/mkdir target)
+      target))))
+
+; ---- projects this machine knows
+
+(def known-projects (fn () (filter (fn (k) (if (get-or k "root" nil) (fs/dir? (get k "root")) #f)) (read-json-dir (known-dir)))))
+(def running-entry (fn (root) (find-first (fn (x) (= (get x "project") root)) (registered))))
+(def answering? (fn (x) (if (= (get x "project") *project*) #t (some? (json-or-nil (get (run-cli (list "curl" "-s" "-f" "--max-time" "3" (cat (get x "url") "/api/project-stats")) nil nil 6000) 'out))))))
+(def stopped-projects (fn ()
+  (let ((up (map-list (fn (x) (get x "project")) (registered))))
+    (sort-by (fn (k) (- 0 (or2 (get-or k "openedAt" 0) 0))) (filter (fn (k) (not (member? (get k "root") up))) (known-projects))))))
+(def find-running (fn (fs)
+  (let ((root (get-or fs "root" nil)) (url (get-or fs "url" nil)))
+    (if (if root #t url) nil (launcher-fail "Choose an Ultimate project by root or instance URL"))
+    (let ((path (if root (physical (expand-home root)) nil)))
+      (let ((found (find-first (fn (x) (if path (= (get x "project") path) (= (get x "url") url))) (registered))))
+        (if found found (launcher-fail (str (list "No running Ultimate project matches " (or2 root url) "; refresh the project list")))))))))
+
+; ---- starting
+
+(def home-of-project (fn (root) (str (list (or2 (env/get "HOME") "/tmp") "/.ultimate-agel/projects/" (basename root) "-" (text-hash root)))))
+(def trust-project! (fn (root)
+  (let ((all (or2 (json-or-nil (or2 (fs/read (trust-path)) "")) (dict))) (common (text/trim (get (run-cli (list "git" "-C" root "rev-parse" "--path-format=absolute" "--git-common-dir") nil nil 5000) 'out))))
+    (fs/write (trust-path) (cat (json-emit (assoc all (if (ends-with? common "/.git") (text-slice common 0 (- (size common) 5)) root) #t)) "\n")))))
+; starts a supervisor in its own session; answers its pid
+(def launch-detached! (fn (root home)
+  (let ((r (proc/run (append (list "env" "-u" "ULTIMATE_HOME" "-u" "ULTIMATE_PORT" "-u" "ULTIMATE_INSTANCE_OWNER" "-u" "ULTIMATE_PREVIEW_BRANCH" "-u" "ULTIMATE_PREVIEW_PUBLISH" "-u" "ULTIMATE_TAILSCALE_REGISTRY"
+                                   (cat "AGEL_HOST=" (text/join (preview-host-argv) " ")) (cat "ULTIMATE_CLONE=" *clone*)
+                                   "sh" "-c" "mkdir -p \"$1\" && cd \"$2\" && shift 2 && h=$1 && shift && perl -MPOSIX -e 'fork and exit; POSIX::setsid(); open F, \">\", shift; print F $$; close F; exec @ARGV' \"$h/supervisor.pid\" \"$@\" < /dev/null > \"$h/supervisor.log\" 2> \"$h/launch.err\"" "sh" home root home
+                                   (path-join *clone* "ultimate-supervised") "web" "--project" root "--home" home "--no-open")
+                             (if (option "--user-dir") (list "--user-dir" *user-dir*) nil))
+                     nil nil 10000)))
+    (if (= (get r 'code) 0) home (launcher-fail (cat "Ultimate could not be launched: " (text/trim (get r 'err))))))))
+(def launch-problem (fn (home)
+  (let ((pid (text/trim (or2 (fs/read (path-join home "supervisor.pid")) ""))) (err (text/trim (or2 (fs/read (path-join home "launch.err")) ""))))
+    (if (if (= pid "") #t (pid-alive? pid)) nil (str (list "Ultimate exited while starting: " (if (= err "") (cat "see " (path-join home "supervisor.log")) (tail-text err 600))))))))
+; waits for root's instance to serve, then sends the prompt
+(def wait-ready (fn (root home prompt)
+  (let ((deadline (+ (clock/ms) 120000)))
+    (fn ()
+      (let ((x (running-entry root)))
+        (if (if x (answering? x) #f) (list 'next (send-prompt x prompt #f))
+            (let ((problem (launch-problem home)))
+              (if problem (launcher-fail problem)
+                  (if (< deadline (clock/ms)) (launcher-fail (str (list "Ultimate did not become ready for " root "; see " (path-join home "supervisor.log")))) nil)))))))))
+(def launched (fn (x already)
+  (fields (dict "name" (checkout-name (get x "project")) "root" (get x "project") "url" (get x "url"))
+          (append (if already (list "alreadyRunning" #t) nil)
+                  (let ((e (get-or (ts-registry) (get x "project") nil))) (if (if e (get-or e "owner" nil) nil) (list "tailnetPort" (get e "port")) nil))))))
+(def send-prompt (fn (x prompt already)
+  (let ((text (text/trim (text-of (or2 prompt "")))) (state (mcp-serial)))
+    (if (= text "") (fn () (list 'done (launched x already)))
+        (begin
+          (post-job (cat (get x "url") "/api/submit") (dict "text" text "mode" "steer" "conversation" 2) 30
+                    (fn (j code err) (def *launch-answers* (assoc *launch-answers* state (list code err)))))
+          (fn () (let ((a (get-or *launch-answers* state nil)))
+                   (if (nil? a) nil
+                       (begin (def *launch-answers* (dissoc *launch-answers* state))
+                              (list 'done (fields (launched x already) (if (= (car a) 0) (list "promptSent" #t) (list "promptSent" #f "promptError" (second a))))))))))))))
+(def *launch-answers* (dict))
+; (then parsed-json curl-code error-text)
+(def post-job (fn (url body seconds then)
+  (start-job (list "curl" "-sS" "--max-time" (int->text seconds) "-H" "Content-Type: application/json" "--data-binary" "@-" "-w" "\n%{http_code}" url) nil (json-emit body)
+             (fn (out err code)
+               (let ((r (curl-result out)))
+                 (let ((j (json-or-nil (second r))) (bad (if (= code 0) (not (< (car r) 300)) #t)))
+                   (then j (if (if (= code 0) bad #f) 22 code) (if bad (or2 (if j (get-or j "error" nil) nil) (if (= code 0) (str (list "HTTP " (car r))) (first-line (text/trim err)))) ""))))))))
+(def start-root (fn (root prompt)
+  (let ((x (running-entry root)))
+    (if (if x (answering? x) #f) (send-prompt x prompt #t)
+        (let ((k (find-first (fn (k) (= (get k "root") root)) (known-projects))))
+          (if (if k (not (= (get k "home") (home-of-project root))) #f)
+              (launcher-fail (str (list "This project's state is in " (get k "home") ", not the default place; start it from its own terminal")))
+              (wait-ready root (launch-detached! root (home-of-project root)) prompt)))))))
+(def clone-step (fn (url target prompt trust)
+  (let ((state (mcp-serial)))
+    (start-job (list "env" "GIT_TERMINAL_PROMPT=0" "GIT_ALLOW_PROTOCOL=https:ssh" "git" "clone" "-q" "--" url target) nil nil
+               (fn (out err code) (def *launch-answers* (assoc *launch-answers* state (list code err)))))
+    (fn () (let ((a (get-or *launch-answers* state nil)))
+             (if (nil? a) nil
+                 (begin (def *launch-answers* (dissoc *launch-answers* state))
+                        (if (= (car a) 0) (begin (if trust (trust-project! target) nil) (list 'next (start-root target prompt)))
+                            (begin (fs/remove target) (launcher-fail (cat "git clone failed: " (tail-text (text/trim (second a)) 600))))))))))))
+(def launch-start (fn (fs)
+  (let ((s (launcher-settings)) (mode (text-of (or2 (get-or fs "mode" nil) ""))) (prompt (get-or fs "prompt" nil)) (given (get-or fs "preTrust" nil)))
+    (if (= mode "existing")
+        (let ((root (existing-root (get-or fs "path" nil) s))) (if (if (nil? given) #t (launch-true? given)) (trust-project! root) nil) (start-root root prompt))
+    (if (= mode "new")
+        (let ((root (new-folder! (get-or fs "name" nil) s)))
+          (if (= 0 (get (run-cli (list "git" "init" "-q" root) nil nil 20000) 'code)) nil (begin (fs/remove root) (launcher-fail "git init failed")))
+          (if (if (nil? given) #t (launch-true? given)) (trust-project! root) nil)
+          (start-root root prompt))
+    (if (= mode "clone")
+        (let ((url (git-url-path (get-or fs "url" nil))))
+          (clone-step url (new-folder! (let ((n (get-or fs "name" nil))) (if (if n (not (= (text/trim n) "")) #f) n (repo-name url))) s) prompt (launch-true? given)))
+        (launcher-fail "Choose mode: existing, new, or clone")))))))
+(def launch-true? (fn (v) (member? v (list #t "yes" "true" "on"))))
+
+; ---- waking, stopping, restarting
+
+(def launch-wake (fn (fs)
+  (let ((root (get-or fs "root" nil)))
+    (if root nil (launcher-fail "Choose a stopped project by root"))
+    (let ((path (physical (expand-home root))))
+      (if (any? (fn (k) (= (get k "root") path)) (known-projects)) (start-root path nil)
+          (launcher-fail (str (list "No known Ultimate project matches " root "; refresh the project list"))))))))
+(def quit-soon! (fn () (def *quit-requested* #t)))
+; after its own answer has gone out
+(def launch-self! (fn (work) (start-job (list "sleep" "0.3") nil nil (fn (out err code) (work)))))
+(def ask-instance (fn (x action then)
+  (let ((state (mcp-serial)))
+    (post-job (str (list (get x "url") "/api/" action)) (dict) 10 (fn (j code err) (def *launch-answers* (assoc *launch-answers* state (list code err)))))
+    (fn () (let ((a (get-or *launch-answers* state nil)))
+             (if (nil? a) nil
+                 (begin (def *launch-answers* (dissoc *launch-answers* state))
+                        (if (= (car a) 0) (list 'next (then)) (launcher-fail (str (list (checkout-name (get x "project")) " refused: " (second a))))))))))))
+(def wait-gone (fn (x then)
+  (let ((deadline (+ (clock/ms) 60000)))
+    (fn () (if (ts-answers? (text->int (last (text/split (get x "url") ":"))))
+               (if (< deadline (clock/ms)) (launcher-fail (str (list (checkout-name (get x "project")) " did not stop within a minute"))) nil)
+               (then))))))
+(def launch-stop (fn (fs)
+  (let ((x (find-running fs)))
+    (let ((name (checkout-name (get x "project"))))
+      (if (= (get x "project") *project*)
+          (if (launch-true? (get-or fs "self" #f)) (begin (launch-self! quit-soon!) (fn () (list 'done (dict "stopped" #t "name" name))))
+              (launcher-fail (str (list "Stopping the current instance (" name ") requires self"))))
+          (ask-instance x "launcher-quit" (fn () (wait-gone x (fn () (list 'done (dict "stopped" #t "name" name)))))))))))
+(def launch-restart (fn (fs)
+  (let ((x (find-running fs)) (hard (launch-true? (get-or fs "hard" #f))))
+    (let ((name (checkout-name (get x "project"))) (self (= (get x "project") *project*)))
+      (if (not hard)
+          (if self (if (option "--generation") (begin (launch-self! request-restart!) (fn () (list 'done (dict "restarted" #t "mode" "core" "name" name))))
+                       (launcher-fail "This instance runs without the supervisor, so it cannot restart itself"))
+              (ask-instance x "launcher-swap" (fn () (fn () (list 'done (dict "restarted" #t "mode" "core" "name" name))))))
+          (if self (launcher-fail "Cannot hard-restart this instance from itself; use a core restart or restart it from another instance")
+              (if (not (= (get x "home") (home-of-project (get x "project")))) (launcher-fail (str (list "This project's state is in " (get x "home") ", not the default place; restart it from its own terminal")))
+              (ask-instance x "launcher-quit" (fn () (wait-gone x (fn () (list 'next (after-done (start-root (get x "project") nil)
+                                                                                                (fn (r) (dict "restarted" #t "mode" "supervisor" "name" name "url" (get r "url"))))))))))))))))
+(def after-done (fn (step change)
+  (fn () (let ((r (step))) (if (nil? r) nil (if (= (car r) 'done) (list 'done (change (second r))) (list 'next (after-done (second r) change))))))))
+
+; ---- other machines
+
+(def forward-step (fn (op entries fs machine why)
+  (if (empty? entries) (launcher-fail (str (list "Launcher " op " on " machine " failed: " why)))
+      (let ((state (mcp-serial)) (origin (url-origin (second (car entries)))))
+        (post-job (str (list origin "/api/launcher-" op)) (assoc (dissoc (dissoc fs "machine") "stream") "remote" #t) 180
+                  (fn (j code err) (def *launch-answers* (assoc *launch-answers* state (list code err j)))))
+        (fn () (let ((a (get-or *launch-answers* state nil)))
+                 (if (nil? a) nil
+                     (begin (def *launch-answers* (dissoc *launch-answers* state))
+                            (if (= (car a) 0)
+                                (let ((r (assoc (or2 (third a) (dict)) "machine" machine)))
+                                  (list 'done (if (get-or r "tailnetPort" nil) (assoc r "url" (str (list "https://" (url-host origin) ":" (get r "tailnetPort")))) r)))
+                                (list 'next (forward-step op (cdr entries) fs machine (second a))))))))))))
+(def launch-ops (dict "start" launch-start "wake" launch-wake "stop" launch-stop "restart" launch-restart))
+; the first step of an operation; from-remote says who asks
+(def launch-op (fn (op fs from-remote)
+  (let ((machine (get-or fs "machine" nil)) (s (launcher-settings)))
+    (if (if from-remote (not (get s 'remote)) #f)
+        (launcher-fail (str (list "Remote launch is disabled on " (this-machine) "; set \"launcher\": { \"allowRemote\": true } in ~/.ultimate/settings.json to allow it."))) nil)
+    (if (if machine (if (= machine "") #f (not (= machine (this-machine)))) #f)
+        (let ((m (find-first (fn (m) (= (car m) machine)) (remote-machines))))
+          (if m (forward-step op (second m) fs machine "no answer") (launcher-fail (str (list "Unknown machine " machine "; add it to remotes in ~/.ultimate/settings.json")))))
+        ((get launch-ops op) fs)))))
+; runs the steps: nil while waiting, then (ok result) or (failed text)
+(def *launching* (dict))   ; key -> the step now
+(def launch-begin (fn (op fs from-remote)
+  (let ((key (mcp-serial)))
+    (def *launching* (assoc *launching* key (with-handler (* p) (let ((text (text-of (get p 'message)))) (fn () (launcher-fail text))) (launch-op op fs from-remote))))
+    key)))
+(def launch-poll (fn (key)
+  (let ((r (with-handler (* p) (list 'failed (text-of (get p 'message))) ((get *launching* key)))))
+    (if (nil? r) nil
+        (if (= (car r) 'next) (begin (def *launching* (assoc *launching* key (second r))) (tick-soon!) nil)
+            (begin (def *launching* (dissoc *launching* key)) (if (= (car r) 'done) (begin (poll-projects!) (list 'ok (second r))) r)))))))
+
+(def tell-page (fn (stream name data) (let ((p (get-or *pages* (text->int (text-of (or2 stream "0"))) nil))) (if p (net/send (get p 'conn) (patch name (if (= name "event") "open-project" "") data)) nil))))
+(def launcher-route (fn (op)
+  (defpostroute (cat "/api/launcher-" op) (fn (request)
+    (let ((fs (or2 (json-or-nil (get request 'body)) (dict))))
+      (if (not (ext-on? "launcher")) (json-response 404 (dict "error" "The launcher extension is off"))
+          (let ((key (launch-begin op fs (if (forwarded? request) #t (launch-true? (get-or fs "remote" #f))))) (stream (get-or fs "stream" nil)))
+            (dict 'poll (fn ()
+              (let ((r (launch-poll key)))
+                (if (nil? r) nil
+                    (if (= (car r) 'failed) (begin (tell-page stream "toast" (second r)) (json-response 409 (dict "error" (second r))))
+                        (begin
+                          (if (if (member? op (list "start" "wake")) (get-or (second r) "url" nil) nil) (tell-page stream "event" (get (second r) "url")) (tell-page stream "toast" (str (list (get-or (second r) "name" "It") (if (= op "stop") " stopped" " restarted")))))
+                          (json-response 200 (second r)))))))))))))))
+(each launcher-route (list "start" "wake" "stop" "restart"))
+(def launcher-self (fn (action work)
+  (defpostroute (cat "/api/" action) (fn (request)
+    (if (if (forwarded? request) (not (get (launcher-settings) 'remote)) #f) (json-response 403 (dict "error" (cat "Remote launch is disabled on " (this-machine))))
+        (work))))))
+(launcher-self "launcher-quit" (fn () (begin (launch-self! quit-soon!) (json-response 200 (dict "stopping" #t)))))
+(launcher-self "launcher-swap" (fn () (if (option "--generation") (begin (launch-self! request-restart!) (json-response 200 (dict "restarting" #t)))
+                                          (json-response 409 (dict "error" "it runs without the supervisor, so it cannot restart itself")))))
+(defroute "/api/launcher" (fn (request)
+  (let ((s (launcher-settings)))
+    (json-response 200 (dict "projectsDir" (get s 'dir) "allowRemote" (get s 'remote) "driver" "detached"
+                             "machines" (cons (dict "name" (this-machine) "current" #t) (map-list (fn (m) (dict "name" (car m) "current" #f)) (remote-machines)))
+                             "stopped" (map-list (fn (k) (fields k (list "name" (checkout-name (get k "root"))))) (stopped-projects)))))))
+
+(deftool "launcher" #f "- (launcher \"list\") shows this machine's running and stopped projects; (launcher \"start\" mode \"existing\" path \"/dir\" | mode \"new\" name \"folder\" | mode \"clone\" url \"https://...\" [prompt \"first message to its @ultimate\"]), (launcher \"wake\" root \"/dir\"), (launcher \"stop\" root \"/dir\"), (launcher \"restart\" root \"/dir\" [hard #t]); machine \"name\" does it on another machine from settings remotes. Start or stop a project only when the user asked for it."
+  (fn (ctx args)
+    (let ((op (text-of (or2 (car args) "list"))))
+      (if (= op "list")
+          (ok (str (list "Running:\n" (unlines (map-list (fn (p) (str (list "- " (get p "name") " " (get p "url") " · " (or2 (get-or p "root" nil) (get-or p "machine" nil)) " · " (calm-line p)))) (all-projects)))
+                         "\nStopped:\n" (unlines (map-list (fn (k) (str (list "- " (checkout-name (get k "root")) " · " (get k "root")))) (stopped-projects))))))
+      (if (not (has-key? launch-ops op)) (fail "launcher takes list, start, wake, stop or restart")
+          (let ((key (launch-begin op (kv-args (cdr args) (dict)) #f)))
+            (pending (dict 'handle nil 'poll (fn () (let ((r (launch-poll key))) (if (nil? r) nil (if (= (car r) 'ok) (ok (json-emit (second r))) (fail (second r))))))))))))))
+(grant "launcher" (list "ultimate"))
+
+(defdialog "launcher" (fn (page)
+  (let ((s (with-handler (* p) (dict 'dir (text-of (get p 'message)) 'remote #f) (launcher-settings))) (stopped (stopped-projects)) (others (remote-machines))
+        (machine (fn () (let ((ms (remote-machines))) (if (empty? ms) "" (str (list "<select name=\"machine\" aria-label=\"Machine\"><option value=\"\">" (e (this-machine)) "</option>" (str (map-list (fn (m) (str (list "<option>" (e (car m)) "</option>"))) ms)) "</select>")))))))
+    (let ((form (fn (mode field placeholder button)
+                  (str (list "<form class=\"launch-form\" data-form=\"/api/launcher-start\"><input type=\"hidden\" name=\"mode\" value=\"" mode "\"><input name=\"" field "\" required placeholder=\"" placeholder "\">"
+                             "<input name=\"prompt\" placeholder=\"First prompt (optional)\">" (machine) (if (= mode "clone") "<label class=\"muted\"><input type=\"checkbox\" name=\"preTrust\" value=\"yes\"> use its own setup</label>" "") "<button class=\"btn small primary\">" button "</button></form>")))))
+      (str (list "<div class=\"overlay\"><div class=\"dialog\" data-launcher><button type=\"button\" class=\"close\" data-post=\"/api/dialog\" data-arg-name=\"\">✕</button><h2>Launch a project</h2><div class=\"muted\">New folders and clones go in " (e (short-path (get s 'dir))) ".</div>"
+                 "<h3>Open a folder</h3>" (form "existing" "path" "~/path/to/project" "Open") "<h3>Create</h3>" (form "new" "name" "folder name" "Create") "<h3>Clone</h3>" (form "clone" "url" "https://github.com/owner/repo.git" "Clone")
+                 (if (empty? stopped) "" (str (list "<h3>Stopped</h3>" (str (map-list (fn (k) (str (list "<div class=\"ext-row\"><div><b>" (e (checkout-name (get k "root"))) "</b><div class=\"muted\">" (e (short-path (get k "root"))) "</div></div><button type=\"button\" class=\"btn small\" data-post=\"/api/launcher-wake\"" (attr "data-arg-root" (get k "root")) ">Wake</button></div>"))) (take stopped 12))))))
+                 "<h3>Running</h3>" (str (map-list (fn (p) (str (list "<div class=\"ext-row\"><div><b>" (e (get p "name")) "</b><div class=\"muted\">" (e (short-path (get p "root"))) "</div></div><span style=\"display:flex;gap:6px\"><button type=\"button\" class=\"btn small\" data-post=\"/api/launcher-restart\"" (attr "data-arg-root" (get p "root")) ">Restart</button><button type=\"button\" class=\"btn small\" data-post=\"/api/launcher-stop\"" (attr "data-arg-root" (get p "root")) (if (get p "current") " data-arg-self=\"yes\"" "") ">Stop</button></span></div>"))) (local-projects)))
+                 "</div></div>"))))))
+(defcommand "Ultimate" "Launch a project…" "post:/api/dialog?name=launcher" "")
+(defcss ".launch-form{display:flex;flex-wrap:wrap;gap:6px}.launch-form input:not([type=checkbox]):not([type=hidden]){flex:1;min-width:140px}[data-launcher] h3{margin:14px 0 6px;font-size:12px;color:var(--muted-foreground)}")

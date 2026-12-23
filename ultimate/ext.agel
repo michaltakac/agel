@@ -31,9 +31,27 @@
 ; status), where models answers ((id label) ...) and status answers
 ; (logged-in? text). A model's value is "provider/id" ("" is the
 ; instance's provider and model). Extensions add groups with defmodels.
+;; PI_CLAUDE_CODE_COMMAND names the CLI, PI_CLAUDE_CODE_CONFIG_DIR its config
+;; directory. An extension may set variables per conversation (a project's
+;; own config directory): (defclaudeenv (fn (c) map-or-nil)); the later wins.
+;; CLAUDE_CODE_DISABLE_AUTO_MEMORY is 1 unless the environment or the hook
+;; says otherwise. A session belongs to its environment.
+(def *claude-envs* nil)
+(def defclaudeenv (fn (f) (def *claude-envs* (append *claude-envs* (list (owned f))))))
+(def claude-env (fn (c)
+  (let ((dir (or2 (env/get "PI_CLAUDE_CODE_CONFIG_DIR") "")))
+    (fold (fn (acc f) (let ((m (with-handler (* p) nil (f c)))) (if (= (type-of m) 'map) (merge-maps acc m) acc)))
+          (if (= dir "") (dict) (dict "PI_CLAUDE_CODE_CONFIG_DIR" dir)) (live-fns *claude-envs*)))))
+(def claude-cli-in (fn (vars)
+  (let ((named (or2 (get-or vars "PI_CLAUDE_CODE_COMMAND" nil) (or2 (env/get "PI_CLAUDE_CODE_COMMAND") ""))) (dir (get-or vars "PI_CLAUDE_CODE_CONFIG_DIR" nil)))
+    (let ((sets (append (if dir (list (cat "CLAUDE_CONFIG_DIR=" dir)) nil)
+                        (map-list (fn (k) (str (list k "=" (get vars k)))) (filter (fn (k) (not (starts-with? k "PI_CLAUDE_CODE_CO"))) (map-keys vars))))))
+      (append (if (empty? sets) nil (cons "env" sets)) (list (if (= named "") "claude" named)))))))
+(def claude-cli (fn (c) (claude-cli-in (claude-env c))))
+(def claude-env-text (fn (c) (let ((cli (claude-cli c))) (if (= cli (list "claude")) "" (cat " " (text/join cli " "))))))
 (def claude-code-status (fn ()
   (if (= *claude-auth* 'unknown)
-      (let ((r (run-cli (list "claude" "auth" "status" "--json") nil nil 10000)))
+      (let ((r (run-cli (append (claude-cli *standing*) (list "auth" "status" "--json")) nil nil 10000)))
         (let ((j (if (= (get r 'code) 0) (json-or-nil (get r 'out)) nil)))
           (def *claude-auth* (if (if j (get-or j "loggedIn" #f) #f)
                                  (list #t (str (list "Logged in" (let ((m (get-or j "authMethod" ""))) (if (= m "claude.ai") " with your Claude subscription" (if (= m "") "" (cat " · " m)))))))
