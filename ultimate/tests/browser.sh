@@ -13,7 +13,7 @@ root=$(cd "$here/../.." && pwd)
 host=${AGEL_HOST:-$root/target/release/agel-host}
 case "$host" in /*) ;; *) host="$root/$host" ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-browser.XXXXXX")
-trap 'st=$?; pkill -f "$work/" 2>/dev/null || true; [ -n "${KEEP:-}" ] || rm -rf "$work"; exit $st' EXIT
+trap 'st=$?; pkill -f "$work/" 2>/dev/null || true; [ -n "${KEEP:-}" ] || rm -rf "$work" 2>/dev/null || { sleep 3; rm -rf "$work"; } || true; exit $st' EXIT
 export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi"
 fail() { cat "$work/out.txt" 2>/dev/null || true; echo "browser: FAIL: $*"; exit 1; }
 mkdir -p "$work/project/web" "$work/user" "$HOME"
@@ -28,7 +28,7 @@ size() { python3 -c 'import struct,sys; print("%dx%d" % struct.unpack(">II", ope
 
 # ULTIMATE_CHROMIUM is asked first
 printf '#!/bin/sh\necho "$0" > "%s/ran"\nexit 3\n' "$work" > "$work/not-chrome"; chmod +x "$work/not-chrome"
-ULTIMATE_CHROMIUM="$work/not-chrome" ask stub '(screenshot "PAGE")'
+(export ULTIMATE_CHROMIUM="$work/not-chrome"; ask stub '(screenshot "PAGE")')
 [ -e "$work/ran" ] || fail "ULTIMATE_CHROMIUM was not run"
 said 'The browser closed before the page was done' "a browser that dies"
 
@@ -40,7 +40,7 @@ cat > "$work/project/web/page.html" <<'EOF'
 <style>body{margin:0;background:#fff}@media (prefers-color-scheme:dark){body{background:#000}}
 #box{position:absolute;top:1200px;left:40px;width:200px;height:100px;background:#c00}#tall{height:2400px}</style>
 <div id="tall"></div><div id="box"></div>
-<img src="missing.png">
+<img src="missing.png" style="position:absolute;top:0">
 <script>console.error('from the page'); setTimeout(() => { throw new Error('uncaught here'); }, 10);
 let x = 0; setInterval(() => { document.getElementById('box').style.left = (x = (x + 5) % 300) + 'px'; document.getElementById('box').style.top = '20px'; }, 40);</script>
 EOF

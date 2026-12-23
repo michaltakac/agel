@@ -95,7 +95,7 @@ wait_for 'choose "effort:2" "high"' "$j"
 grep -q 'choose "effort:2" "xhigh"' "$j" && fail "Shift+Tab offered a level the model does not have"
 post /api/dialog '{"name": "model-other"}'
 wait_for 'data-filter="#model-list"' "$work/events"
-wait_for 'GPT-6.1 Sol.*1M · thinks · $2 / $10' "$work/events"
+wait_for 'GPT-6.1 Sol.*1.0M · thinks · $2 / $10' "$work/events"
 model groq/gone-model-7b
 wait_for 'groq/gone-model-7b no longer exists. Pick a model.' "$work/events"
 wait_for 'data-arg-model="groq/[^"]*">→ ' "$work/events"

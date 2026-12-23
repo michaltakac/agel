@@ -63,7 +63,8 @@ for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applic
 ; commands to, its fd 4 is this process's pipe; messages end in NUL, which
 ; perl turns into newlines both ways.
 (def until-ms (fn (step) (let ((n (third step))) (if (= (type-of n) 'int) (max2 100 (min2 300000 n)) 30000))))
-; When Chromium exits, the pipeline's tail lives on; this line, written after
+; Chromium runs without TMPDIR: its socket goes there, and a long path is
+; refused. When it exits, the pipeline's tail lives on; this line, written after
 ; it, says so.
 (def gone-line "{\"method\":\"Ultimate.browserGone\"}")
 (def cdp-gone? (fn () (if (get *cdp* 'gone) #t (some? (proc/status (get *cdp* 'h))))))
@@ -74,7 +75,7 @@ for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applic
         (let ((in (path-join dir "cdp.in")))
           (fs/mkdir dir)
           (fs/write in "")
-          (let ((cmd (str (list "tail -n +1 -f " (sh-quote in) " | perl -pe 'BEGIN{$|=1} s/\\n/\\0/' | { "
+          (let ((cmd (str (list "tail -n +1 -f " (sh-quote in) " | perl -pe 'BEGIN{$|=1} s/\\n/\\0/' | { env -u TMPDIR "
                                 (sh-quote chrome) " --headless=new" (if (= (env/get "ULTIMATE_CHROMIUM_SANDBOX") "0") " --no-sandbox" "") " --disable-gpu --hide-scrollbars --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --remote-debugging-pipe "
                                 (sh-quote (cat "--user-data-dir=" (path-join dir "profile"))) " about:blank 3<&0 4>&1 >/dev/null 2>" (sh-quote (path-join dir "chrome.err")) "; printf '%s\\0' " (sh-quote gone-line) "; }"
                                 " | perl -pe 'BEGIN{$|=1; $/=\"\\0\"} s/\\0/\\n/'"))))
@@ -217,7 +218,8 @@ for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applic
 (def driven-own-page? (fn (url) (if *url* (if (= url *url*) #t (if (starts-with? url (cat *url* "/")) #t (starts-with? url (cat *url* "?")))) #f)))
 (def browser-setup (fn (st)
   (let ((o (get st 'o)))
-    (append (list (list "Emulation.setDeviceMetricsOverride" (dict "width" (get o 'width) "height" (get o 'height) "deviceScaleFactor" 1 "mobile" (< (get o 'width) 768)))
+    (flatten1 (list
+            (list (list "Emulation.setDeviceMetricsOverride" (dict "width" (get o 'width) "height" (get o 'height) "deviceScaleFactor" 1 "mobile" #f))
                   (list "Runtime.enable" (dict)) (list "Log.enable" (dict)) (list "Page.enable" (dict)))
             (if (get-or o 'slow nil) (list (list "Emulation.setCPUThrottlingRate" (dict "rate" (max2 1 (get o 'slow))))) nil)
             (if (get-or o 'record #f) (list (list "Page.startScreencast" (dict "format" "jpeg" "quality" 80 "maxWidth" (get o 'width) "maxHeight" (get o 'height) "everyNthFrame" 1))) nil)
@@ -225,7 +227,7 @@ for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applic
                 (append (list (list "Emulation.setEmulatedMedia" (dict "features" (list (dict "name" "prefers-color-scheme" "value" (get o 'theme))))))
                         (if (driven-own-page? (get st 'url))
                             (list (list "Page.addScriptToEvaluateOnNewDocument" (dict "source" (str (list "localStorage.setItem('ultimate.theme', '" (get o 'theme) "')")))))
-                            nil)))))))
+                            nil))))))))
 (def browser-eval (fn (call st phase js) (bst-send call st phase "Runtime.evaluate" (eval-params js) (get st 'session))))
 ; The waits built into the page scripts are 30 s; timeoutMs replaces them.
 (def timed-js (fn (st js)

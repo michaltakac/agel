@@ -35,7 +35,7 @@ wait_for 'saw 1.2 the menu: '
 card=$(python3 "$here/threads/entry-of.py" "$j" ' 2 verdict ')
 [ "$card" = 7 ] || fail "the first card is entry $card; the script's before is 7"
 [ "$(grep -c ' 2 verdict ' "$j")" = 2 ] || fail "not two cards"
-grep -q 'showme_verdict shows the card to whoever started you' "$j" || fail "an agent nobody started made a card"
+grep -q 'showme_verdict is not one of your tools' "$j" || fail "an agent nobody started made a card"
 grep -q 'fixed is the verdict of a rerun after a fix' "$j" || fail "fixed without before"
 grep -q 'is not a verdict card in #2' "$j" || fail "a before that is no card"
 grep -q 'showme_verdict needs the routes you tried' "$j" || fail "a verdict without routes"
