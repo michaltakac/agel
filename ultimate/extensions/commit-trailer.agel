@@ -11,10 +11,11 @@
 (def hook-names '("applypatch-msg" "pre-applypatch" "post-applypatch" "pre-commit" "pre-merge-commit" "prepare-commit-msg" "commit-msg" "post-commit" "pre-rebase" "post-checkout" "post-merge" "pre-push" "post-rewrite"))
 (def hook-source (unlines (list
   "#!/bin/sh"
-  "# Written by Ultimate (extensions/commit-trailer.agel), version 2."
+  "# Written by Ultimate (extensions/commit-trailer.agel), version 3."
   "name=$(basename \"$0\")"
   "own=$(git config --local --get core.hooksPath 2>/dev/null) || own=$(git rev-parse --git-common-dir)/hooks"
   "input=''; [ \"$name\" = post-rewrite ] || [ \"$name\" = pre-push ] && input=$(cat)"
+  "[ -n \"$ULTIMATE_CONVERSATION\" ] && ULTIMATE_TOPLEVEL=$(cd \"$ULTIMATE_CWD\" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git rev-parse --show-toplevel 2>/dev/null)"
   "if [ -n \"$ULTIMATE_CONVERSATION\" ] && [ \"$(git rev-parse --show-toplevel 2>/dev/null)\" = \"$ULTIMATE_TOPLEVEL\" ]; then"
   "  note() { [ -n \"$ULTIMATE_COMMIT_LOG\" ] && printf 'commit\\t%s\\t%s\\t%s\\n' \"$(git rev-parse HEAD)\" \"$ULTIMATE_TOPLEVEL\" \"$(git symbolic-ref --quiet --short HEAD)\" >> \"$ULTIMATE_COMMIT_LOG\" || true; }"
   "  case \"$name\" in"
@@ -41,7 +42,7 @@
         (let ((log (str (list (hooks-dir) "/log-" (text/replace-all (get ctx 'call) "/" "-") "-" (clock/us)))))
           (ensure-hook)
           (let ((r (*trailer-bash-run* ctx (cons (str (list "export ULTIMATE_CONVERSATION=" (get ctx 'conv) " ULTIMATE_COMMIT_LOG=" (sh-quote log) " GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=" (sh-quote (hooks-dir))
-                                                            " ULTIMATE_TOPLEVEL=\"$(git rev-parse --show-toplevel 2>/dev/null)\"; " (text-of (car args))))
+                                                            " ULTIMATE_CWD=" (sh-quote (get ctx 'cwd)) "; " (text-of (car args))))
                                                  (cdr args)))) (c (get ctx 'conv)))
             (if (pending? r)
                 (let ((op (second r)))

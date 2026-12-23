@@ -126,7 +126,7 @@
 ; the host source tree's uncommitted and last-commit files
 (def core-diff (fn ()
   (if (fs/dir? (good-dir))
-      (let ((r (proc/run (list "sh" "-c" (str (list "for f in $(cat '" *clone* "/manifest') manifest; do cmp -s '" *clone* "/$f' '" (good-dir) "/$f' || echo $f; done"))) nil nil 30000)))
+      (let ((r (proc/run (list "sh" "-c" (str (list "for f in $(cat '" *clone* "/manifest') manifest; do cmp -s '" *clone* "'/$f '" (good-dir) "'/$f || echo $f; done"))) nil nil 30000)))
         (text/join (filter (fn (l) (not (= l ""))) (lines (get r 'out))) ", "))
       "first swap")))
 (def host-diff (fn ()
