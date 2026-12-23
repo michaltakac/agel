@@ -35,7 +35,7 @@ cat > "$work/user/settings.json" <<'JSON'
 {
   "isolates": {"worktree": {"setup": ["touch setup-ran", "printf '%s\\n' \"$ULTIMATE_SOURCE\" > source.txt"]}},
   "lander": {
-    "checks": ["sh hello.sh", [{"command": "sh hello.sh", "timeout": 60}, "test -f setup-ran"]],
+    "checks": ["sh ./hello.sh", [{"command": "sh hello.sh", "timeout": 60}, "test -f setup-ran"]],
     "push": "origin"
   }
 }

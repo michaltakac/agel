@@ -1,0 +1,21 @@
+; Replies for tests/coding-tools.sh (the scripted provider).
+(ultimate
+  "```call
+(bash \"echo c > c.txt && git add c.txt && git commit -qm 'Add c' && git commit -q --amend -m 'Add c, amended'; mkdir fixture && cd fixture && git init -q && git commit -q --allow-empty -m Fixture\")
+(bash \"git push origin main\" interruptible)
+(read \"https://example.invalid/x\")
+```"
+  "Committed."
+  "```call\n(bash \"echo waiting; sleep 300\" 600 interruptible)\n```"
+  "Heard you."
+  "```call\n(bash \"echo slow; sleep 300\")\n```"
+  "Cancelled, fine."
+  "```call\n(bash \"echo up; sleep 1; echo bye; exit 3\" background)\n```"
+  "Server started."
+  "It exited."
+  "```call\n(branch \"Serve.\" \"Serve\" #f)\n(bash \"sleep 500\" background)\n```"
+  "Both run."
+  "Noted." "Noted.")
+(coordinator
+  "```call\n(bash \"sleep 501\" background)\n```"
+  "Serving.")

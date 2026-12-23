@@ -18,7 +18,7 @@
 
 (def start-compaction (fn (c)
   (let ((upto (entry-id (car (conv-field c 'entries)))) (start (clock/us)))
-    (let ((started (provider-start c (compaction-system) (cat (transcript c) "\n\n[task]\nSummarize the transcript above.") start)))
+    (let ((started (provider-start c (str (list (compaction-system) " " (compaction-focus c))) (cat (transcript c) "\n\n[task]\nSummarize the transcript above.") start)))
       (let ((finish (fn (result)
                       (if (= (car result) 'failed)
                           (add-entry c 'system (list (cat "Compaction failed: " (clip (text-of (get (second result) 'message)) 500))))

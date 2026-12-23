@@ -79,7 +79,7 @@
 
 ; ---- the core swap request
 
-(deftool "restart" #f "- (restart): swap to the core's current source (after editing Ultimate itself); the supervisor self-tests it and rolls back if it fails."
+(deftool "restart" #f "- (restart): swap to the core's current source (after editing Ultimate itself), once running steps finish (at most 90 seconds); the supervisor self-tests it and rolls back if it fails."
   (fn (ctx args)
     (commit (list 'swap (get ctx 'conv)))
     (ok "The core swaps after this step; this conversation continues on the new core.")))

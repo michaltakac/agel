@@ -89,7 +89,7 @@
   (update-conv root 'memory
     (fn (m) (fold (fn (acc op)
                     (if (= (car op) 'delete) (dissoc acc (second op))
-                        (assoc acc (second op) (list (third op) (fourth op) (fifth op) day))))
+                        (assoc acc (second op) (append (list (third op) (fourth op) (fifth op) day) (if (nth op 5) (list (text-of (nth op 5))) nil)))))
                   m ops)))))
 
 (def apply-watch (fn (watcher target wake)

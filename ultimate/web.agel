@@ -104,12 +104,14 @@
 ;; a presence dot (working pulses in brand, waits on you is amber).
 (def mark-sizes (dict 'lg "size-10 rounded-[8px] text-[18px]" 'md "size-6 rounded-[5px] text-[12px]" 'sm "size-4 rounded-[4px] text-[9.5px]" 'xs "size-3.5 rounded-[3px] text-[8.5px]"))
 (def presence-classes (dict 'working "animate-pulse-dot bg-brand" 'waiting "bg-amber-400" 'awaiting "bg-brand" 'idle "bg-muted-foreground/60"))
+(def tint-colors (dict "violet" "#8b5cf6" "blue" "#3b82f6" "green" "#22c55e" "amber" "#f59e0b" "red" "#ef4444" "pink" "#ec4899" "teal" "#14b8a6" "grey" "#94a3b8"))
+(def agent-look (fn (name key) (let ((d (get *agents* name))) (if d (get-or d key nil) nil))))
 (def agent-mark (fn (name size presence)
-  (let ((tint (if (= name "ultimate") "bg-brand/12 text-brand ring-brand/25" (if (= name "lander") "bg-success/10 text-success ring-success/25" "bg-muted text-muted-foreground ring-border")))
-        (inner (if (= name "lander") (icon "git-merge" "size-[60%]")
+  (let ((own-tint (agent-look name "tint")) (tint (if (= name "ultimate") "bg-brand/12 text-brand ring-brand/25" (if (= name "lander") "bg-success/10 text-success ring-success/25" "bg-muted text-muted-foreground ring-border")))
+        (inner (if (if (agent-look name "icon") (has-key? *icons* (agent-look name "icon")) #f) (icon (agent-look name "icon") "size-[60%]") (if (= name "lander") (icon "git-merge" "size-[60%]")
                    (if (= name "branch") (icon "git-branch" "size-[60%]")
-                       (str (list "<span class=\"font-sans leading-none font-semibold\">" (e (upper-first (if (= name "") "?" name))) "</span>"))))))
-    (str (list "<span aria-hidden=\"true\" class=\"relative inline-flex shrink-0 items-center justify-center ring-1 ring-inset " tint " " (get mark-sizes size) "\" data-agent-mark=\"" (e name) "\">" inner
+                       (str (list "<span class=\"font-sans leading-none font-semibold\">" (e (upper-first (if (= name "") "?" (agent-label name)))) "</span>")))))))
+    (str (list "<span aria-hidden=\"true\" class=\"relative inline-flex shrink-0 items-center justify-center ring-1 ring-inset " tint " " (get mark-sizes size) "\" data-agent-mark=\"" (e name) "\"" (if own-tint (let ((k (get tint-colors own-tint))) (str (list " data-tint=\"" own-tint "\" style=\"color:" k ";background:color-mix(in srgb," k " 14%,transparent);--tw-ring-color:color-mix(in srgb," k " 30%,transparent)\""))) "") ">" inner
                (if presence (str (list "<span class=\"absolute -right-0.5 -bottom-0.5 rounded-full ring-2 ring-sidebar " (if (= size 'md) "size-2" "size-1.5 ring-[1.5px]") " " (get presence-classes presence) "\" data-presence=\"" (symbol->text presence) "\"></span>")) "")
                "</span>")))))
 (def presence-of (fn (c) (let ((s (conv-state c))) (if (= s 'waits) 'waiting (if (= s 'working) 'working 'idle)))))
@@ -224,7 +226,7 @@
   (let ((st (agent-state k)) (model (conv-model k)))
     (str (list "<a" (nav-attrs k) " data-child-row=\"" k "\" class=\"mx-2 flex h-7 items-center gap-1.5 rounded-md pr-2 font-mono text-[10.5px] hover:bg-sidebar-accent/50" (if (= (get page 'view) k) " bg-sidebar-accent" "") "\" style=\"padding-left:" (+ 20 (* 12 depth)) "px\">"
                "<span aria-hidden=\"true\" class=\"w-2 shrink-0 text-muted-foreground/40\">└</span>" (child-mark st)
-               "<span class=\"min-w-0 truncate text-foreground/85\">" (e (or2 (conv-field k 'agent) "subagent"))
+               "<span class=\"min-w-0 truncate text-foreground/85\">" (if (adhoc-child? k) "<span data-adhoc title=\"Made on the fly\">✦ </span>" "") (e (child-label k))
                (if (if model (not (= model "")) #f) (str (list "<span class=\"text-muted-foreground/70\"> · " (e model) "</span>")) "") "</span>"
                "<span class=\"shrink-0 text-muted-foreground/60\">#" k "</span>"
                "<span class=\"ml-auto shrink-0 text-[10px] " (get tone-classes (second st)) "\">" (e (car st)) "</span></a>"
@@ -290,7 +292,8 @@
       "<nav aria-label=\"Conversations\" class=\"flex flex-col gap-0.5\"><div class=\"mb-2 flex flex-col gap-0.5 border-b border-border/60 pb-2\">"
       (let ((st (agent-state *standing*)))
         (side-row *standing* (agent-mark "ultimate" 'md (let ((d (third st))) (if (= d 'working) 'working (if (= d 'waiting) 'waiting 'idle))))
-                  "<span data-ui=\"wordmark\" class=\"truncate font-sans text-[11.5px] leading-5 font-semibold tracking-[0.28em] text-brand\">ULTIMATE</span><span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">@ultimate</span>"
+                  (str (list (if (agent-look "ultimate" "title") (str (list "<span class=\"truncate text-[13px] leading-5 font-semibold text-foreground\">" (e (agent-look "ultimate" "title")) "</span>"))
+                       "<span data-ui=\"wordmark\" class=\"truncate font-sans text-[11.5px] leading-5 font-semibold tracking-[0.28em] text-brand\">ULTIMATE</span>") "<span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">@ultimate</span>"))
                   (str (list "<span" (attr "title" (state-text *standing*)) " class=\"min-w-0 truncate " (get tone-classes (second st)) "\">" (e (car st)) "</span>"))
                   (age-span (last-time *standing*)) (= view *standing*)))
       (let ((kids (children-of *standing*)))
@@ -304,6 +307,7 @@
                      (if oldest (str (list "<span class=\"shrink-0 font-mono text-[10px] text-muted-foreground\">oldest " (ago oldest) "</span>")) "")
                      (icon "chevron-right" "size-3 shrink-0 text-muted-foreground/60") "</a>")))
       "</div><fieldset aria-label=\"Agents\" class=\"mb-2 flex min-w-0 flex-col gap-0.5 border-b border-border/60 pb-2\">"
+      (resident-rows page)
       "<div data-ui=\"sidebar-row\" class=\"" (text/replace-all row-class " bg-sidebar-accent" "") " hover:bg-sidebar-accent/50\"><span class=\"" row-button-class "\">" (agent-mark "lander" 'md (if (< 0 queue) 'working 'idle))
       "<span class=\"flex min-w-0 flex-1 flex-col\"><span class=\"flex min-w-0 items-baseline gap-1.5\"><span class=\"truncate text-[13px] leading-5 font-semibold text-foreground\">Lander</span><span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">@lander</span></span>"
       "<span class=\"flex w-full min-w-0 items-center gap-2 pr-5 font-mono text-[10px] leading-4 text-muted-foreground\"><span class=\"shrink-0\">" (if (< 0 queue) (say (list "landing · queue " queue)) "idle") "</span></span></span></span></div>"
@@ -332,7 +336,7 @@
 
 (def tool-lead (fn (name args)
   (let ((first (car args)))
-    (if (= name "bash") (first-line (text-of first))
+    (if (= name "bash") (first-line (text-of (or2 first "")))
         (if (= name "edit") (text-of first)
             (if (= (type-of first) 'string) (cut (first-line first) 120) (cut (agel/print first) 120)))))))
 
@@ -359,10 +363,11 @@
       (if (= name "ask") (question-card c call result)
           (str (list "<details class=\"tool " (symbol->text state) "\"" (if (if (= state 'done) #t (= state 'interrupted)) "" " open") ">"
                      "<summary><span class=\"icon\">" (tool-icon state) "</span><b>" (e name) "</b>"
-                     "<span class=\"lead\">" (e (tool-lead name args)) "</span>"
+                     "<span class=\"lead\">" (e (if (= name "codemode") (codemode-lead (car call) (text-of (or2 (car args) ""))) (tool-lead name args))) "</span>"
                      (if (= name "subagent") (let ((child (get (st 'memos) (say (list "subagent:" (car call))))))
                                                (if child (str (list "<a class=\"mention\"" (nav-attrs child) ">open #" child "</a>")) ""))
                          "")
+                     (if (if (= state 'running) (= name "bash") #f) (bash-cancel-button (car call)) "")
                      "</summary>"
                      (if (= name "edit") (str (list "<pre class=\"out diff\">" (edit-diff args) "</pre>"))
                          (if (member? name '("bash" "read" "memory" "codemode")) ""
@@ -394,8 +399,8 @@
   (let ((qs (with-handler (* p) nil (ask-questions (cdr (second call))))) (id (car call)))
     (if (some? result)
         (str (list "<div data-ui=\"message-card-body\" class=\"answered mt-3 overflow-hidden rounded-lg border border-border/70 bg-card/60\"><div class=\"px-3 py-2.5\">"
-                   "<div class=\"flex items-center gap-2 font-mono text-[11px] text-muted-foreground\">" (icon "corner-down-right" "size-3 text-brand/70") "You answered</div>"
-                   "<div class=\"markdown mt-1.5 rounded-md border border-border/70 bg-secondary/60 px-3 py-2 text-[13px] leading-relaxed\">" (md (strip-sender (text-of (third result)))) "</div></div>" (card-extras c id) "</div>"))
+                   "<div class=\"flex items-center gap-2 font-mono text-[11px] text-muted-foreground\">" (icon "corner-down-right" "size-3 text-brand/70") (if (dismissed-card? result) "Dismissed</div>" "You answered</div>")
+                   "<div class=\"markdown mt-1.5 rounded-md border border-border/70 bg-secondary/60 px-3 py-2 text-[13px] leading-relaxed\">" (md (strip-sender (text-of (third result)))) "</div>" (if (dismissed-card? result) (reopen-form c id qs) (late-answer-html id)) "</div>" (card-extras c id) "</div>"))
         (str (list
           "<form class=\"question mt-3 overflow-hidden rounded-lg border border-border/70 bg-card/60\" data-ui=\"message-card-body\" data-undo data-form=\"/api/answer\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) ">"
           "<div data-questions-card><div class=\"flex items-center gap-2 px-3 pt-2.5 pb-1 font-mono text-[11px] text-muted-foreground\">" (icon "message-circle-question-mark" "size-3.5 text-brand")
@@ -495,7 +500,7 @@
 (def action-button-class "inline-flex shrink-0 items-center justify-center gap-2 text-sm font-medium whitespace-nowrap outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 rounded p-0.5 transition-colors hover:text-foreground")
 (def message-header (fn (c entry name)
   (str (list "<header class=\"flex h-6 min-w-0 items-center gap-2 font-mono text-[11px] text-muted-foreground\"><span class=\"flex shrink-0 items-center gap-2\"" (attr "title" (cat "@" name)) ">"
-             (agent-mark name 'sm nil) "<span class=\"font-sans text-[13px] font-semibold tracking-[-0.005em] text-purple-700 dark:text-purple-300\">" (e (title-case name)) "</span></span>"
+             (agent-mark name 'sm nil) "<span class=\"font-sans text-[13px] font-semibold tracking-[-0.005em] text-purple-700 dark:text-purple-300\">" (e (or2 (agent-look name "title") (title-case (agent-label name)))) "</span></span>"
              "<div data-message-actions class=\"flex items-center gap-2 font-mono text-[11px] text-muted-foreground/60 opacity-0 transition-opacity focus-within:opacity-100 pointer-coarse:opacity-100 group-hover/bubble:opacity-100 ml-auto min-w-0 flex-nowrap justify-end overflow-hidden whitespace-nowrap\">"
              (if (= *model* "") "" (str (list "<span class=\"truncate\">" (e *model*) "</span>")))
              "<time class=\"tabular-nums\">" (clock-time (entry-time (entry-id entry))) "</time>"
@@ -531,13 +536,14 @@
   (let ((role (entry-role entry)) (p (entry-payload entry)) (id (say (list "b" (entry-id entry)))))
     (if (= role 'user)
         (let ((text (text-of (car p))))
+          (if (handoff-entry? c entry) (handoff-card c entry id)
           (str (list "<div class=\"entry\"" (attr "id" id) ">"
                      (if (starts-with? text "<project_memory") "<div class=\"divider\">starts from the memory brief</div>" "")
                      (if (starts-with? text "[automation: ") (str (list "<div class=\"divider\">⏱ " (e (text-slice text 13 (or2 (text/find text "]" 0) 13))) "</div>")) "")
                      (let ((label (internal-label text)))
                        (if label (str (list "<div class=\"divider\">" (e label) "</div><details class=\"internal\"><summary>what @ultimate was told</summary><div class=\"bubble\">" (e text) "</div></details>"))
                            (str (list "<div class=\"bubble\">" (e (strip-brief text)) "</div>"))))
-                     "</div>")))
+                     "</div>"))))
     (if (= role 'note)
         (str (list "<div class=\"card note entry\"" (attr "id" id) "><div class=\"card-head\">✎ Note from <a class=\"mention\"" (nav-attrs (car p)) ">#" (car p) "</a>"
                    (entry-meta (entry-id entry) "") "</div><div class=\"card-body md\">" (md (second p)) "</div></div>"))
@@ -566,13 +572,19 @@
 ; Blocks: (key version entry tools); an assistant entry gathers the tool
 ; results that follow it.
 (def conv-blocks (fn (c) (reverse (blocks-loop (entries-of c) nil))))
+;; (redraw-call! c call): a record changed what a finished call's card
+;; shows (a script's line, a late answer); its block counts as new.
+(def *block-bumps* (dict))
+(def redraw-call! (fn (c call)
+  (let ((en (find-first (fn (en) (if (= (entry-role en) 'assistant) (any? (fn (k) (= (car k) call)) (second (entry-payload en))) #f)) (conv-field c 'entries))))
+    (if en (def *block-bumps* (assoc *block-bumps* (entry-id en) (+ 1 (or2 (get *block-bumps* (entry-id en)) 0)))) nil))))
 (def blocks-loop (fn (es acc)
   (if (empty? es) acc
       (let ((entry (car es)))
         (if (= (entry-role entry) 'assistant)
             (let ((tools (take-while (fn (x) (= (entry-role x) 'tool)) (cdr es))))
               (blocks-loop (drop (cdr es) (count tools))
-                           (cons (list (entry-id entry) (if (empty? tools) (entry-id entry) (entry-id (last tools))) entry tools) acc)))
+                           (cons (list (entry-id entry) (let ((v (if (empty? tools) (entry-id entry) (entry-id (last tools)))) (b (get *block-bumps* (entry-id entry)))) (if b (list v b) v)) entry tools) acc)))
             (if (= (entry-role entry) 'tool) (blocks-loop (cdr es) acc)
                 (blocks-loop (cdr es) (cons (list (entry-id entry) (entry-id entry) entry nil) acc))))))))
 (def take-while (fn (f xs) (if (empty? xs) nil (if (f (car xs)) (cons (car xs) (take-while f (cdr xs))) nil))))
@@ -585,7 +597,7 @@
     (if (= (entry-role entry) 'assistant)
         (if (< (count (fourth b)) (count (second (entry-payload entry)))) #t
             ;; an extension's card (goal's proposal) follows state beyond the block
-            (any? (fn (call) (has-key? *tool-views* (call-name call))) (second (entry-payload entry))))
+            (any? (fn (call) (if (= (call-name call) "subagent") (child-call-open? call) (has-key? *tool-views* (call-name call)))) (second (entry-payload entry))))
         #f))))
 (def block-html (fn (c b)
   (let ((cached (get *block-cache* (car b))))
@@ -680,7 +692,7 @@
       "<input type=\"hidden\" name=\"mode\" value=\"steer\">"
       "<div class=\"grid\"><textarea id=\"composer-text\" name=\"text\" rows=\"1\" data-enter data-slot=\"textarea\" style=\"field-sizing: content;\" class=\"min-w-0 border-input placeholder:text-muted-foreground/60 focus-visible:border-ring focus-visible:ring-ring/40 aria-invalid:border-error data-disabled:opacity-60 h-auto py-2 block min-h-0 w-full resize-none rounded-none border-0 bg-transparent font-sans outline-none [grid-area:1/1] focus-visible:border-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-60 max-h-80 px-3.5 pt-3 pb-1 text-[14px]\" placeholder=\""
       (if side "Talk a tangent through without taking over this conversation…"
-          (if busy "Steer the run, or queue a follow-up…" (if (= c *standing*) "Ask Ultimate anything, paste a screenshot, or tap ⌘+⇧+Space to dictate…" (e (cat "Message " (conv-title c))))))
+          (if busy "Steer the run, or queue a follow-up…" (if (= c *standing*) "Ask Ultimate anything, paste a screenshot, or tap ⌘+⇧+Space to dictate…" (e (cat "Message " (if (= (conv-field c 'kind) 'standing) (cat (standing-title c) "…") (conv-title c)))))))
       "\"></textarea></div>"
       "<div class=\"@container flex items-center justify-between gap-2 px-2 pt-1 pb-2\"><div class=\"flex min-w-0 items-center gap-1 overflow-hidden\">" (model-chip c) "</div>"
       "<div class=\"flex max-w-full min-w-0 shrink-0 items-center gap-0.5\">"
@@ -711,7 +723,7 @@
                  "<summary class=\"flex h-8 w-full items-center gap-2 px-2.5 text-left text-muted-foreground\">" (icon "chevron-right" "ctx-chev size-3 shrink-0 text-muted-foreground/70 transition-transform")
                  (agent-mark name 'sm nil) "<span class=\"truncate text-foreground/90\">@" (e name) "</span>"
                  "<span class=\"min-w-0 flex-1 truncate\">· " (e (window-id (conv-model c))) (let ((eff (conv-effort c))) (if (= eff "") "" (cat " · " (e eff)))) "</span>"
-                 "<span class=\"ml-auto flex min-w-0 items-center gap-2.5 pl-2\"><span class=\"shrink-0 max-sm:hidden @max-xl:hidden\">" (count (agent-tools agent)) " tools · " (count (map-keys *skills*)) " skills</span>"
+                 "<span class=\"ml-auto flex min-w-0 items-center gap-2.5 pl-2\"><span class=\"shrink-0 max-sm:hidden @max-xl:hidden\">" (count (agent-tools agent)) " tools · " (count (agent-skills agent)) " skills</span>"
                  "<span data-context-bar class=\"flex h-1 overflow-hidden rounded-full bg-muted w-20 min-w-6 shrink-[100] max-sm:w-12\"><span class=\"bg-brand/70\" style=\"width:" (percent (sixth u) w) "%\"></span></span>"
                  "<span class=\"shrink-0 text-foreground/85 tabular-nums\">" (kilo (sixth u)) "</span></span>"
                  (with-handler (* p) "" (if (ext-on? "context") (ctx-pin-extra c) ""))
@@ -1004,17 +1016,13 @@
                "<div id=\"memory-scroll\" data-lineage-memory-surface class=\"min-h-0 flex-1 overflow-y-auto\"><div class=\"mx-auto w-full max-w-(--reading-width,46rem) px-3 sm:px-6 pt-4 pb-10\">"
                "<div class=\"flex items-center justify-between gap-2 border-b border-border/60 py-2\"><span class=\"text-[11px] text-muted-foreground\">What every new branch starts from</span>"
                (if (ext-on? "dream") (str (list "<button type=\"button\" data-dream-open data-post=\"/api/dream-start\" title=\"Process what Ultimate learned: a journal and proposals for you to decide\" class=\"shrink-0 justify-center whitespace-nowrap outline-none focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 -mx-1.5 flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-normal text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none\">" (icon "moon" "size-3 text-brand") "Dream</button>")) "")
-               "</div><section data-lineage-memory=\"1\">"
+               "</div>" (memory-filter m) "<section id=\"memory-list\" data-lineage-memory=\"1\">"
                (if (empty? (map-keys m)) "<p class=\"py-8 text-[12.5px] text-muted-foreground\">No memories yet. @ultimate keeps what future branches need here as work lands.</p>"
                    (str (map-list (fn (kind)
                                     (let ((slugs (filter (fn (s) (= (car (get m s)) kind)) (sort-by (fn (x) x) (map-keys m)))))
                                       (if (empty? slugs) ""
-                                          (str (list "<h3 class=\"section-label mt-5 mb-1.5\">" (e (memory-heading kind)) " · " (count slugs) "</h3>"
-                                                     (str (map-list (fn (s) (let ((entry (get m s)))
-                                                                              (str (list "<div class=\"memory-item border-b border-border/50 py-2.5\"><div class=\"flex items-baseline gap-2\"><span class=\"slug font-mono text-[11px] text-muted-foreground\">" (e s) "</span>"
-                                                                                         "<span class=\"text-[13px] font-medium text-foreground\">" (e (second entry)) "</span>"
-                                                                                         "<span class=\"ml-auto font-mono text-[10.5px] text-muted-foreground/70\">" (e (fourth entry)) "</span></div>"
-                                                                                         "<div class=\"markdown mt-1 text-[13px] leading-relaxed text-foreground/85\">" (md (third entry)) "</div></div>"))))
+                                          (str (list "<h3 class=\"group section-label mt-5 mb-1.5\">" (e (memory-heading kind)) " · " (count slugs) "</h3>"
+                                                     (str (map-list (fn (s) (memory-row s (get m s)))
                                                                     slugs)))))))
                                   '(decision fact lesson archive))))
                "</section>" (tally-html) "</div></div></main>")))))
@@ -1078,7 +1086,7 @@
                    (if (= tab "side") (render-side c)
                        (if (= tab "activity") (render-activity page)
                            (if (= tab "automations") (render-automations)
-                               (if (= tab "agents") (render-agents)
+                               (if (= tab "agents") (render-agents page)
                                    (let ((t (find-first (fn (t) (= (car t) tab)) (live-panels))))
                                      (if t (ext-render (list (third t)) (list page)) (render-todos))))))))
                "</div></aside>")))))
@@ -1122,12 +1130,6 @@
 (def automation-when (fn (a)
   (if (has-key? a "every") (say (list "every " (get a "every") " min"))
       (if (has-key? a "afterIdle") (say (list "after " (get a "afterIdle") " min idle")) (say (list "at " (get a "beforeBudget") "% of the transcript budget"))))))
-
-(def render-agents (fn ()
-  (str (map-list (fn (k) (let ((a (get *agents* k)))
-                           (str (list "<div class=\"auto\"><div class=\"h\"><b>" (e k) "</b><span class=\"muted mono\" style=\"font-size:11px\">" (count (agent-tools a)) " tools</span></div>"
-                                      "<div class=\"when\">" (e (get-or a "description" "")) "</div></div>"))))
-                 (map-keys *agents*)))))
 
 ; ---- status bar
 

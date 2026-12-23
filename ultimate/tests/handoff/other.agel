@@ -1,0 +1,2 @@
+; The other project of tests/handoff.sh.
+(ultimate "```call\n(message \"project:project\" \"NEIGHBOURWORD\")\n```" "Told." "Noted.")

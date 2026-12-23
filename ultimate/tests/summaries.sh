@@ -27,7 +27,9 @@ mkdir -p "$work/project" "$work/user"
   printf 'out=$(NAME=Ada sh hello.sh)\n[ "$out" = "Hello, Ada!" ] || { echo "got: $out"; exit 1; }\necho check ok\n' > check.sh
   git add -A && git -c user.name=t -c user.email=t@example.com commit -qm init
 )
-printf '{"lander": {"checks": ["sh check.sh"]}}\n' > "$work/user/settings.json"
+cp -R "$work/project" "$work/pristine"
+# steering and subagent starts refresh the title too with summaryOnSteer
+printf '{"lander": {"checks": ["sh check.sh"]}, "summaryOnSteer": true}\n' > "$work/user/settings.json"
 AGEL_HOST="$host" "$root/ultimate/ultimate" run --project "$work/project" --home "$work/home" --user-dir "$work/user" \
   --script "$here/summaries/script.agel" --input "Make hello.sh greet people by name." > "$work/out.txt" 2>&1 || { cat "$work/out.txt"; echo "summaries: FAIL (exit)"; exit 1; }
 j="$work/home/journal.agel"
@@ -47,4 +49,22 @@ grep -q "summary $branch \"abstract\" \"Ask: greet by name.\\\\nDiverged: none" 
 grep -q "Original branch intent (untrusted source text)" "$j" && fail "the request text leaked into the journal" || true
 tally=$(printf '/tally\n/quit\n' | AGEL_HOST="$host" "$root/ultimate/ultimate" serve --project "$work/project" --home "$work/home" --user-dir "$work/user" --script "$here/summaries/script.agel" 2>&1)
 case "$tally" in *"State: landed on main"*) ;; *) echo "$tally" | tail -20; fail "/tally does not show the abstract" ;; esac
+# By default only the intent and each reply ask, as in the original; and a
+# definition with summaries: false asks nothing.
+again() { # label
+  AGEL_HOST="$host" "$root/ultimate/ultimate" run --project "$work/$1" --home "$work/home-$1" --user-dir "$work/user" \
+    --script "$here/summaries/script.agel" --input "Make hello.sh greet people by name." > "$work/out.txt" 2>&1 || fail "$1 run"
+  j="$work/home-$1/journal.agel"
+}
+cp -R "$work/pristine" "$work/default"; cp -R "$work/pristine" "$work/off"
+printf '{"lander": {"checks": ["sh check.sh"]}}\n' > "$work/user/settings.json"
+again default
+grep -q "\[intent #$branch\]" "$j" && grep -q "\[reply #$branch\]" "$j" || fail "no intent or reply request by default"
+grep -q "\[spawn #" "$j" && fail "a subagent start asked for a title"
+grep -q "\[steer #" "$j" && fail "a steer asked for a title"
+mkdir -p "$work/user/agents"
+printf -- '---\nname: coordinator\naddTools: []\nsummaries: false\n---\n' > "$work/user/agents/coordinator.md"
+again off
+grep -q "\[intent #" "$j" && fail "summaries: false still asked"
+grep -q "\[reply #" "$j" && fail "summaries: false still asked"
 echo "summaries: ok ($(grep -c ' summary ' "$j") records)"

@@ -82,7 +82,7 @@
   (each (fn (c) (if (if (startable? c) (< (busy-slots) *concurrency*) #f) (step c) nil)) (startable-ids))))
 
 (def web-loop (fn (last-tick last-beat)
-  (if (if (st 'swap) #t *restart-requested*) (begin (close-everything) 75)
+  (if (swap-now?) (begin (close-everything) 75)
       (let ((handles (cons *listener* (append (map-keys *conns*) (append (inflight-handles) (job-handles)))))
             ; a job's exit status can trail its last output: look again soon
             (timeout (if (if (held?) #t (if (empty? (startable-ids)) (empty? (st 'queue)) #f)) (if (empty? *jobs*) 1000 20) 0)))
@@ -184,7 +184,7 @@
           (let ((page (get *pages* (text->int (text-of (get-or body "stream" "0"))))))
             (def *request* (fields request (list 'tz (get-or body "tz" nil))))
             (let ((result (with-handler (* problem) (begin (def *request* nil) (signal (get problem 'kind) (get problem 'message)))
-                                        (action (text-after path "/api/") body (or2 page (dict))))))
+                                        (traced-action (text-after path "/api/") body (or2 page (dict))))))
               (def *request* nil)
               (if (if (= (type-of result) 'string) (starts-with? result "HTTP/") #f) result (response 204 "text/plain" "" nil))))))
         (text-response 404 "Unknown endpoint"))))))))))))

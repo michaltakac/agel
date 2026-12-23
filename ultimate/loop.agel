@@ -65,6 +65,7 @@
 (def call-name (fn (call) (text-of (car (second call)))))
 
 (def run-tool (fn (c call)
+  (fire 'tool-start (list c (car call) (call-name call)))
   (let ((form (second call)) (start (clock/us)))
     (let ((name (text-of (car form))) (args (cdr form)))
       (let ((tool (get *tools* name)) (agent (agent-def (conv-field c 'agent))))
@@ -79,6 +80,7 @@
               (finish-tool c call name result start))))))))
 
 (def finish-tool (fn (c call name result start)
+  (fire 'tool-end (list c (car call) name result))
   (add-entry c 'tool (list (car call) name (car result) (second result)))
   (def *tool-us* (+ *tool-us* (- (clock/us) start)))
   result))
@@ -88,6 +90,7 @@
       (begin (add-entry c 'system (list "Turn limit reached; the run ends here. Send a message to continue."))
              (commit (list 'ready c #f)))
       (let ((start (clock/us)))
+        (fire 'model-start c)
         (let ((started (with-handler (* problem) (list 'failed problem) (model-start c))))
           (if (pending? started)
               (def *inflight* (assoc *inflight* c (fields (second started) (list 'kind 'model 'started (clock/ms) 'us start))))
@@ -95,6 +98,7 @@
                   (finish-model c (second started) start))))))))
 
 (def model-failed (fn (c problem)
+  (fire 'model-failed (list c problem))
   (if (any? (fn (f) (with-handler (* p) #f (f c problem))) (live-fns *failure-takers*)) nil
       (model-failed-ends c problem))))
 (def model-failed-ends (fn (c problem)
@@ -111,7 +115,7 @@
       (def *turn-us* (+ *turn-us* (- (clock/us) start)))
       (if (empty? calls)
           (begin (commit (list 'ready c #f))
-                 (if (= (conv-field c 'status) 'landed-open) (commit (list 'status c 'concluded)) nil)
+                 (if (if (= (conv-field c 'status) 'landed-open) (empty? (bg-of c)) #f) (begin (commit (list 'status c 'concluded)) (free-checkouts! c)) nil)
                  (deliver-finished c)
                  (fire 'turn-end c))
           nil)))))
@@ -178,7 +182,11 @@
             (let ((c (next-startable after)))
               (if (some? c) (begin (step c) (run-all-loop c))
                   (if (empty? (inflight-handles))
-                      (if (poll-inflight) (run-all-loop after) 'idle)
+                      (if (poll-inflight) (run-all-loop after)
+                          ; a call that waits on a background test run
+                          (if (if (empty? *jobs*) #f (any? (fn (c) (= (get (get *inflight* c) 'name) "test")) (map-keys *inflight*)))
+                              (begin (io/wait (job-handles) 250) (poll-jobs) (run-all-loop after))
+                              'idle))
                       (begin (fire 'waiting (clock/epoch-ms))
                              (if (empty? *jobs*) nil (poll-jobs))
                              (await-inflight 1000) (run-all-loop after))))))))))

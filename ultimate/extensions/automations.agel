@@ -183,7 +183,8 @@
 
 ; ---- events other automations can follow
 
-(def auto-events '(("conversations.finished" "a conversation's run ended with its answer: conversation, agent, kind")
+(def auto-events '(("conversations.answered" "a conversation gave a final answer: conversation, title, answer; needs where \"conversation=12\", and once #t makes it wake you one time")
+  ("conversations.finished" "a conversation's run ended with its answer: conversation, agent, kind")
                    ("conversations.created" "a conversation started: conversation, agent, kind")
                    ("landing.landed" "the lander landed a branch: conversation")
                    ("landing.failed" "the lander refused a branch: conversation")
@@ -210,7 +211,8 @@
   (each (fn (a)
           (if (if (= (get a "event") name) (if (get a "enabled") (where-match? (get a "where") data) #f) #f)
               (if (own-run? a (get-or data "conversation" 0)) nil
-                  (fire-auto! a (say (list name " " (json-emit data)))))
+                  (begin (if (get a "oneShot") (put-auto! (assoc (assoc a "enabled" #f) "state" "done")) nil)
+                         (fire-auto! (auto-of (get a "id")) (say (list name " " (json-emit data))))))
               nil))
         (autos))))
 
@@ -456,6 +458,8 @@
                           (fail "condition is context <@name or #id> above <1-99>, e.g. context @ultimate above 80")
                           (if (if (has-key? kv "event") (not (member? (text-of (get kv "event")) (map-list car auto-events))) #f)
                               (fail (cat "unknown event; (automation events) lists them: " (text/join (map-list car auto-events) ", ")))
+                              (if (if (= (text-of (get-or kv "event" "")) "conversations.answered") (not (starts-with? (text/trim (text-of (get-or kv "where" ""))) "conversation")) #f)
+                              (fail "conversations.answered needs where \"conversation=12\"")
                               (if (if (has-key? kv "agent") (nil? (get *agents* (text-of (get kv "agent")))) #f)
                                   (fail (cat "no agent definition named " (text-of (get kv "agent"))))
                                   (let ((subs (as-list (get kv "subscribers"))) (prompt (if (has-key? kv "prompt") (text-of (get kv "prompt")) nil)))
@@ -467,12 +471,13 @@
                                                    "condition" (if (has-key? kv "condition") (text-of (get kv "condition")) nil) "armed" #t
                                                    "ask" (if (has-key? kv "ask") (text-of (get kv "ask")) nil)
                                                    "once" (if (has-key? kv "once") (get kv "once") #t)
+                                                   "oneShot" (if (has-key? kv "event") (= (get-or kv "once" #f) #t) #f)
                                                    "prompt" prompt "agent" (if (has-key? kv "agent") (text-of (get kv "agent")) nil)
                                                    "subscribers" (if (if (nil? prompt) (empty? subs) #f) (list (if (= caller *standing*) "@ultimate" (say (list "#" caller)))) subs)
                                                    "key" (if key (text-of key) nil) "owner" caller "enabled" #t "created" now)))
                                       (if (get a "ask") (begin (put-auto! (assoc (assoc a "state" "writing") "enabled" #t)) (start-watcher! (auto-of (get a "id"))))
                                           (put-auto! a))
-                                      (ok (cat "Created " (receipt (auto-of (get a "id")) now)))))))))))))))))
+                                      (ok (cat "Created " (receipt (auto-of (get a "id")) now))))))))))))))))))
 
 (def start-watcher! (fn (a)
   (let ((id (get a "id")))

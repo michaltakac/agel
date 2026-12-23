@@ -1,27 +1,50 @@
 ; commit-trailer: commits made through bash carry an
-; `Ultimate-Conversation: <id>` trailer, as the original's coding-tools do.
-; The shell gets a process-local git config (GIT_CONFIG_COUNT) pointing
-; core.hooksPath at a prepare-commit-msg hook that adds the trailer and then
-; runs the repository's own hook, if it has one.
+; `Ultimate-Conversation: <id>` trailer, as the original's coding-tools do,
+; and each is recorded (coding-tools.agel, record-commits!). The shell gets
+; a process-local git config (GIT_CONFIG_COUNT) pointing core.hooksPath at
+; hooks that add the trailer, note each commit made in a log of this call,
+; and then run the repository's own hook of that name. They act only in the
+; worktree the call started in, not in fixture repositories it makes.
 (defextension "commit-trailer" "Commits made through bash carry an Ultimate-Conversation trailer." #t)
 
 (def hooks-dir (fn () (path-join *home* "git-hooks")))
+(def hook-names '("applypatch-msg" "pre-applypatch" "post-applypatch" "pre-commit" "pre-merge-commit" "prepare-commit-msg" "commit-msg" "post-commit" "pre-rebase" "post-checkout" "post-merge" "pre-push" "post-rewrite"))
+(def hook-source (unlines (list
+  "#!/bin/sh"
+  "# Written by Ultimate (extensions/commit-trailer.agel), version 3."
+  "name=$(basename \"$0\")"
+  "own=$(git config --local --get core.hooksPath 2>/dev/null) || own=$(git rev-parse --git-common-dir)/hooks"
+  "input=''; [ \"$name\" = post-rewrite ] || [ \"$name\" = pre-push ] && input=$(cat)"
+  "[ -n \"$ULTIMATE_CONVERSATION\" ] && ULTIMATE_TOPLEVEL=$(cd \"$ULTIMATE_CWD\" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git rev-parse --show-toplevel 2>/dev/null)"
+  "if [ -n \"$ULTIMATE_CONVERSATION\" ] && [ \"$(git rev-parse --show-toplevel 2>/dev/null)\" = \"$ULTIMATE_TOPLEVEL\" ]; then"
+  "  note() { [ -n \"$ULTIMATE_COMMIT_LOG\" ] && printf 'commit\\t%s\\t%s\\t%s\\n' \"$(git rev-parse HEAD)\" \"$ULTIMATE_TOPLEVEL\" \"$(git symbolic-ref --quiet --short HEAD)\" >> \"$ULTIMATE_COMMIT_LOG\" || true; }"
+  "  case \"$name\" in"
+  "    prepare-commit-msg) git interpret-trailers --in-place --if-exists doNothing --trailer \"Ultimate-Conversation: $ULTIMATE_CONVERSATION\" \"$1\" ;;"
+  "    post-commit|post-applypatch) note ;;"
+  "    post-merge) [ \"$1\" = 0 ] && [ \"$(git rev-parse -q --verify 'HEAD^1')\" = \"$(git rev-parse -q --verify ORIG_HEAD)\" ] && git rev-parse -q --verify 'HEAD^2' > /dev/null && note ;;"
+  "    post-rewrite) [ -n \"$ULTIMATE_COMMIT_LOG\" ] && printf '%s\\n' \"$input\" | while read -r old new rest; do [ -n \"$new\" ] && printf 'rewrite\\t%s\\t%s\\n' \"$old\" \"$new\" >> \"$ULTIMATE_COMMIT_LOG\"; done ;;"
+  "  esac"
+  "fi"
+  "[ -x \"$own/$name\" ] || exit 0"
+  "if [ \"$name\" = post-rewrite ] || [ \"$name\" = pre-push ]; then printf '%s\\n' \"$input\" | \"$own/$name\" \"$@\"; else exec \"$own/$name\" \"$@\"; fi"
+  "")))
 (def ensure-hook (fn ()
-  (let ((f (path-join (hooks-dir) "prepare-commit-msg")))
-    (if (some? (fs/size f)) nil
-        (begin
-          (fs/mkdir (hooks-dir))
-          (fs/write f (unlines (list "#!/bin/sh"
-                                     "[ -n \"$ULTIMATE_CONVERSATION\" ] && git interpret-trailers --in-place --if-exists doNothing --trailer \"Ultimate-Conversation: $ULTIMATE_CONVERSATION\" \"$1\""
-                                     "own=\"$(git rev-parse --git-common-dir)/hooks/prepare-commit-msg\""
-                                     "[ -x \"$own\" ] && exec \"$own\" \"$@\""
-                                     "exit 0" "")))
-          (proc/run (list "chmod" "+x" f) nil nil 3000))))))
+  (if (= (fs/read (path-join (hooks-dir) "post-rewrite")) hook-source) nil
+      (begin
+        (fs/mkdir (hooks-dir))
+        (each (fn (n) (fs/write (path-join (hooks-dir) n) hook-source)) hook-names)
+        (proc/run (cons "chmod" (cons "+x" (map-list (fn (n) (path-join (hooks-dir) n)) hook-names))) nil nil 3000)))))
 
 (def *trailer-bash-run* (get (get *tools* "bash") 'run))
 (deftool "bash" #f (get (get *tools* "bash") 'doc)
   (fn (ctx args)
     (if (not (ext-on? "commit-trailer")) (*trailer-bash-run* ctx args)
-        (begin (ensure-hook)
-               (*trailer-bash-run* ctx (cons (str (list "export ULTIMATE_CONVERSATION=" (get ctx 'conv) " GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=" (sh-quote (hooks-dir)) "; " (text-of (car args))))
-                                             (cdr args)))))))
+        (let ((log (str (list (hooks-dir) "/log-" (text/replace-all (get ctx 'call) "/" "-") "-" (clock/us)))))
+          (ensure-hook)
+          (let ((r (*trailer-bash-run* ctx (cons (str (list "export ULTIMATE_CONVERSATION=" (get ctx 'conv) " ULTIMATE_COMMIT_LOG=" (sh-quote log) " GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=" (sh-quote (hooks-dir))
+                                                            " ULTIMATE_CWD=" (sh-quote (get ctx 'cwd)) "; " (text-of (car args))))
+                                                 (cdr args)))) (c (get ctx 'conv)))
+            (if (pending? r)
+                (let ((op (second r)))
+                  (pending (assoc op 'poll (fn () (let ((done ((get op 'poll)))) (if (nil? done) nil (begin (if (fs/exists? log) (record-commits! c log) nil) done)))))))
+                (begin (if (fs/exists? log) (record-commits! c log) nil) r)))))))

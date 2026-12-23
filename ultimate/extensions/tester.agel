@@ -124,7 +124,7 @@
                                      (if (< 0 (nth r 5)) " A restart ran the command again." "")
                                      (if (= code3 0) (if (if after (= after (third r)) #f) "" " Not cached: files changed during the run.") "")))))
                 (let ((text (result-text id (car r) code3 out (- (clock/epoch-ms) (fourth r)) (text/trim note))))
-                  (if (if (= code3 0) (if after (= after (third r)) #f) #f) (commit (list 'test-cache (third r) (list id (car r)))) nil)
+                  (if (if (= code3 0) (if after (= after (third r)) #f) #f) (commit (list 'test-cache (third r) (list id (car r) (let ((h (git (second r) (list "rev-parse" "HEAD")))) (if (= (get h 'code) 0) (text/trim (get h 'out)) nil)) (clock/epoch-ms)))) nil)
                   (commit (list 'test-done id code3 text))
                   (deliver-result! id (fifth r) text))))))))))
 

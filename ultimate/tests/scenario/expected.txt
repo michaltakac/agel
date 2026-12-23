@@ -7,11 +7,7 @@
 ```
 #2/3 tool: remember → Remembered 1 change(s) on #1
 #1/4 tally: #3 started by #2 from #2/3: Greet by name
-#3/5 user: <project_memory root="#1">
-shape [fact] — A tiny shell project: hello.sh and check.sh. (updated 2026-01-01)
-</project_memory>
-
-Make hello.sh greet the user by name, read from NAME, defaulting to world.
+#3/5 user: Make hello.sh greet the user by name, read from NAME, defaulting to world.
 #2/6 tool: branch → Started branch #3 in WORK/home/worktrees/3. It runs on its own; you wake when it finishes.
 #3/7 assistant: ```call
 (read "hello.sh")
