@@ -8,11 +8,12 @@
 //! takes what is already there, so no word but `io/wait`, `net/send` and
 //! `net/connect` blocks.
 
-use super::{
-    arity, as_int, as_list, as_text, command_for, error, kill_group, list, map, own_group,
-};
-use super::{optional_text, text};
+use super::{command_for, kill_group, own_group};
 use agel_core::{HostError, Value};
+use agel_words::{
+    arity, as_int, as_list, as_text, complete_prefix, error, list, map, optional_text, take_text,
+    text,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -115,40 +116,6 @@ fn update(id: i64, change: impl FnOnce(&mut Handle)) {
     }
     drop(table);
     hub().wake.notify_all();
-}
-
-/// The text of `buffer` up to its last complete UTF-8 character (all of it
-/// once the stream has ended), removed from the buffer. Invalid sequences
-/// become U+FFFD.
-fn take_text(buffer: &mut Vec<u8>, ended: bool) -> String {
-    let cut = if ended {
-        buffer.len()
-    } else {
-        complete_prefix(buffer)
-    };
-    let rest = buffer.split_off(cut);
-    let taken = std::mem::replace(buffer, rest);
-    String::from_utf8_lossy(&taken).into_owned()
-}
-
-fn complete_prefix(bytes: &[u8]) -> usize {
-    let len = bytes.len();
-    // A character is at most four bytes, so only the last three can start
-    // an unfinished one.
-    for back in 1..=len.min(3) {
-        let byte = bytes[len - back];
-        if byte & 0xC0 == 0x80 {
-            continue;
-        }
-        let needed = match byte {
-            0xC0..=0xDF => 2,
-            0xE0..=0xEF => 3,
-            0xF0..=0xF7 => 4,
-            _ => 1,
-        };
-        return if back < needed { len - back } else { len };
-    }
-    len
 }
 
 fn handle_id(word: &str, value: &Value) -> Result<i64, HostError> {

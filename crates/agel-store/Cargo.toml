@@ -1,0 +1,21 @@
+[package]
+name = "agel-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The file store of Agel OS: files in memory over an append-only log on a block device."
+
+[features]
+default = ["std"]
+# `std` adds the host tool that makes and reads disk images. The store
+# itself is `no_std` over `alloc`, as the seL4 world domain links it.
+std = []
+
+[[bin]]
+name = "agel-os-disk"
+path = "src/bin/agel-os-disk.rs"
+required-features = ["std"]
+
+[lints]
+workspace = true

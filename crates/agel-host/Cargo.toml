@@ -8,6 +8,7 @@ description = "Runs Agel programs with the host contract: files, processes, cloc
 
 [dependencies]
 agel-core = { path = "../agel-core" }
+agel-words = { path = "../agel-words" }
 
 [lints]
 workspace = true
