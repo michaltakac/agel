@@ -22,7 +22,7 @@
 (def <= (fn (a b) (not (< b a))))
 (def give-up (fn (why) (signal 'video/failed why)))
 (def q (fn (name) (get-or *ask* name nil)))
-(def now-left (fn (until) (if until (max2 1 (/ (- until (clock/ms)) 1000)) 600)))
+(def now-left (fn (until) (if until (max2 1 (/ (+ 999 (- until (clock/ms))) 1000)) 600)))
 (def past? (fn (until) (if until (< until (clock/ms)) #f)))
 
 ; ---- numbers: JSON decimals are text here; seconds are compared in thousandths
@@ -50,7 +50,7 @@
                   (if (= (text-byte s next) 44) (raw-field-loop s (json-ws s (+ next 1)) key) nil)))))))))
 (def inside-array (fn (s) (text/trim (text-slice s 1 (- (size s) 1)))))
 
-; ---- requests: (status headers body)
+; ---- requests: (status headers body); status 0 when its time ran out
 (def *n* 0)
 (def request (fn (method url headers body until)
   (def *n* (+ *n* 1))
@@ -63,7 +63,7 @@
         (let ((answer (list (or2 (text->int (text/trim (get r 'out))) 0) (or2 (fs/read head) "") (or2 (fs/read out) ""))))
           (each fs/remove (list in out head))
           (if (= (get r 'code) 0) answer
-              (if (past? until) (list 0 "" "") (give-up (cat "The request failed: " (clip (text/trim (get r 'err)) 300)))))))))))
+              (if (if until (if (= (get r 'code) 28) #t (past? until)) #f) (list 0 "" "") (give-up (cat "The request failed: " (clip (text/trim (get r 'err)) 300)))))))))))
 (def header-of (fn (head name)
   (let ((line (find-first (fn (l) (starts-with? (lower-ascii l) (cat name ":"))) (lines head)))) (if line (text/trim (second (split-once line ":"))) nil))))
 (def sse-lines (fn (body) (map-list (fn (l) (text/trim (text-slice l 6 (size l)))) (filter (fn (l) (starts-with? l "data: ")) (lines body)))))
@@ -75,7 +75,7 @@
                     (append (list (cat "authorization: Bearer " (q "token")) (cat "chatgpt-account-id: " (q "account")) "originator: pi" "content-type: application/json") extra)
                     body until)))
     (if (= (/ (car r) 100) 2) r
-        (if (past? until) nil
+        (if (= (car r) 0) nil
             (give-up (str (list "ChatGPT " endpoint " failed with HTTP " (car r) ". Check the ChatGPT login and try again."))))))))
 (def *session* nil)
 (def *rpc* 0)
@@ -221,7 +221,7 @@
                                                                                              (dict "type" "input_text" "text" (str (list (q "question") (window-text) (if (q "look") (cat "\n\n" look-instructions) "")))))))))
                           until))))
         (request "DELETE" (str (list (q "base") "/files/" id)) (api-headers) nil nil)
-        (if (if (= (car r) 0) (past? until) #f) (look-failed "the API key route answers only when done") nil)
+        (if (if (= (car r) 0) (= (third r) "") #f) (look-failed "the API key route answers only when done") nil)
         (let ((j (json-parse (third (api-ok "video question" r)))))
           (let ((items (or2 (get-or j "output" nil) nil)) (u (or2 (get-or j "usage" nil) (dict))))
             (let ((answer (str (map-list (fn (i) (str (map-list (fn (p) (text-of (get-or p "text" ""))) (or2 (get-or i "content" nil) nil)))) (filter (fn (i) (= (get-or i "type" "") "message")) items))))
