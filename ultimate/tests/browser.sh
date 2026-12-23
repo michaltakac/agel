@@ -42,7 +42,7 @@ cat > "$work/project/web/page.html" <<'EOF'
 <div id="tall"></div><div id="box"></div>
 <img src="missing.png" style="position:absolute;top:400px;left:200px">
 <script>console.error('from the page'); setTimeout(() => { throw new Error('uncaught here'); }, 10);
-let x = 0; setInterval(() => { document.getElementById('box').style.left = (x = (x + 5) % 300) + 'px'; document.getElementById('box').style.top = '20px'; }, 40);</script>
+let x = 0; setInterval(() => { document.getElementById('box').style.left = (x = (x + 5) % 150) + 'px'; document.getElementById('box').style.top = '20px'; }, 40);</script>
 EOF
 ask shots '(screenshot "PAGE" path "shots/a.png")
 (screenshot "PAGE" width 375 height 700 fullPage #t path "full.png")
