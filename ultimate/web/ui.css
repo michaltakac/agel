@@ -268,3 +268,10 @@ details[open] > summary > .lucide-chevron-right { rotate: 90deg; }
 .dark .tag-hue-2 { color: oklch(84% .12 155); } .dark .tag-hue-3 { color: oklch(87% .12 85); }
 .dark .tag-hue-4 { color: oklch(83% .12 55); } .dark .tag-hue-5 { color: oklch(81% .12 15); }
 .dark .tag-hue-6 { color: oklch(80% .13 295); } .dark .tag-hue-7 { color: oklch(79% .12 275); }
+/* On a phone the surfaces take the whole width; the header's button opens
+   the sidebar over them, and picking something in it closes it (ui.js). */
+@media (max-width: 720px) {
+  .shell, .shell.no-sidebar, .shell:has(> #panel[hidden]) { grid-template-columns: 0 1fr 0 !important; }
+  #sidebar { display: none; }
+  .shell.no-sidebar #sidebar { display: flex; position: fixed; inset: 36px 0 28px; z-index: 15; }
+}

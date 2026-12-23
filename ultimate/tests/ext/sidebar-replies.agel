@@ -1,0 +1,3 @@
+"I would compact now."
+"```call\n(automation create name \"Ship\" schedule \"every 2h\" prompt (\"Ship it?\" \"The build is green.\" ((\"Ship\" \"Ship it.\"))))\n```" "Made."
+"The short of it: two files landed."

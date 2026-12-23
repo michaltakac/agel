@@ -2,10 +2,7 @@
 ; other (one commit, then two); then a bar and a compaction.
 (ultimate
   "Branching.\n```call\n(branch \"Add one.txt.\" \"One\" #t)\n```" "Started." "Noted one."
-  "Branching.\n```call\n(branch \"Add two.txt.\" \"Two\" #t)\n```" "Started." "Noted two."
-  "I would compact now."
-  "```call\n(automation create name \"Ship\" schedule \"every 2h\" prompt (\"Ship it?\" \"The build is green.\" ((\"Ship\" \"Ship it.\"))))\n```" "Made."
-  "The short of it: two files landed.")
+  "Branching.\n```call\n(branch \"Add two.txt.\" \"Two\" #t)\n```" "Started." "Noted two." "Noted." "Noted." "Noted.")
 (coordinator
   "```call\n(bash \"echo 1 > one.txt && git add -A && git commit -qm one\")\n(workspace \"submit\" \"None\")\n```" "Submitted."
   "```call\n(bash \"echo 2 > two.txt && git add -A && git commit -qm two && echo 3 >> two.txt && git commit -qam three\")\n(workspace \"submit\" \"None\")\n```" "Submitted.")

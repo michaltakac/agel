@@ -49,7 +49,13 @@ post() { # path json: as the watched page
   curl -s --max-time 120 -o "$work/last-post" -H 'Content-Type: application/json' -d "$body" "$url$1" || true
 }
 say() { post /api/submit "{\"text\": \"$1\", \"mode\": \"steer\"}"; }
-idle() { n=0; until get /api/state | grep -q '"busy": *0'; do n=$((n + 1)); [ $n -lt 600 ] || fail "still busy"; sleep 0.05; done; }
+quiet() { get /api/state > "$work/state"; grep -q '"busy": *0' "$work/state" && ! grep -q '"state": *"working"' "$work/state"; }
+idle() { n=0; until quiet && sleep 0.3 && quiet; do n=$((n + 1)); [ $n -lt 600 ] || fail "still busy"; sleep 0.05; done; }
+turns() { grep -c "entry-at [0-9]* $1 assistant " "$j" || true; }
+# A script whose agent has already given N replies goes on with FILE's.
+go_on() { # agent replies-given file
+  { echo "($1"; i=0; while [ $i -lt "$2" ]; do echo '"-"'; i=$((i + 1)); done; cat "$3"; echo ")"; } > "$work/next.agel"
+}
 eventually() { # path pattern what: the page shows it within a while
   n=0
   until get "$1" > "$work/text" && grep -q -- "$2" "$work/text"; do n=$((n + 1)); [ $n -lt 60 ] || fail "$3: no '$2'"; sleep 0.5; done

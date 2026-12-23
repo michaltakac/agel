@@ -277,7 +277,7 @@ Large gaps first:
 
 ## pause
 
-- **closed** (small): When a subagent hits the rate limit, its mid-turn parent gets no 'pause.held' entry naming the child. There is also no note under the composer while paused ('Paused — your message runs on Play'). Now the waiting parent gets one line naming the child that hit the limit ("#4 hit scripted's rate limit · Ultimate paused until Play"), and "Paused — your message runs on Play" shows under the composer (`tests/pause.sh`, `tests/sidebar.sh`).
+- **closed** (small): When a subagent hits the rate limit, its mid-turn parent gets no 'pause.held' entry naming the child. There is also no note under the composer while paused ('Paused — your message runs on Play'). Now the waiting parent gets one line naming the child that hit the limit ("#4 hit scripted's rate limit · Ultimate paused until Play"), and "Paused — your message runs on Play" shows under the composer (`tests/pause-held.sh`, `tests/sidebar.sh`).
   - README: "the parent gets one `pause.held` entry naming the child ("#468 hit anthropic’s rate limit · Ultimate paused until Play")"
   - Port: extensions/pause.agel pause-for-limit! adds only the @ultimate 'pause' card. rg -i 'paused until Play|runs on Play' over *.agel: none (only the popover's explanatory line).
 
@@ -539,9 +539,9 @@ The original at a67c6034 against the port. The numbers above do not count these.
 
 - **closed** (large): one goal ledger for every conversation. `goal` takes start, criteria, task, decide, met, failed, finish and show for any agent (pause, resume and propose for @ultimate's hands-off goal); a goal holds criteria, tasks with state, verdict and linked child, and decisions; a child reads its coordinator's with show and cannot edit it; the note goes in with an input when it would read differently or after a compaction. The coordinator's and @ultimate's definitions use it. `tests/goal.sh`. The `plan` tool stays beside it, on purpose. Not in: decision images.
 - **closed** (small): one goal pill above the composer, "Goal N · met/total · text" or "Hands-off", opening criteria, tasks and the latest decisions. `tests/goal.sh`. The plan pill still shows beside it when a conversation has a plan.
-- **closed** (medium): to-dos, notices and failed runs are Inbox items beside questions, with the filter For you, Questions, To-dos, an add field with an owner, and Done or Dismiss in the reading pane. A watchdog report files a failure. `tests/inbox.sh` covers to-dos and the filter; a notice and a failure share their code and have no check of their own. The To-dos tab stays, on purpose.
+- **closed** (medium): to-dos, notices and failed runs are Inbox items beside questions, with the filter For you, Questions, To-dos, an add field with an owner, and Done or Dismiss in the reading pane. A watchdog report files a failure. `tests/inbox.sh` covers to-dos and the filter, `tests/pause-held.sh` a failed run; a notice shares that code and has no check of its own. The To-dos tab stays, on purpose.
 - **closed** (medium): history under the open work: answered questions with their answers, completed to-dos, dismissed items, read-only. `tests/inbox.sh`.
-- **partial** (small): `inbox/add` takes an idempotency key (no check yet). Not in: a to-do that starts a thread, as threads are another area.
+- **partial** (small): `inbox/add` takes an idempotency key (`tests/pause-held.sh`). Not in: a to-do that starts a thread, as threads are another area.
 - **closed** (small, messages): a dismissed card opens again from the history and its later answer goes to the same asker. `tests/inbox.sh`.
 - **partial** (medium): a Diff tab on a branch with a worktree: working and landed ranges, +N −M on the tab, code, tests and Markdown groups, before and after images, comments kept as drafts and sent as one review, the first three files under the branch's sidebar row. `tests/diff.sh`. Not in: the image viewer that steps between the two pictures (they open in a new tab), type changes and symlinks named as such.
 - **partial** (medium): the compact transcript folds tool calls in every conversation and names the active step; a line from the summary model runs under the work while someone watches, scrubbed of credentials; both have a switch in the palette. `tests/diff.sh`. Not in: one fold across a whole run (each reply has its own), the model's own thinking summaries, the switches in a Settings page.
@@ -554,6 +554,6 @@ The original at a67c6034 against the port. The numbers above do not count these.
 - **closed** (small, system): dragging across the lanes zooms to that range and freezes it; a chip or a preset clears it. The drag was looked at in a browser; no automatic check.
 - **partial** (small, system): `system/abortTask` stops what a conversation runs. The port has no task ids, so background jobs cannot be aborted.
 - **closed** (small, status-line): the rate covers ten seconds with a sparkline of 30 readings; the connection shows the build and the recent builds on hover. `tests/tasks.sh` checks the window; the sparkline has no check.
-- **closed** (small, pause): the chip names the provider, the model and the conversation. `tests/pause.sh`.
+- **closed** (small, pause): the chip names the provider, the model and the conversation. `tests/pause-held.sh`.
 - **closed** (small, tester): `cd <checkout> && ` in front of a test command runs it in that checkout. No check of its own yet.
 - **not done**: Shortcuts under a Settings page (that page is another area); they stay in System and in their dialog.

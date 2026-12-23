@@ -24,7 +24,8 @@ stop_server
 seq=$(tail -1 "$j" | sed 's/^(\([0-9]*\).*/\1/')
 { echo "($((seq + 1)) summary 3 \"feature\" \"Parser\")"; echo "($((seq + 2)) summary $last \"feature\" \"Parser\")"
   echo "($((seq + 3)) summary 3 \"summary\" \"Reads one file\")"; echo "($((seq + 4)) summary 3 \"summary\" \"Reads two files\")"; } >> "$j"
-start "$here/ext/sidebar-script.agel"
+go_on ultimate "$(turns 2)" "$here/ext/sidebar-replies.agel"
+start "$work/next.agel"
 page=$(get '/?surface=agent')
 expect "$page" 'data-landed="[0-9a-f]\{7\}"' "a landed row"
 expect "$page" '>×2</span>' "two landings of one feature"

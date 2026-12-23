@@ -121,6 +121,7 @@
     const q = Object.fromEntries(new URLSearchParams(href.startsWith("?") ? href : "?" + (href.split("?")[1] || "")));
     history.pushState(null, "", "?" + new URLSearchParams(q));
     post("/api/view", q);
+    if (matchMedia("(max-width: 720px)").matches) $(".shell")?.classList.remove("no-sidebar");
   }
 
   // ---- palette filtering, the one list behaviour the page owns

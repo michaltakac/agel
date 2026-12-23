@@ -12,13 +12,23 @@
 (def landing-facts (fn (s)
   (let ((id (get s 'id)))
     (if (has-key? *landings* id) (get *landings* id)
-        ; the merge the lander made: the first commit on the target after the tip
-        (let ((sha (or2 (car (filter (fn (l) (not (= l ""))) (lines (landing-git (list "rev-list" "--topo-order" "--ancestry-path" "--reverse" (str (list (get s 'tip) ".." (get s 'target)))))))) (get s 'tip))))
-          (let ((facts (landing-git (list "log" "-1" "--format=%P%n%ct" sha))))
-            (let ((base (car (text/split (first-line facts) " "))) (at (text->int (or2 (second (lines facts)) ""))))
-              (let ((v (list sha base (if (= (or2 base "") "") 1 (or2 (text->int (landing-git (list "rev-list" "--count" "--no-merges" (str (list base ".." sha))))) 1)) (if at (* 1000 at) nil))))
-                (def *landings* (assoc *landings* id v))
-                v))))))))
+        ; the merge the lander made, or the submitted tip when it fast-forwarded
+        (let ((next (or2 (car (filter (fn (l) (not (= l ""))) (lines (landing-git (list "rev-list" "--topo-order" "--ancestry-path" "--reverse" (str (list (get s 'tip) ".." (get s 'target)))))))) "")))
+          (let ((parents (if (= next "") nil (text/split (landing-git (list "log" "-1" "--format=%P" next)) " "))))
+            (let ((merged (if (= (count parents) 2) (= (second parents) (get s 'tip)) #f)))
+              (let ((sha (if merged next (get s 'tip))) (base (if merged (car parents) (landing-base s))))
+                (let ((at (text->int (landing-git (list "log" "-1" "--format=%ct" sha)))))
+                  (let ((v (list sha base (or2 (text->int (landing-git (list "rev-list" "--count" "--no-merges" (str (list base ".." sha))))) 1) (if at (* 1000 at) nil))))
+                    (def *landings* (assoc *landings* id v))
+                    v))))))))))
+; What a fast-forwarded tip started from: the landing before it when the tip
+; holds that one, else the commit its branch was made from.
+(def landing-base (fn (s)
+  (let ((before (filter (fn (x) (< (landing-number x) (landing-number s))) (landed-subs-in-order))))
+    (let ((prev (if (empty? before) nil (car (landing-facts (last before))))))
+      (if (if prev (if (= prev (get s 'tip)) #f (= 0 (get (proc/run (list "git" "merge-base" "--is-ancestor" prev (get s 'tip)) *project* nil 5000) 'code))) #f) prev
+          (or2 (get (or2 (conv-field (get s 'conv) 'workspace) (dict)) 'base) (get s 'tip)))))))
+(def landing-number (fn (s) (or2 (text->int (last (text/split (text-of (get s 'id)) "-"))) 0)))
 ; ((label feature landings) ...), newest first; a landing is its submission
 (def landing-groups (fn ()
   (let ((subs (take (reverse (landed-subs-in-order)) 50)))
@@ -27,7 +37,7 @@
                                    (if (any? (fn (g) (= (car g) label)) acc) (map-list (fn (g) (if (= (car g) label) (list (car g) (second g) (append (third g) (list s))) g)) acc)
                                        (cons (list label (conv-field c 'sum-feature) (list s)) acc)))))
                    nil subs)))))
-(def landed-subs-in-order (fn () (sort-by (fn (s) (or2 (text->int (last (text/split (text-of (get s 'id)) "-"))) 0)) (landed-subs))))
+(def landed-subs-in-order (fn () (sort-by landing-number (landed-subs))))
 (def landed-row (fn (g)
   (let ((s (car (third g))) (n (count (third g))))
     (let ((facts (map-list landing-facts (third g))))

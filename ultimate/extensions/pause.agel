@@ -40,7 +40,8 @@
 ;; What still runs: each conversation's model response or tool, and since when.
 (def running-tasks (fn ()
   (map-list (fn (c) (let ((op (get *inflight* c))) (list c (if (= (get op 'kind) 'model) "model response" (or2 (get op 'name) (symbol->text (get op 'kind)))) (get op 'started))))
-            (map-keys *inflight*))))
+            ; what waits on a subagent or on you does no work itself
+            (filter (fn (c) (let ((op (get *inflight* c))) (if (get-or op 'child nil) #f (if (get-or op 'children nil) #f (not (= (get-or op 'name nil) "ask")))))) (map-keys *inflight*)))))
 (def run-ids (fn () (filter (fn (c) (if (in-flight? c) #t (has-work? c))) (conv-ids))))
 
 (def pause! (fn (limit)
@@ -112,7 +113,7 @@
 ; limited · provider"; then "Paused · safe" with Play next to it.
 (defstatus (fn ()
   (if (not (ext-on? "pause")) ""
-      (let ((n (count (map-keys *inflight*))) (limit (pause-limit)))
+      (let ((n (count (running-tasks))) (limit (pause-limit)))
         (if (paused?)
             (str (list "<button type=\"button\" data-popover-trigger=\"pause\" data-post=\"/api/dialog\" data-arg-name=\"pause\" data-pause=\"" (if (< 0 n) "pausing" "paused") "\" aria-label=\"Pause or continue all work\" title=\"Pause or continue all work\" class=\"" pause-chip-class " text-amber-700 dark:text-amber-300\">"
                        (if (< 0 n) (str (list (icon "hourglass" "size-3") "Pausing…<span class=\"max-md:hidden\"> " (task-count n) " running</span>"))
