@@ -542,10 +542,10 @@
       (input w (watcher-brief (auto-of id)))
       w))))
 
-(def require-auto (fn (kv) (let ((a (auto-of (text-of (get-or kv "id" ""))))) (if (nil? a) (signal 'tool/arguments (cat "no automation " (text-of (get-or kv "id" "")) "; (automation list) shows them")) a))))
+(def require-auto (fn (kv) (let ((a (auto-of (text-of (get-or kv "id" ""))))) (if (nil? a) (signal 'tool/arguments (str (list "no automation " (text-of (get-or kv "id" "")) "; (automation list) shows them"))) a))))
 
 (def automation-op (fn (caller op kv now)
-  (if (= op "events") (ok (unlines (map-list (fn (e) (cat (car e) ": " (second e))) auto-events)))
+  (if (= op "events") (ok (unlines (map-list (fn (e) (str (list (car e) ": " (second e)))) auto-events)))
   (if (= op "list") (ok (let ((as (autos))) (if (empty? as) "No automations." (unlines (map-list (fn (a) (receipt a now)) as)))))
   (if (= op "create") (auto-create caller kv now)
   (let ((a (require-auto kv)) (id (text-of (get kv "id"))))

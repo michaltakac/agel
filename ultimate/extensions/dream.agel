@@ -87,7 +87,7 @@
       (if (= op "prepare")
           (let ((name (chapter-slug (arg-text args 1 "dream"))) (learned (map-list text-of (take (drop args 2) 3))) (handover (text-of (or2 (nth args 5) ""))))
             (if (not (chapter-name-ok? name)) (fail "Name the chapter with a few words.")
-            (if (member? name (chapter-names)) (fail (cat "There is already a chapter " name "."))
+            (if (member? name (chapter-names)) (fail (str (list "There is already a chapter " name ".")))
             (if (< 12000 (size handover)) (fail "The handover is longer than 12 000 characters.")
                 (let ((unmentioned (filter (fn (c) (not (contains? handover (cat "#" (int->text c))))) (open-branches))))
                   (dream! (list "prepared" (dict "chapter" name "learned" learned "handover" handover) "dismissed" #f))

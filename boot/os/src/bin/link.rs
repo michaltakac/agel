@@ -34,7 +34,6 @@ const LINE: usize = 0x2c;
 const CONTROL: usize = 0x30;
 const MASK: usize = 0x38;
 const CLEAR: usize = 0x44;
-const PART: usize = 0xfe0;
 const RECEIVE: u32 = (1 << 4) | (1 << 6);
 const TRANSMIT: u32 = 1 << 5;
 
@@ -162,10 +161,14 @@ fn crc(bytes: impl Iterator<Item = u8>) -> u16 {
     })
 }
 
-/// Whether there is a PL011 at this port at all.
+/// Eight bits, no parity, with the FIFOs.
+const FRAMING: u32 = 0x70;
+
+/// Whether there is a PL011 at this port at all: its line control, which
+/// `listen_for_relay` has set, reads back.
 fn present(port: usize) -> bool {
     // Safety: inside the device page.
-    unsafe { read(DEVICE + port, PART) & 0xff == 0x11 }
+    unsafe { read(DEVICE + port, LINE) == FRAMING }
 }
 
 impl Link {
@@ -214,10 +217,10 @@ impl Link {
     }
 
     fn listen_for_relay(&mut self) {
-        for port in PORTS.into_iter().filter(|port| present(*port)) {
+        for port in PORTS {
             // Safety: this domain's device. The speed is the firmware's.
             unsafe {
-                write(DEVICE + port, LINE, 0x70);
+                write(DEVICE + port, LINE, FRAMING);
                 write(DEVICE + port, CONTROL, 0x301);
                 write(DEVICE + port, MASK, RECEIVE);
             }

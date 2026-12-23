@@ -97,7 +97,7 @@
                    "")
                "Previous title: " (or2 (conv-field c 'title) "") "\nPrevious summary: " (or2 (sum-field c "summary") "")
                "\nPrevious feature: " (or2 (sum-field c "feature") "") "\n\n<transcript>\n"
-               (if (< 24000 (size t)) (cat "[… " (int->text (- (size t) 24000)) " characters omitted for length …]\n" (text-slice t (char-start t (- (size t) 24000)) (size t))) t)
+               (if (< 24000 (size t)) (str (list "[… " (int->text (- (size t) 24000)) " characters omitted for length …]\n" (text-slice t (char-start t (- (size t) 24000)) (size t)))) t)
                "\n</transcript>")))))
 
 ; ---- the hidden conversation the calls go through

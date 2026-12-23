@@ -55,7 +55,7 @@
                         "<button type=\"button\" class=\"btn small\" data-post=\"/api/claude-refresh\">Refresh status</button>"))))
 (defaction "claude-refresh" (fn (body page) (begin (def *claude-auth* 'unknown) (def *claude-installed* 'unknown) (claude-code-status) (repaint!))))
 (defcommand "Models" "Claude Code setup…" "post:/api/settings-open?id=claude-code" "")
-(defsettings "agents" "Agents & model families" 20 (fn () (str (list (count (map-keys *agents*)) " agents" (if (empty? *agent-errors*) "" (str (list " · " (count *agent-errors*) " failed to load")))))) (fn (page) (str (list (ext-dialog "families" page) (render-agents)))))
+(defsettings "agents" "Agents & model families" 20 (fn () (str (list (count (map-keys *agents*)) " agents" (if (empty? *agent-errors*) "" (str (list " · " (count *agent-errors*) " failed to load")))))) (fn (page) (str (list (ext-dialog "families" page) (render-agents page)))))
 (defsettings "extensions" "Extensions" 30 (fn () (str (list (count (filter (fn (x) (ext-on? (car x))) *extensions*)) " on of " (count *extensions*) (if (empty? *ext-load-errors*) "" (str (list " · " (count *ext-load-errors*) " failed to load")))))) (fn (page) (panel-body "extensions" page)))
 (defsettings "secrets" "Secrets" 40 (fn () (let ((n (count (missing-secrets)))) (if (= n 0) "all set" (str (list (plural-of n "secret") " missing"))))) (fn (page) (panel-body "secrets" page)))
 (defsettings "tailscale" "Tailscale" 50 (fn () (if (= (ts-get 'state) "disabled") "off" (if (= (ts-get 'state) "ready") *ts-url* (get-or ts-titles (ts-get 'state) (ts-get 'state)))))

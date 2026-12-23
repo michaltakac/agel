@@ -546,7 +546,7 @@
                        (if (starts-with? text "Review of `") (str (list "<details class=\"card review-card\" data-review-card><summary class=\"card-head\">Review · " (let ((at (text/find text " (" 0))) (e (first-line (text-slice text (+ (or2 at 9) 2) (- (size (first-line text)) 1))))) "</summary><div class=\"card-body md\">" (md text) "</div></details>"))
                        (if label (str (list "<div class=\"divider\">" (e label) "</div><details class=\"internal\"><summary>what @ultimate was told</summary><div class=\"bubble\">" (e text) "</div></details>"))
                            (let ((q (or2 (quote-card (strip-brief text)) (list "" (strip-brief text))))) (str (list "<div class=\"bubble-wrap\"><div class=\"bubble\">" (car q) (project-refs (user-body-html (second q) (third p))) "</div>" (recall-chips c entry) "</div>" (quote-button c entry "user") (sl-input-usage c entry))))))
-                     "</div>"))))
+                     "</div>")))))
     (if (if (= role 'note) (hidden-note? (text-of (second p))) #f) (str (list "<div hidden" (attr "id" id) "></div>"))
     (if (= role 'note)
         (str (list "<div class=\"card note entry\"" (attr "id" id) "><div class=\"card-head\">✎ Note from <a class=\"mention\"" (nav-attrs (car p)) ">#" (car p) "</a>"
@@ -570,7 +570,7 @@
               (str (list "<div class=\"card error entry\"" (attr "id" id) "><div class=\"card-head\">ⓘ The provider returned an error</div><div class=\"card-body\"><pre class=\"mono\" style=\"white-space:pre-wrap;margin:0;font-size:12px\">" (e text) "</pre></div></div>"))
               (str (list "<div class=\"divider entry" (if (starts-with? text "Paused for ") " text-amber-700 dark:text-amber-300" (if (starts-with? text "Ultimate played by itself") " text-amber-700 dark:text-amber-300" "")) "\"" (attr "id" id) (if (starts-with? text "Paused for ") " data-pause-note" (if (starts-with? text "Ultimate played by itself") " data-pause-autoplayed" "")) ">" (e (first-line text)) "</div>")))))))
         (let ((r (get *role-renderers* role)))
-          (if r (r c entry) (str (list "<div class=\"entry\"" (attr "id" id) ">" (e (agel/print entry)) "</div>"))))))))))))))
+          (if r (r c entry) (str (list "<div class=\"entry\"" (attr "id" id) ">" (e (agel/print entry)) "</div>")))))))))))))
 
 (def text-after-line (fn (t) (let ((at (text/find t "\n" 0))) (if at (text-slice t (+ at 1) (size t)) ""))))
 
