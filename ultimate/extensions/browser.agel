@@ -63,21 +63,26 @@ for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applic
 ; commands to, its fd 4 is this process's pipe; messages end in NUL, which
 ; perl turns into newlines both ways.
 (def until-ms (fn (step) (let ((n (third step))) (if (= (type-of n) 'int) (max2 100 (min2 300000 n)) 30000))))
-(def *cdp* nil)   ; {h in buf next answers}
+; When Chromium exits, the pipeline's tail lives on; this line, written after
+; it, says so.
+(def gone-line "{\"method\":\"Ultimate.browserGone\"}")
+(def cdp-gone? (fn () (if (get *cdp* 'gone) #t (some? (proc/status (get *cdp* 'h))))))
+(def *cdp* nil)   ; {h in buf next answers gone}
 (def cdp-start (fn ()
   (let ((chrome (chrome-path)) (dir (path-join *home* "chrome")))
     (if (nil? chrome) nil
         (let ((in (path-join dir "cdp.in")))
           (fs/mkdir dir)
           (fs/write in "")
-          (let ((cmd (str (list "tail -n +1 -f " (sh-quote in) " | perl -pe 'BEGIN{$|=1} s/\\n/\\0/' | "
+          (let ((cmd (str (list "tail -n +1 -f " (sh-quote in) " | perl -pe 'BEGIN{$|=1} s/\\n/\\0/' | { "
                                 (sh-quote chrome) " --headless=new" (if (= (env/get "ULTIMATE_CHROMIUM_SANDBOX") "0") " --no-sandbox" "") " --disable-gpu --hide-scrollbars --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --remote-debugging-pipe "
-                                (sh-quote (cat "--user-data-dir=" (path-join dir "profile"))) " about:blank 3<&0 4>&1 >/dev/null 2>" (sh-quote (path-join dir "chrome.err"))
+                                (sh-quote (cat "--user-data-dir=" (path-join dir "profile"))) " about:blank 3<&0 4>&1 >/dev/null 2>" (sh-quote (path-join dir "chrome.err")) "; printf '%s\\0' " (sh-quote gone-line) "; }"
                                 " | perl -pe 'BEGIN{$|=1; $/=\"\\0\"} s/\\0/\\n/'"))))
             (def *cdp* (dict 'h (proc/spawn (list "/bin/sh" "-c" cmd) nil nil) 'in in 'buf "" 'next 1 'answers (dict)))
             *cdp*))))))
 (def cdp-ready (fn ()
-  (if (if *cdp* (nil? (proc/status (get *cdp* 'h))) #f) *cdp* (cdp-start))))
+  (if (if *cdp* (not (cdp-gone?)) #f) *cdp*
+      (begin (if *cdp* (with-handler (* p) nil (proc/close (get *cdp* 'h))) nil) (cdp-start)))))
 (def cdp-send (fn (method params session)
   (let ((id (get *cdp* 'next)))
     (def *cdp* (assoc *cdp* 'next (+ id 1)))
@@ -96,10 +101,42 @@ for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applic
         (let ((parts (text/split (cat (get *cdp* 'buf) (get chunk 'out)) "\n")))
           (def *cdp* (assoc *cdp* 'buf (last parts)))
           (each (fn (line) (let ((id (line-id line)))
-                             (if id (def *cdp* (assoc *cdp* 'answers (assoc (get *cdp* 'answers) id line)))
+                             (if id (if (= id ack-id) nil (def *cdp* (assoc *cdp* 'answers (assoc (get *cdp* 'answers) id line))))
+                             (if (= line gone-line) (def *cdp* (assoc *cdp* 'gone #t))
+                             (if (starts-with? line "{\"method\":\"Page.screencastFrame\"") (cast-frame! line)
                                  (let ((err (page-error line)))
-                                   (if err (def *page-errors* (assoc *page-errors* (car err) (take (append (get-or *page-errors* (car err) nil) (list (second err))) 20))) nil)))))
+                                   (if err (def *page-errors* (assoc *page-errors* (car err) (take (append (get-or *page-errors* (car err) nil) (list (second err))) 20))) nil)))))))
                 (take parts (- (count parts) 1))))))))
+; A recording: the page's screencast frames, kept as "seconds base64" lines
+; by session and made into a WebM once the page closes (ffmpeg, as
+; Playwright's recorder). Each frame is acknowledged or the next never comes.
+(def ack-id 1000000000)
+(def *casts* (dict))
+(def cast-frame! (fn (line)
+  (let ((parts (text/split line "\"sessionId\":")) (at (text/find line "\"data\":\"" 0)) (ts (text/find line "\"timestamp\":" 0)))
+    (let ((n (text->int (car (text/split (car (text/split (second parts) "}")) ",")))) (session (second (text/split (third parts) "\""))) (stamp (car (text/split (car (text/split (text-slice line (+ ts 12) (min2 (size line) (+ ts 48))) ",")) "}"))))
+      (def *casts* (assoc *casts* session (cons (str (list stamp " " (text-slice line (+ at 8) (text/find line "\"" (+ at 8))) "\n")) (get-or *casts* session nil))))
+      (fs/append-sync (get *cdp* 'in) (cat (json-emit (dict "id" ack-id "method" "Page.screencastFrameAck" "params" (dict "sessionId" n) "sessionId" session)) "\n"))))))
+(def recordings-dir (fn () (path-join *home* "recordings")))
+(def can-encode? (fn () (= 0 (get (proc/run (list "sh" "-c" "command -v ffmpeg") nil nil 5000) 'code))))
+(def sweep-recordings! (fn (now)
+  (each (fn (f) (let ((at (text->int (car (text/split f "-"))))) (if (if at (< 2592000000 (- now at)) #f) (fs/remove (path-join (recordings-dir) (text/replace-all f "/" ""))) nil)))
+        (or2 (fs/list (recordings-dir)) nil))))
+; Each frame is shown until the next; the last until the recording ended.
+(def cast-script "set -eu; cd \"$1\"; perl -MMIME::Base64 -ne 'BEGIN{open L,\">list\"; $n=0; $end=pop @ARGV} my ($t,$d)=split / /; printf L \"duration %.3f\\n\", $t>$p?$t-$p:0.001 if $n; $n++; open F,\">$n.jpg\"; binmode F; print F decode_base64($d); close F; print L \"file $n.jpg\\n\"; $p=$t; END{printf L \"duration %.3f\\nfile $n.jpg\\n\", $end>$p?$end-$p:0.04 if $n; close L}' frames \"$2\"; ffmpeg -v error -y -f concat -safe 0 -i list -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=25' -c:v libvpx -b:v 2M -deadline realtime -pix_fmt yuv420p \"$3\" < /dev/null; cd /; rm -rf \"$1\"")
+(def encode-cast! (fn (call session)
+  (let ((now (clock/epoch-ms)))
+    (sweep-recordings! now)
+    (let ((name (str (list now "-" (hex-of (clock/us) 8)))))
+      (let ((dir (path-join (recordings-dir) (cat name ".parts"))) (file (path-join (recordings-dir) (cat name ".webm"))))
+        (fs/write (path-join dir "frames") (str (reverse (get-or *casts* session nil))))
+        (def *casts* (dissoc *casts* session))
+        (start-job (list "sh" "-c" cast-script "cast" dir (str (list (/ now 1000) "." (zero-pad (- now (* 1000 (/ now 1000))) 3))) file) nil nil
+                   (fn (out err code)
+                     (if (has-key? (or2 *bst* (dict)) call)
+                         (bst-set call (assoc (get *bst* call) 'encoded (if (some? (fs/size file)) (cat "Video: " file) (cat "The recording could not be made: " (clip (text/trim (cat out err)) 400)))))
+                         nil))))))))
+
 (def *page-errors* (dict))   ; session -> error lines, oldest first
 ; (session text) for a console error, an uncaught error or a failed load
 (def page-error (fn (line)
@@ -149,16 +186,16 @@ for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applic
 
 (def browser-url (fn (u) (if (if (starts-with? u "/") #t (starts-with? u "?")) (cat *url* (if (starts-with? u "?") (cat "/" u) u)) u)))
 
-(deftool "browser" #f "- (browser url step...): drive a fresh headless page. Steps: (\"snapshot\") lists the controls by kind, label and row; (\"act\" label [value] [json]) acts on one by its label (json: {\"action\": \"click|fill|press|select\", \"kind\": …, \"row\": …}); (\"click\" sel) (\"fill\" sel text) (\"press\" key) (\"wait\" sel) (\"eval\" js) (\"until\" js) (\"viewport\" w h) (\"path\" \"shot.png\") (\"noshot\"). Answers each step, the page's errors and a screenshot you see."
+(deftool "browser" #f "- (browser url step...): drive a fresh headless page. Steps: (\"snapshot\") lists the controls by kind, label and row; (\"act\" label [value] [json]) acts on one by its label (json: {\"action\": \"click|fill|press|select\", \"kind\": …, \"row\": …}); (\"click\" sel) (\"fill\" sel text) (\"press\" key) (\"wait\" sel) (\"eval\" js) (\"until\" js) (\"viewport\" w h) (\"path\" \"shot.png\") (\"noshot\") (\"record\") saves the page from load to the last step as a WebM and names it as Video: <path>, (\"slow\" 4) slows the CPU that many times, like a slow phone. Answers each step, the page's errors and a screenshot you see."
   (fn (ctx args)
     (let ((url (browser-url (arg-text args 0 "browser")))
           (raw (map-list (fn (s) (if (= (type-of s) 'list) (if (= (car s) 'list) (cdr s) s) (list s))) (cdr args))))
       (let ((the (fn (name) (find-first (fn (s) (= (text-of (car s)) name)) raw))))
         (let ((vp (the "viewport")))
-          (browser-run ctx url (filter (fn (s) (not (member? (text-of (car s)) (list "viewport" "noshot" "path")))) raw)
+          (browser-run ctx url (filter (fn (s) (not (member? (text-of (car s)) (list "viewport" "noshot" "path" "record" "slow")))) raw)
                        (dict 'width (or2 (if vp (text->int (text-of (second vp))) nil) 1440) 'height (or2 (if vp (text->int (text-of (or2 (third vp) "900"))) nil) 900)
                              'selector nil 'full #f 'theme nil 'wait-ms 0 'timeout-ms 30000 'file (shot-file ctx (if (the "path") (second (the "path")) nil))
-                             'shot (nil? (the "noshot")) 'plain #f)))))))
+                             'shot (nil? (the "noshot")) 'plain #f 'record (some? (the "record")) 'slow (if (the "slow") (or2 (text->int (text-of (or2 (second (the "slow")) "4"))) 4) nil))))))))
 (grant "browser" 'all)
 
 ; One page, driven as a state machine over the pipe: its own browser context
@@ -171,16 +208,19 @@ for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applic
   (bst-set call (fields st (list 'phase phase 'id (cdp-send method params session)))) nil))
 (def browser-run (fn (ctx url steps o)
   (if (nil? (cdp-ready)) (fail no-chrome)
+  (if (if (get-or o 'record #f) (not (can-encode?)) #f) (fail "Recording needs ffmpeg: install it, or run without (\"record\").")
       (let ((call (get ctx 'call)) (deadline (+ (clock/ms) (* (max2 30000 (get o 'timeout-ms)) (+ 4 (count steps))) (get o 'wait-ms))))
         (def *bst* (or2 *bst* (dict)))
         (bst-send call (dict 'i 0 'lines nil 'errors nil 'failed #f 'o o 'steps steps 'url url) 'context "Target.createBrowserContext" (dict "disposeOnDetach" #t) nil)
         (pending (dict 'handle (get *cdp* 'h) 'keep #t
-                       'poll (fn () (cdp-pump) (browser-advance call deadline))))))))
+                       'poll (fn () (cdp-pump) (browser-advance call deadline)))))))))
 (def driven-own-page? (fn (url) (if *url* (if (= url *url*) #t (if (starts-with? url (cat *url* "/")) #t (starts-with? url (cat *url* "?")))) #f)))
 (def browser-setup (fn (st)
   (let ((o (get st 'o)))
     (append (list (list "Emulation.setDeviceMetricsOverride" (dict "width" (get o 'width) "height" (get o 'height) "deviceScaleFactor" 1 "mobile" (< (get o 'width) 768)))
                   (list "Runtime.enable" (dict)) (list "Log.enable" (dict)) (list "Page.enable" (dict)))
+            (if (get-or o 'slow nil) (list (list "Emulation.setCPUThrottlingRate" (dict "rate" (max2 1 (get o 'slow))))) nil)
+            (if (get-or o 'record #f) (list (list "Page.startScreencast" (dict "format" "jpeg" "quality" 80 "maxWidth" (get o 'width) "maxHeight" (get o 'height) "everyNthFrame" 1))) nil)
             (if (nil? (get o 'theme)) nil
                 (append (list (list "Emulation.setEmulatedMedia" (dict "features" (list (dict "name" "prefers-color-scheme" "value" (get o 'theme))))))
                         (if (driven-own-page? (get st 'url))
@@ -206,12 +246,15 @@ for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applic
 (def add-line (fn (st line) (assoc st 'lines (append (get st 'lines) (list line)))))
 (def browser-advance (fn (call deadline)
   (let ((st (get *bst* call)))
+    (if (= (get st 'phase) 'encode)
+        (if (get-or st 'encoded nil) (browser-result call (add-line st (get st 'encoded)))
+            (if (< (+ deadline 120000) (clock/ms)) (browser-result call (add-line st "The recording took too long to make.")) nil))
     (let ((line (cdp-take (get st 'id))) (phase (get st 'phase)))
       (if (some? line) (browser-answer call st phase line (if (= phase 'shot) (dict) (or2 (json-or-nil line) (dict))))
       (if (< deadline (clock/ms)) (browser-give-up call st phase)
-      (if (nil? (proc/status (get *cdp* 'h))) nil
-          (begin (browser-forget call st) (def *cdp* nil)
-                 (fail "The browser closed before the page was done; call again for a fresh one.")))))))))
+      (if (not (cdp-gone?)) nil
+          (begin (browser-forget call st)
+                 (fail "The browser closed before the page was done; call again for a fresh one."))))))))))
 (def browser-answer (fn (call st phase line j)
   (let ((o (get st 'o)) (result (or2 (get-or j "result" nil) (dict))))
     (if (if (has-key? j "error") (not (member? phase '(close setup))) #f)
@@ -271,9 +314,14 @@ for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applic
 (def browser-close (fn (call st)
   (bst-send call (assoc st 'errors (get-or *page-errors* (or2 (get st 'session) "") nil)) 'close "Target.disposeBrowserContext" (dict "browserContextId" (get st 'context)) nil)))
 (def browser-forget (fn (call st)
+  (def *casts* (dissoc *casts* (or2 (get st 'session) "")))
   (def *page-errors* (dissoc *page-errors* (or2 (get st 'session) "")))
   (def *bst* (dissoc *bst* call))))
 (def browser-done (fn (call st)
+  (if (if (get-or (get st 'o) 'record #f) (has-key? *casts* (or2 (get st 'session) "")) #f)
+      (begin (bst-set call (assoc st 'phase 'encode)) (encode-cast! call (get st 'session)) nil)
+      (browser-result call st))))
+(def browser-result (fn (call st)
   (browser-forget call st)
   (append (list (browser-report st) (get st 'failed)) (if (get st 'image) (list (list (get st 'image))) nil))))
 (def browser-give-up (fn (call st phase)

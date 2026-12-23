@@ -80,7 +80,7 @@
   (let ((effort (conv-effort c)))
     (json-emit (fields (fields (dict "model" (let ((m (conv-model c))) (if (= m "") "gpt-6.1-sol" m)) "store" #f "stream" #t
                              "instructions" system
-                             "input" (list (dict "type" "message" "role" "user" "content" (responses-content c prompt)))
+                             "input" (list (dict "type" "message" "role" "user" "content" (if (= (conv-model c) "gpt-6.3-astra") (with-audio (responses-content c prompt)) (responses-content c prompt))))
                              "text" (dict "verbosity" "low") "prompt_cache_key" (cat "ultimate-" (int->text (thread-root c))))
                        (if (= effort "") nil (list "reasoning" (dict "effort" (if (= effort "max") "xhigh" effort) "summary" "auto")))) (fast-tier c))))))
 (def codex-event (fn (s ev)

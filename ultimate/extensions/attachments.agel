@@ -1,7 +1,11 @@
 ; attachments: a file attached in the composer (a paste, a drop, or the
 ; paperclip), as the original's extension. It is stored in the project's
 ; home, outside every checkout: <home>/attachments/<ms>-<id>/<name>, 8 MB at
-; most; folders older than 30 days go each time the harness opens. Sending
+; most, videos (mp4, mov, m4v, webm) 256 MB. A file over 4 MB comes in 4 MB
+; pieces in order, each accepted only at the exact offset written so far, and
+; is named only when complete; removing its chip deletes the partial file.
+; Folders older than 30 days, and uploads a restart cut off, go each time the
+; harness opens. Sending
 ; appends one plain line per file, so it survives replay and compaction:
 ;   Attached file: `report.pdf` (1.2 MB, application/pdf) at `/…/report.pdf`
 ;   Attached image: `shot.png` (80 KB, image/png) at `/…/shot.png`
@@ -25,7 +29,7 @@
 
 (def sweep-attachments! (fn (now)
   (each (fn (d) (let ((at (text->int (car (text/split d "-")))))
-                  (if (if at (< attach-kept-ms (- now at)) #f) (fs/remove (path-join (attach-dir) (text/replace-all d "/" ""))) nil)))
+                  (if (if at (if (< attach-kept-ms (- now at)) #t (fs/exists? (path-join (path-join (attach-dir) d) ".part"))) #f) (fs/remove (path-join (attach-dir) (text/replace-all d "/" ""))) nil)))
         (or2 (fs/list (attach-dir)) nil))))
 (on 'opened (fn (chapter) (sweep-attachments! (clock/epoch-ms))))
 
@@ -47,6 +51,62 @@
           (let ((r (proc/run (list "sh" "-c" (cat "base64 -d > " (sh-quote path))) nil data 30000)))
             (if (= (get r 'code) 0) (attach-answer path (clean-mime (arg body "type")))
                 (begin (fs/remove path) (json-response 500 (dict "error" (get r 'err)))))))))))
+
+(def video-file? (fn (path) (let ((p (lower-ascii path))) (any? (fn (x) (ends-with? p x)) (list ".mp4" ".mov" ".m4v" ".webm")))))
+(def *uploads* (dict))   ; id -> {dir name type size written}
+(def *upload-next* 0)
+(def bad-request (fn (why) (json-response 400 (dict "error" why))))
+(defaction "attach-part" (fn (body page)
+  (let ((id (arg-int body "id")) (offset (arg-int body "offset")) (total (arg-int body "size")) (name (safe-name (or2 (arg body "name") "file"))) (data (text-of (or2 (arg body "data") ""))))
+    (let ((up (if id (get-or *uploads* id nil) nil)))
+      (if (if id (nil? up) #f) (json-response 404 (dict "error" "This upload is gone; attach the file again."))
+      (if (if id #f (if (nil? total) #t (< (if (video-file? name) 268435456 attach-max) total)))
+          (json-response 413 (dict "error" (if (video-file? name) "Videos up to 256 MB attach." "Files up to 8 MB attach.")))
+      (if (< 5600000 (size data)) (json-response 413 (dict "error" "A piece is at most 4 MB."))
+      (if (not (= offset (if up (get up 'written) 0))) (bad-request (str (list "Expected the piece at " (if up (get up 'written) 0) ".")))
+          (attach-piece! (if id id (begin (def *upload-next* (+ *upload-next* 1)) *upload-next*))
+                         (or2 up (dict 'dir (attach-folder) 'name name 'type (clean-mime (arg body "type")) 'size total 'written 0)) data)))))))))
+(def attach-piece! (fn (id up data)
+  (let ((part (path-join (get up 'dir) ".part")))
+    (fs/mkdir (get up 'dir))
+    (let ((r (proc/run (list "sh" "-c" (cat "base64 -d >> " (sh-quote part))) nil data 30000)) (written (or2 (fs/size part) 0)))
+      (if (if (= (get r 'code) 0) (< (get up 'size) written) #t) (begin (attach-drop! id up) (bad-request "The piece did not decode, or went past the file's size."))
+      (if (< written (get up 'size)) (begin (def *uploads* (assoc *uploads* id (assoc up 'written written))) (json-response 200 (dict "id" id "received" written)))
+          (let ((path (path-join (get up 'dir) (get up 'name))))
+            (proc/run (list "mv" part path) nil nil 10000)
+            (def *uploads* (dissoc *uploads* id))
+            (attach-answer path (get up 'type)))))))))
+(def attach-drop! (fn (id up) (def *uploads* (dissoc *uploads* id)) (fs/remove (get up 'dir))))
+(defaction "attach-cancel" (fn (body page)
+  (let ((id (arg-int body "id"))) (let ((up (if id (get-or *uploads* id nil) nil))) (if up (attach-drop! id up) nil)))))
+
+; Attached audio reaches GPT-6.3 Astra on the ChatGPT login as sound: the
+; request reads the clip after its line; the message keeps only the path.
+(def audio-types (list (list ".wav" "audio/wav") (list ".mp3" "audio/mpeg") (list ".m4a" "audio/mp4") (list ".ogg" "audio/ogg")))
+(def audio-of (fn (path mime)
+  (let ((hit (find-first (fn (t) (ends-with? (lower-ascii path) (car t))) audio-types)))
+    (if hit (second hit) (if (starts-with? mime "audio/webm") "audio/webm" nil)))))
+(def *audio-data* (dict))
+(def audio-block (fn (path type)
+  (let ((hit (get-or *audio-data* path nil)))
+    (let ((data (if hit hit (text/replace-all (text/trim (get (proc/run (list "base64" "-i" path) nil nil 30000) 'out)) "\n" ""))))
+      (if hit nil (def *audio-data* (assoc *audio-data* path data)))
+      (dict "type" "input_audio" "audio_url" (str (list "data:" type ";base64," data)))))))
+(def audio-line (fn (line)
+  (let ((a (attach-parse line)))
+    (if (if a (if (= (car a) "file") (some? (fourth a)) #f) #f)
+        (let ((path (fourth a)) (type (audio-of (fourth a) (text/trim (or2 (second (split-once (third a) ",")) "")))))
+          (if (if type (if (starts-with? path (cat (attach-dir) "/")) (if (contains? path "/../") #f (fs/exists? path)) #f) #f) (list path type) nil))
+        nil))))
+(def with-audio (fn (blocks)
+  (flatten1 (map-list (fn (b) (if (contains? (text-of (get-or b "text" "")) "Attached file: `") (audio-split (get b "text") 0 0 nil) (list b))) blocks))))
+(def audio-split (fn (t from search acc)
+  (let ((at (text/find t "Attached file: `" search)) (text (fn (x) (dict "type" "input_text" "text" x))))
+    (if (nil? at) (reverse (if (= from (size t)) acc (cons (text (text-slice t from (size t))) acc)))
+        (let ((end (or2 (text/find t "\n" at) (size t))))
+          (let ((hit (audio-line (text-slice t at end))))
+            (if (nil? hit) (audio-split t from end acc)
+                (audio-split t end end (cons (audio-block (car hit) (second hit)) (cons (text (text-slice t from end)) acc))))))))))
 
 ; A form's message: what was typed, then a line per attachment.
 (def body-message (fn (body)
@@ -71,7 +131,7 @@
   (let ((path (fourth a)))
     (let ((gone (if path (not (fs/exists? path)) #f)) (image (find-first (fn (n) (= (car a) "image")) names)))
       (chip-html (car a) (second a) (if gone "removed after 30 days" (car (text/split (third a) ",")))
-                 (if image (image-thumb image "h-14 w-full object-cover") (icon (if (= (car a) "video") "film" "paperclip") "size-7"))
+                 (if image (image-thumb image "h-14 w-full object-cover") (icon (if (if (= (car a) "video") #t (video-file? (second a))) "film" "paperclip") "size-7"))
                  (if (if gone (nil? image) #f) " data-gone" ""))))))
 ; Images are kept in the order their lines come, so each image line takes
 ; the next name; what is left was forwarded by an agent.
@@ -126,8 +186,21 @@
     item.done = (async () => {
       try {
         if (claim) { draw(); await claim.add(file, item, draw); return; }
-        if (file.size > 8 * 1024 * 1024) throw new Error('Files up to 8 MB attach');
+        const video = /\\.(mp4|mov|m4v|webm)$/i.test(item.name), PIECE = 4 * 1024 * 1024;
+        if (file.size > (video ? 256 : 8) * 1024 * 1024) throw new Error(video ? 'Videos up to 256 MB attach' : 'Files up to 8 MB attach');
         draw();
+        if (file.size > PIECE) {
+          let id, stop = new AbortController();
+          const send = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: path.endsWith('cancel') ? undefined : stop.signal }).then((r) => r.status === 204 ? {} : r.json());
+          item.onremove = () => { stop.abort(); if (id) send('/api/attach-cancel', { id }); };
+          for (let offset = 0; offset < file.size; offset += PIECE) {
+            const j = await send('/api/attach-part', { id, name: item.name, type: file.type, size: file.size, offset, data: await base64(file.slice(offset, offset + PIECE)) });
+            if (j.error) { if (id) send('/api/attach-cancel', { id }); throw new Error(j.error); }
+            id = j.id ?? id; if (j.line) item.line = j.line;
+            item.progress = Math.min(1, (offset + PIECE) / file.size); item.note = j.line ? undefined : 'Uploading… ' + Math.round(100 * item.progress) + '%'; draw();
+          }
+          item.onremove = undefined; return;
+        }
         const res = await fetch('/api/attach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: item.name, type: file.type, data: await base64(file) }) });
         const j = await res.json().catch(() => ({})); if (!j.line) throw new Error(j.error || 'Attaching failed');
         item.line = j.line;

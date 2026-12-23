@@ -1,0 +1,244 @@
+; video-watch: one question about one clip, run as a process of its own by
+; the watch_video tool (video.agel), so its many requests in a row never hold
+; the server. It reads one JSON line on standard input
+;   {route token account base path question effort look start end clip-mime}
+; and prints one JSON line: {"ok": true, "text": answer} or {"ok": false, "error": why}.
+;
+; route "codex": the ChatGPT login. The clip is uploaded, ChatGPT's video
+; connector (an MCP endpoint) serves timestamped frames and sound, and the
+; model asks for them with the video_view function until it answers.
+; route "api": an OpenAI key. The Files API and the server-side video_read
+; tool; the upload is deleted after the question.
+;
+; Requests go through curl: headers on its standard input, so no key is in
+; an argument list, and bodies through files in a folder of its own.
+
+(def watch-model "gpt-6.3-astra")
+(def max-rounds 8)
+(def max-pages 12)
+(def max-frames 120)
+(def protocol "2025-06-18")
+
+(def <= (fn (a b) (not (< b a))))
+(def give-up (fn (why) (signal 'video/failed why)))
+(def q (fn (name) (get-or *ask* name nil)))
+(def now-left (fn (until) (if until (max2 1 (/ (- until (clock/ms)) 1000)) 600)))
+(def past? (fn (until) (if until (< until (clock/ms)) #f)))
+
+; ---- numbers: JSON decimals are text here; seconds are compared in thousandths
+(def milli-of (fn (x)
+  (if (= (type-of x) 'int) (* x 1000)
+      (if (= (type-of x) 'string)
+          (let ((parts (split-once x ".")))
+            (+ (* 1000 (or2 (text->int (car parts)) 0)) (or2 (text->int (text-slice (cat (or2 (second parts) "") "000") 0 3)) 0)))
+          nil))))
+(def seconds-text (fn (m)
+  (let ((whole (/ m 1000)) (rest (- m (* 1000 (/ m 1000)))))
+    (if (= rest 0) (int->text whole) (str (list whole "." (if (< rest 100) "0" "") (if (< rest 10) "0" "") rest))))))
+(def raw-number (fn (x) (if (= (type-of x) 'int) (int->text x) (if (some? (milli-of x)) (seconds-text (milli-of x)) "null"))))
+
+; ---- a field's own bytes: what the model sent goes back to it unchanged
+; (parsing and printing again would turn [] into null and 1.5 into text)
+(def raw-field (fn (s key) (raw-field-loop s (json-ws s (+ 1 (json-ws s 0))) key)))
+(def raw-field-loop (fn (s i key)
+  (if (= (text-byte s i) 125) nil
+      (let ((k (json-string s (+ i 1) nil)))
+        (let ((from (json-ws s (+ 1 (json-ws s (second k))))))
+          (let ((v (json-value s from)))
+            (if (= (car k) key) (text-slice s from (second v))
+                (let ((next (json-ws s (second v))))
+                  (if (= (text-byte s next) 44) (raw-field-loop s (json-ws s (+ next 1)) key) nil)))))))))
+(def inside-array (fn (s) (text/trim (text-slice s 1 (- (size s) 1)))))
+
+; ---- requests: (status headers body)
+(def *n* 0)
+(def request (fn (method url headers body until)
+  (def *n* (+ *n* 1))
+  (let ((file (fn (kind) (path-join (q "dir") (str (list kind *n*))))))
+    (let ((in (file "in")) (out (file "out")) (head (file "head")))
+      (if (= (type-of body) 'string) (fs/write in body) nil)
+      (let ((r (proc/run (append (list "curl" "-sS" "--max-time" (int->text (now-left until)) "-X" method "-H" "@-" "-D" head "-o" out "-w" "%{http_code}")
+                                 (append (if (= (type-of body) 'string) (list "--data-binary" (cat "@" in)) (or2 body nil)) (list url)))
+                         nil (cat (text/join headers "\n") "\n") (* 1000 (+ 5 (now-left until))))))
+        (let ((answer (list (or2 (text->int (text/trim (get r 'out))) 0) (or2 (fs/read head) "") (or2 (fs/read out) ""))))
+          (each fs/remove (list in out head))
+          (if (= (get r 'code) 0) answer
+              (if (past? until) (list 0 "" "") (give-up (cat "The request failed: " (clip (text/trim (get r 'err)) 300)))))))))))
+(def header-of (fn (head name)
+  (let ((line (find-first (fn (l) (starts-with? (lower-ascii l) (cat name ":"))) (lines head)))) (if line (text/trim (second (split-once line ":"))) nil))))
+(def sse-lines (fn (body) (map-list (fn (l) (text/trim (text-slice l 6 (size l)))) (filter (fn (l) (starts-with? l "data: ")) (lines body)))))
+
+; ---- the ChatGPT route
+
+(def codex-post (fn (endpoint body extra until)
+  (let ((r (request "POST" (cat (q "base") endpoint)
+                    (append (list (cat "authorization: Bearer " (q "token")) (cat "chatgpt-account-id: " (q "account")) "originator: pi" "content-type: application/json") extra)
+                    body until)))
+    (if (= (/ (car r) 100) 2) r
+        (if (past? until) nil
+            (give-up (str (list "ChatGPT " endpoint " failed with HTTP " (car r) ". Check the ChatGPT login and try again."))))))))
+(def *session* nil)
+(def *rpc* 0)
+(def rpc (fn (method params notification until)
+  (def *rpc* (+ *rpc* 1))
+  (codex-post "/ps/mcp" (str (list "{\"jsonrpc\":\"2.0\",\"method\":" (json-quote method) ",\"params\":" params (if notification "" (str (list ",\"id\":" *rpc*))) "}"))
+              (append (list "X-OpenAI-Product-Sku: codex" "accept: application/json, text/event-stream" (cat "mcp-protocol-version: " protocol))
+                      (if *session* (list (cat "mcp-session-id: " *session*)) nil))
+              until)))
+(def rpc-result (fn (r) (let ((ds (sse-lines (third r)))) (get-or (json-parse (if (empty? ds) (third r) (last ds))) "result" nil))))
+; One read of the clip: {metadata content}, nil when time ran out.
+(def view (fn (args until)
+  (let ((r (rpc "tools/call" (str (list "{\"name\":\"video_understanding.video_view\",\"arguments\":{\"source_ref\":\"sediment://" (q "file") "\"" args "}}")) #f until)))
+    (if (nil? r) nil
+        (let ((result (rpc-result r)))
+          (let ((content (if result (get-or result "content" nil) nil)))
+            (if (if (empty? content) #t (if (= (get-or result "isError" #f) #t) #t (not (= (get-or (car content) "type" "") "text"))))
+                (give-up "The ChatGPT video connector could not read the clip. Try a WebM or MP4 clip.")
+                (dict 'metadata (get (car content) "text") 'content content))))))))
+
+(def video-tool "{\"type\":\"function\",\"name\":\"video_view\",\"description\":\"Read timestamped frames and optionally audio from a window of the video.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"start\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Start in seconds.\"},\"end\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"End in seconds.\"},\"fps\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":60},\"resolution\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":720,\"description\":\"Short side in pixels.\"},\"audio\":{\"type\":\"boolean\",\"description\":\"Include the soundtrack for this window.\"}},\"required\":[\"start\",\"end\",\"fps\",\"resolution\"],\"additionalProperties\":false}}")
+(def video-instructions "Answer the question by inspecting the uploaded video with video_view. Skim sparsely first (around 1 fps), then zoom into short windows at high frame rates for flicker or precise timing. Ask for audio when it matters. Cite the seconds that support your answer, and say when the clip does not show enough to tell.")
+(def look-instructions "This is a quick first look under a time limit. Skim the whole clip once, sparsely (about 1 fps or less, at low resolution), with audio, then answer briefly with timestamps. Say that it was a sparse skim, not a complete viewing; name the parts you did not see or hear; never estimate a measurement you did not see or hear.")
+(def time-is-up "Time is up for this first look. Answer now, briefly and with timestamps, only from the frames and audio you received. Say it was a sparse skim, name what you did not see or hear, and give no measurement you did not see or hear.")
+(def window-text (fn ()
+  (if (if (nil? (q "start")) (nil? (q "end")) #f) ""
+      (str (list "\n\nOnly look at seconds " (seconds-text (or2 (milli-of (q "start")) 0)) "–" (if (q "end") (seconds-text (milli-of (q "end"))) "the end") " of the clip.")))))
+(def text-item (fn (t) (str (list "{\"type\":\"input_text\",\"text\":" (json-quote t) "}"))))
+(def user-item (fn (t) (str (list "{\"type\":\"message\",\"role\":\"user\",\"content\":[" (text-item t) "]}"))))
+
+(def *frames* 0)
+(def *audio* 0)
+(def *reads* nil)
+(def look-failed (fn (what) (give-up (str (list "watch_video's first look ran out of time before it had an answer (" what "). Ask again with full, or about a shorter window with start and end.")))))
+(def received (fn () (str (list *frames* " frames and " *audio* " audio parts received"))))
+
+; The frames and sound of one video_view call, as input items (JSON text).
+(def read-window (fn (args budget)
+  (let ((from (max2 (or2 (milli-of (get-or args "start" nil)) -1) (or2 (milli-of (q "start")) 0))) (end (milli-of (get-or args "end" nil))) (stop (milli-of (q "end")))
+        (fps (milli-of (get-or args "fps" nil))) (res (get-or args "resolution" nil)))
+    (let ((to (if (if end stop #f) (min2 end stop) end)))
+      (if (past? budget) (list (text-item "Not read: time is up for this first look."))
+      (if (if (nil? to) #t (if (<= to from) #t (if (nil? fps) #t (if (< fps 1) #t (if (< 60000 fps) #t (if (= (type-of res) 'int) (if (< 0 res) (< 720 res) #t) #t))))))
+          (list (text-item (str (list "Call video_view with " (seconds-text (or2 (milli-of (q "start")) 0)) " <= start < end" (if stop (cat " <= " (seconds-text stop)) "") ", 0 < fps <= 60, and a resolution up to 720 px."))))
+          (begin
+            (def *reads* (append *reads* (list (str (list (seconds-text from) "–" (seconds-text to) " s at " (seconds-text fps) " fps")))))
+            (read-pages (str (list ",\"start\":" (seconds-text from) ",\"end\":" (seconds-text to) ",\"fps\":" (seconds-text fps) ",\"resolution\":" res
+                                   ",\"modalities\":" (if (= (get-or args "audio" #f) #t) "[\"frames\",\"audio\"]" "[\"frames\"]")))
+                        nil 0 0 budget nil))))))))
+(def read-pages (fn (args cursor page frames budget acc)
+  (let ((slice (view (cat args (if cursor (cat ",\"cursor\":" (json-quote cursor)) "")) budget)))
+    (if (nil? slice) (append acc (list (text-item "Time ran out during this read.")))
+        (let ((next (get-or (or2 (with-handler (* p) nil (json-parse (get slice 'metadata))) (dict)) "next_cursor" nil)) (added (page-items (get slice 'content) frames nil)))
+          (let ((all (append acc (car added))) (seen (second added)))
+            (if (if next (if (< seen max-frames) (< (+ page 1) max-pages) #f) #f) (read-pages args next (+ page 1) seen budget all)
+                (if (if next #t (< max-frames seen)) (append all (list (text-item "This read was cut short at the frame or page limit. Ask for a shorter window or lower fps to see the rest."))) all))))))))
+; (items frames-seen): a frame's own caption is left out with it past the limit
+(def page-items (fn (parts frames acc)
+  (if (empty? parts) (list (reverse acc) frames)
+      (let ((p (car parts)))
+        (let ((type (get-or p "type" "")))
+          (if (= type "text")
+              (page-items (cdr parts) frames (if (if (< frames max-frames) #t (not (= (get-or (or2 (second parts) (dict)) "type" "") "image"))) (cons (text-item (get p "text")) acc) acc))
+          (if (= type "image")
+              (begin (if (< frames max-frames) (def *frames* (+ *frames* 1)) nil)
+                     (page-items (cdr parts) (+ frames 1) (if (< frames max-frames) (cons (str (list "{\"type\":\"input_image\",\"image_url\":\"data:" (get p "mimeType") ";base64," (get p "data") "\"}")) acc) acc)))
+          (if (= type "audio")
+              (begin (def *audio* (+ *audio* 1))
+                     (page-items (cdr parts) frames (cons (str (list "{\"type\":\"input_audio\",\"audio_url\":\"data:" (get p "mimeType") ";base64," (get p "data") "\"}")) acc)))
+              (page-items (cdr parts) frames acc)))))))))
+
+(def upload-clip (fn (until)
+  (let ((made (json-parse (third (codex-post "/files" (json-emit (dict "file_name" (basename (q "path")) "file_size" (fs/size (q "path")) "use_case" "codex")) nil nil)))))
+    (let ((put (request "PUT" (get made "upload_url") (list "x-ms-blob-type: BlockBlob" "content-type:") (list "--data-binary" (cat "@" (q "path"))) nil)))
+      (if (not (= (/ (car put) 100) 2)) (give-up (str (list "ChatGPT video upload failed with HTTP " (car put) ". Retry with the clip."))) nil)
+      (let ((done (json-parse (third (codex-post (str (list "/files/" (get made "file_id") "/uploaded")) "{}" nil nil)))))
+        (if (= (get-or done "status" "") "success") (def *ask* (assoc *ask* "file" (get made "file_id")))
+            (give-up "ChatGPT did not finish the video upload. Retry with the clip.")))))))
+(def open-connector (fn ()
+  (let ((r (rpc "initialize" (str (list "{\"protocolVersion\":\"" protocol "\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ultimate\",\"version\":\"0\"}}")) #f nil)))
+    (def *session* (header-of (second r) "mcp-session-id"))
+    (if (= (get-or (or2 (rpc-result r) (dict)) "protocolVersion" "") protocol) (rpc "notifications/initialized" "{}" #t nil)
+        (give-up "ChatGPT did not initialize the video connector. Ask again.")))))
+
+(def plan-text (fn (head)
+  (let ((weekly (find-first (fn (w) (= (header-of head (str (list "x-codex-" w "-window-minutes"))) "10080")) (list "primary" "secondary"))))
+    (let ((used (header-of head (str (list "x-codex-" (or2 weekly "primary") "-used-percent")))))
+      (if (nil? used) "" (str (list " · " (if weekly "weekly" "plan") " usage: " used "% of the limit in total, not this call")))))))
+(def usage-line (fn (sampled usage in out since)
+  (str (list (if (= sampled "") "" (cat sampled "\n")) usage " · " (/ (+ 500 (- (clock/ms) since)) 1000) " s · read " (if (empty? *reads*) "nothing" (text/join *reads* ", "))))))
+
+(def watch-codex (fn (since until budget)
+  (upload-clip until)
+  (open-connector)
+  (let ((meta (get (view ",\"modalities\":[]" nil) 'metadata)))
+    (let ((silent (= (get-or (or2 (with-handler (* p) nil (json-parse meta)) (dict)) "has_audio" #t) #f)))
+      (codex-round 0 (list (user-item (str (list (q "question") (window-text) "\n\nVideo metadata: " meta)))) 0 0 silent since until budget)))))
+(def codex-round (fn (round input in out silent since until budget)
+  (let ((late (past? budget)))
+    (if (if (q "look") (if late (= *frames* 0) #f) #f) (look-failed (received)) nil)
+    (let ((last-round (if late #t (= round (- max-rounds 1)))) (input (if (if (q "look") late #f) (append input (list (user-item time-is-up))) input)))
+      (let ((r (codex-post "/codex/responses"
+                           (str (list "{\"model\":\"" watch-model "\",\"store\":false,\"stream\":true,\"instructions\":" (json-quote (if (q "look") (str (list video-instructions " " look-instructions)) video-instructions))
+                                      ",\"input\":[" (text/join input ",") "],\"include\":[\"reasoning.encrypted_content\"],\"tools\":[" (if last-round "" video-tool) "],\"parallel_tool_calls\":false,\"reasoning\":{\"effort\":" (json-quote (q "effort")) "}}"))
+                           (list "OpenAI-Beta: responses=experimental" "accept: text/event-stream") until)))
+        (if (nil? r) (look-failed (received)) nil)
+        (let ((events (map-list (fn (d) (list (with-handler (* p) (dict) (json-parse d)) d)) (filter (fn (d) (not (= d "[DONE]"))) (sse-lines (third r))))))
+          (let ((of (fn (type) (filter (fn (ev) (= (get-or (car ev) "type" "") type)) events))))
+            (let ((completed (last (of "response.completed"))) (answer (str (map-list (fn (ev) (text-of (get-or (car ev) "delta" ""))) (of "response.output_text.delta"))))
+                  (calls (filter (fn (i) (= (get-or i "type" "") "function_call")) (map-list (fn (ev) (or2 (get-or (car ev) "item" nil) (dict))) (of "response.output_item.done")))))
+              (if (nil? completed) (give-up "ChatGPT did not finish the video question. Ask again about a shorter window.") nil)
+              (let ((usage (or2 (get-or (get (car completed) "response") "usage" nil) (dict))))
+                (let ((in (+ in (get-or usage "input_tokens" 0))) (out (+ out (get-or usage "output_tokens" 0))))
+                  (if (empty? calls)
+                      (if (= (text/trim answer) "") (if (q "look") (look-failed (received)) (give-up "ChatGPT returned no answer about the video. Ask again."))
+                          (str (list answer "\n\n"
+                                     (usage-line (if (q "look") (str (list "First look: a sparse skim, not a complete viewing; " (if silent "the clip has no audio track" (if (< 0 *audio*) "audio sampled" "audio not listened to")) "."))
+                                                     (if silent "The clip has no audio track." ""))
+                                                 (str (list "ChatGPT plan · " in " in / " out " out" (plan-text (second r)))) in out since))))
+                      (if last-round (if (q "look") (look-failed (received)) (give-up "ChatGPT reached its video read limit without answering. Ask about a shorter window."))
+                          (codex-round (+ round 1)
+                                       (append input (cons (inside-array (raw-field (raw-field (second completed) "response") "output"))
+                                                           (map-list (fn (call)
+                                                                       (str (list "{\"type\":\"function_call_output\",\"call_id\":" (json-quote (get call "call_id")) ",\"output\":["
+                                                                                  (text/join (read-window (or2 (with-handler (* p) nil (json-parse (get-or call "arguments" "{}"))) (dict)) budget) ",") "]}")))
+                                                                     calls)))
+                                       in out silent since until budget)))))))))))))
+
+; ---- the API key route
+
+(def api-headers (fn () (list (cat "Authorization: Bearer " (q "token")))))
+(def api-ok (fn (what r) (if (= (/ (car r) 100) 2) r (give-up (str (list "OpenAI " what " failed with HTTP " (car r) ": " (clip (third r) 500)))))))
+(def price-micro (fn (in out) (let ((long (< 272000 in))) (+ (* in (if long 16 8)) (* out (if long 60 40))))))
+(def watch-api (fn (since until)
+  (let ((up (request "POST" (cat (q "base") "/files") (api-headers)
+                     (list "--form-string" "purpose=user_data" "-F" (str (list "file=@\"" (text/replace-all (text/replace-all (q "path") "\\" "\\\\") "\"" "\\\"") "\";type=" (q "mime")))) until)))
+    (if (= (car up) 0) (look-failed "the API key route answers only when done") nil)
+    (let ((id (get (json-parse (third (api-ok "upload" up))) "id")))
+      (let ((r (with-handler (* p) (list 0 "" (get p 'message))
+                 (request "POST" (cat (q "base") "/responses") (append (api-headers) (list "Content-Type: application/json"))
+                          (json-emit (dict "model" watch-model "reasoning" (dict "effort" (q "effort")) "tools" (list (dict "type" "video_read" "execution" "server"))
+                                           "input" (list (dict "role" "user" "content" (list (dict "type" "input_video_reference" "execution" "server" "file_id" id)
+                                                                                             (dict "type" "input_text" "text" (str (list (q "question") (window-text) (if (q "look") (cat "\n\n" look-instructions) "")))))))))
+                          until))))
+        (request "DELETE" (str (list (q "base") "/files/" id)) (api-headers) nil nil)
+        (if (if (= (car r) 0) (past? until) #f) (look-failed "the API key route answers only when done") nil)
+        (let ((j (json-parse (third (api-ok "video question" r)))))
+          (let ((items (or2 (get-or j "output" nil) nil)) (u (or2 (get-or j "usage" nil) (dict))))
+            (let ((answer (str (map-list (fn (i) (str (map-list (fn (p) (text-of (get-or p "text" ""))) (or2 (get-or i "content" nil) nil)))) (filter (fn (i) (= (get-or i "type" "") "message")) items))))
+                  (in (get-or u "input_tokens" 0)) (out (get-or u "output_tokens" 0)))
+              (def *reads* (map-list (fn (i) (str (list (raw-number (get-or i "start_seconds" nil)) "–" (raw-number (get-or i "end_seconds" nil)) " s at " (raw-number (get-or (or2 (get-or i "frames" nil) (dict)) "fps" nil)) " fps")))
+                                     (filter (fn (i) (= (get-or i "type" "") "video_read_call")) items)))
+              (if (= (text/trim answer) "") (give-up "OpenAI returned no answer about the video; ask again.")
+                  (let ((mills (/ (+ (price-micro in out) 500) 1000)))
+                    (str (list answer "\n\n" (usage-line "" (str (list watch-model " · " in " in / " out " out · $" (seconds-text mills))) in out since)))))))))))))
+
+(def *ask* (dict))
+(def main (fn (args)
+  (def *ask* (json-parse (io/read-line)))
+  (let ((since (clock/ms)) (ms (q "timeoutMs")))
+    (let ((until (if (q "look") (+ since (min2 60000 (or2 ms 60000))) (if ms (+ since ms) nil))))
+      (let ((budget (if (q "look") (+ since (/ (* 2 (- until since)) 3)) nil)))
+        (io/print (json-emit
+          (with-handler (* p) (dict "ok" #f "error" (get p 'message))
+            (dict "ok" #t "text" (if (= (q "route") "codex") (watch-codex since until budget) (watch-api since until)))))))))
+  0))

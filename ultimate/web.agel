@@ -573,8 +573,9 @@
   (if (empty? es) acc
       (let ((entry (car es)))
         (if (= (entry-role entry) 'assistant)
-            (let ((tools (take-while (fn (x) (= (entry-role x) 'tool)) (cdr es))))
-              (blocks-loop (drop (cdr es) (count tools))
+            ; a report or a card may land between a call and its result
+            (let ((tools (filter (fn (x) (= (entry-role x) 'tool)) (take-while (fn (x) (not (= (entry-role x) 'assistant))) (cdr es)))))
+              (blocks-loop (cdr es)
                            (cons (list (entry-id entry) (if (empty? tools) (entry-id entry) (entry-id (last tools))) entry tools) acc)))
             (if (= (entry-role entry) 'tool) (blocks-loop (cdr es) acc)
                 (blocks-loop (cdr es) (cons (list (entry-id entry) (entry-id entry) entry nil) acc))))))))

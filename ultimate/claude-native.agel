@@ -49,6 +49,8 @@
   "debug" '(("what" "string" #t "inflight, records, choices, automations, extensions or conv") ("arg" "string" #f "n for records, the id for conv"))
   "screenshot" '(("url" "string" #f "the page; default this Ultimate") ("width" "integer" #f "pixels, default 1440") ("height" "integer" #f "pixels, default 900") ("selector" "string" #f "only this element")
                  ("fullPage" "boolean" #f "the whole page") ("theme" "string" #f "light or dark") ("waitMs" "integer" #f "wait before the picture, default 1500") ("timeoutMs" "integer" #f "default 30000") ("path" "string" #f "where to save the PNG"))
+  "watch_video" '(("path" "string" #t "a Video: path from a recording, or an attached clip") ("question" "string" #t "what to answer") ("full" "boolean" #f "watch closely instead of the quick first look")
+                  ("effort" "string" #f "low, medium or high") ("start" "number" #f "only from this second") ("end" "number" #f "only until this second") ("timeoutMs" "integer" #f "limit"))
   "video" '(("source" "string" #t "a URL or a path") ("question" "string" #t "what to answer"))
   "antigravity" '(("task" "string" #t "the task"))
   "todo" '(("verb" "string" #t "add, done or list") ("text_or_id" "string" #f "the text for add, the id for done"))
@@ -60,11 +62,13 @@
   "edit" '(("path" "string" #t "the file") ("old" "string" #f "exact text that occurs once") ("new" "string" #f "its replacement") ("edits" "array" #f "[[old, new], ...] instead of old and new"))))
 
 ;; Tools whose form is (name first key value ...): every parameter after the
-;; first is an option by name. A missing first is its default.
-(def native-keyed (dict "screenshot" "/" "search" ""))
+;; first (watch_video's first two) is an option by name. A missing first is
+;; its default.
+(def native-keyed (dict "screenshot" "/" "search" "" "watch_video" ""))
 (def native-keyed-args (fn (name spec input)
-  (let ((given (flatten1 (map-list (fn (p) (if (nil? (get-or input (car p) nil)) nil (list (text-symbol (car p)) (json->agel (get input (car p)))))) (cdr spec)))))
-    (cons (json->agel (get-or input (car (car spec)) (get native-keyed name))) given))))
+  (let ((fixed (if (= name "watch_video") 2 1)))
+  (let ((given (flatten1 (map-list (fn (p) (if (nil? (get-or input (car p) nil)) nil (list (text-symbol (car p)) (json->agel (get input (car p)))))) (drop spec fixed)))))
+    (append (map-list (fn (p) (json->agel (get-or input (car p) (get native-keyed name)))) (take spec fixed)) given)))))
 
 (def native-schema (fn (name)
   (let ((spec (get-or native-specs name nil)))
