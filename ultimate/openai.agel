@@ -27,7 +27,7 @@
 (def openai-body (fn (c system prompt)
   (json-emit (dict "model" (let ((m (conv-model c))) (if (= m "") (openai-setting "model" "ULTIMATE_OPENAI_MODEL" "default") m))
                    "stream" #t "stream_options" (dict "include_usage" #t)
-                   "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" prompt))))))
+                   "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" (chat-content c prompt)))))))
 
 (def openai-start (fn (c system prompt start)
   (let ((base (openai-setting "baseUrl" "ULTIMATE_OPENAI_BASE_URL" "http://127.0.0.1:8080/v1")))

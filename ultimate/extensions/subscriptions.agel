@@ -78,11 +78,11 @@
 
 (def codex-body (fn (c system prompt)
   (let ((effort (conv-effort c)))
-    (json-emit (fields (dict "model" (let ((m (conv-model c))) (if (= m "") "gpt-6.1-sol" m)) "store" #f "stream" #t
+    (json-emit (fields (fields (dict "model" (let ((m (conv-model c))) (if (= m "") "gpt-6.1-sol" m)) "store" #f "stream" #t
                              "instructions" system
-                             "input" (list (dict "type" "message" "role" "user" "content" (list (dict "type" "input_text" "text" prompt))))
-                             "text" (dict "verbosity" "low") "prompt_cache_key" (cat "ultimate-" (int->text c)))
-                       (if (= effort "") nil (list "reasoning" (dict "effort" (if (= effort "max") "xhigh" effort) "summary" "auto"))))))))
+                             "input" (list (dict "type" "message" "role" "user" "content" (if (= (conv-model c) "gpt-6.3-astra") (with-audio (responses-content c prompt)) (responses-content c prompt))))
+                             "text" (dict "verbosity" "low") "prompt_cache_key" (cat "ultimate-" (int->text (thread-root c))))
+                       (if (= effort "") nil (list "reasoning" (dict "effort" (if (= effort "max") "xhigh" effort) "summary" "auto")))) (fast-tier c))))))
 (def codex-event (fn (s ev)
   (let ((type (get-or ev "type" "")))
     (if (= type "response.output_text.delta") (assoc s 'text (cat (get s 'text) (text-of (get-or ev "delta" ""))))
@@ -119,7 +119,7 @@
                        (if (= (type-of secs) 'int) (str (list "; it resets in " (duration-text secs))) "") ".")))
           (str (list name " answered " status ": " (clip raw 600))))))))
 (defmodels "codex" "ChatGPT subscription · through Codex"
-  (fn () (list (list "gpt-6.1-sol" "GPT-6.1 Sol") (list "gpt-6.1-terra" "GPT-6.1 Terra") (list "gpt-6-sol" "GPT-6 Sol")
+  (fn () (list (list "gpt-6.3-astra" "GPT-6.3 Astra") (list "gpt-6.2-sol" "GPT-6.2 Sol") (list "gpt-6.1-sol" "GPT-6.1 Sol") (list "gpt-6.1-terra" "GPT-6.1 Terra") (list "gpt-6-sol" "GPT-6 Sol")
                (list "gpt-6-luna" "GPT-6 Luna · fast") (list "gpt-6-astra" "GPT-6 Astra") (list "gpt-5.6-sol" "GPT-5.6 Sol")
                (list "gpt-5.6-terra" "GPT-5.6 Terra") (list "gpt-5.6-luna" "GPT-5.6 Luna")))
   codex-status)
@@ -164,11 +164,11 @@
     (sse-op c (curl-argv "POST" (cat (copilot-base (get cred "access")) "/chat/completions")
                          (append (list (cat "Authorization: Bearer " (get cred "access")) "Content-Type: application/json"
                                        "Openai-Intent: conversation-edits" "X-Initiator: user")
-                                 copilot-headers)
+                                 (append (if (has-images? prompt) (list "Copilot-Vision-Request: true") nil) copilot-headers))
                          "x")
             (json-emit (dict "model" (let ((m (conv-model c))) (if (= m "") "claude-sonnet-5.5" m)) "stream" #t
                              "stream_options" (dict "include_usage" #t)
-                             "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" prompt))))
+                             "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" (chat-content c prompt)))))
             copilot-event
             (fn (s raw status)
               (if (if (= (get s 'text) "") (not (= status 200)) #f)

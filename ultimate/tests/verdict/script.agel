@@ -1,0 +1,12 @@
+; Replies for tests/verdict.sh (the scripted provider). Entries: 1 the input,
+; 2 the reply, 3 the tester's task, 4 its reply, 5 and 6 its refusals, 7 the
+; first card, which the rerun names as before.
+(ultimate
+  "```call\n(subagent \"tester\" \"The menu jumps when it opens at 375 px. Preview: http://127.0.0.1:1/\")\n(subagent \"tester\" \"It was fixed; the card is entry 7.\")\n(showme_verdict \"{\\\"finding\\\": \\\"x\\\"}\")\n```"
+  "@saw:1.2 the menu"
+  "Noted.")
+(tester
+  "```call\n(showme_verdict \"{\\\"finding\\\": \\\"The menu jumps\\\", \\\"verdict\\\": \\\"hit\\\", \\\"why\\\": \\\"It moves 12 px.\\\", \\\"clips\\\": []}\")\n(showme_verdict \"{\\\"finding\\\": \\\"The menu jumps\\\", \\\"verdict\\\": \\\"hit\\\", \\\"why\\\": \\\"It moves.\\\", \\\"clips\\\": [{\\\"path\\\": \\\"HOME/journal.agel\\\", \\\"width\\\": 375, \\\"verdict\\\": \\\"hit\\\"}], \\\"routes\\\": [\\\"a\\\"]}\")\n(showme_verdict \"{\\\"finding\\\": \\\"The menu jumps\\\", \\\"verdict\\\": \\\"hit\\\", \\\"why\\\": \\\"It moves 12 px.\\\", \\\"clips\\\": [{\\\"path\\\": \\\"HOME/recordings/before.webm\\\", \\\"width\\\": 375, \\\"sidebar\\\": \\\"closed\\\", \\\"verdict\\\": \\\"hit\\\", \\\"evidence\\\": [{\\\"from\\\": 1.2, \\\"to\\\": 1.4, \\\"what\\\": \\\"the menu jumps left\\\"}], \\\"unexpected\\\": [{\\\"from\\\": 2, \\\"what\\\": \\\"a white flash\\\"}]}], \\\"routes\\\": [\\\"open the menu\\\"], \\\"slow\\\": 4}\")\n```"
+  "A hit at 375 px."
+  "```call\n(showme_verdict \"{\\\"finding\\\": \\\"The menu jumps\\\", \\\"verdict\\\": \\\"fixed\\\", \\\"why\\\": \\\"y\\\", \\\"clips\\\": [], \\\"routes\\\": [\\\"a\\\"]}\")\n(showme_verdict \"{\\\"finding\\\": \\\"The menu jumps\\\", \\\"verdict\\\": \\\"fixed\\\", \\\"why\\\": \\\"y\\\", \\\"clips\\\": [], \\\"routes\\\": [\\\"a\\\"], \\\"before\\\": 1}\")\n(showme_verdict \"{\\\"finding\\\": \\\"The menu jumps\\\", \\\"verdict\\\": \\\"fixed\\\", \\\"why\\\": \\\"It stays put.\\\", \\\"clips\\\": [{\\\"path\\\": \\\"HOME/recordings/after.webm\\\", \\\"width\\\": 375, \\\"sidebar\\\": \\\"closed\\\", \\\"verdict\\\": \\\"fixed\\\", \\\"evidence\\\": []}], \\\"routes\\\": [\\\"open the menu\\\"], \\\"before\\\": 7}\")\n```"
+  "Fixed at 375 px.")

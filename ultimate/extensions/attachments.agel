@@ -1,34 +1,234 @@
 ; attachments: a file attached in the composer (a paste, a drop, or the
-; paperclip) is saved under the project's .ultimate/attachments and its path
-; goes into the message, where agents read it. The browser sends the file
-; as base64; the system's base64 decodes it, so any bytes survive.
-(defextension "attachments" "Attach files in the composer; they are saved in the project and named in the message." #t)
+; paperclip), as the original's extension. It is stored in the project's
+; home, outside every checkout: <home>/attachments/<ms>-<id>/<name>, 8 MB at
+; most, videos (mp4, mov, m4v, webm) 256 MB. A file over 4 MB comes in 4 MB
+; pieces in order, each accepted only at the exact offset written so far, and
+; is named only when complete; removing its chip deletes the partial file.
+; Folders older than 30 days, and uploads a restart cut off, go each time the
+; harness opens. Sending
+; appends one plain line per file, so it survives replay and compaction:
+;   Attached file: `report.pdf` (1.2 MB, application/pdf) at `/…/report.pdf`
+;   Attached image: `shot.png` (80 KB, image/png) at `/…/shot.png`
+; Agents read a file by its path; an image also reaches the model as an
+; image (images.agel). The page shows both as chips, never the raw line.
+(defextension "attachments" "Attach files and images in the composer: images are shown to the model, files are named by their path." #t)
 
-(def attach-dir (fn () (path-join *project* ".ultimate/attachments")))
+(def attach-dir (fn () (path-join *home* "attachments")))
+(def attach-max 8388608)
+(def attach-kept-ms 2592000000)
+; The last path segment, without control characters or backticks.
 (def safe-name (fn (n)
-  (let ((b (basename (text-of n))))
-    (text/join (filter (fn (x) (not (= x ""))) (text/split (text/replace-all (text/replace-all b " " "-") "/" "-") "..")) "."))))
+  (let ((b (text/trim (text-from-bytes (filter (fn (x) (if (< x 32) #f (not (member? x '(96 127))))) (byte-list (basename (text/replace-all (text-of n) "\\" "/"))))))))
+    (if (member? b (list "" "." "..")) "file" (cut b 200)))))
+(def bytes-text (fn (n)
+  (if (< n 1000) (say (list n " B"))
+      (let ((unit (if (< n 1000000) 1000 1000000)))
+        (let ((tenths (/ (+ (* n 10) (/ unit 2)) unit)))
+          (say (list (/ tenths 10) (if (< tenths 100) (say (list "." (rem-of tenths 10))) "") (if (= unit 1000) " KB" " MB"))))))))
+(def clean-mime (fn (m) (let ((t (text/trim (car (text/split (text-of (or2 m "")) ";"))))) (if (if (= t "") #t (if (contains? t ")") #t (contains? t "`"))) "application/octet-stream" t))))
+
+(def sweep-attachments! (fn (now)
+  (each (fn (d) (let ((at (text->int (car (text/split d "-")))))
+                  (if (if at (if (< attach-kept-ms (- now at)) #t (fs/exists? (path-join (path-join (attach-dir) d) ".part"))) #f) (fs/remove (path-join (attach-dir) (text/replace-all d "/" ""))) nil)))
+        (or2 (fs/list (attach-dir)) nil))))
+(on 'opened (fn (chapter) (sweep-attachments! (clock/epoch-ms))))
+
+(def *attach-count* 0)
+(def attach-folder (fn ()
+  (def *attach-count* (+ *attach-count* 1))
+  (path-join (attach-dir) (str (list (clock/epoch-ms) "-" (hex-of (+ (clock/us) *attach-count*) 8))))))
+; The line a stored file adds to the message.
+(def attach-line (fn (path mime bytes)
+  (str (list (if (image-file? path) "Attached image: `" "Attached file: `") (basename path) "` (" (bytes-text bytes) ", " mime ") at `" path "`"))))
+(def attach-answer (fn (path mime)
+  (json-response 200 (dict "path" path "name" (basename path) "bytes" (fs/size path) "image" (image-file? path) "line" (attach-line path mime (fs/size path))))))
 (defaction "attach" (fn (body page)
-  (let ((name (str (list (clock/epoch-ms) "-" (safe-name (or2 (arg body "name") "file"))))) (data (text-of (arg body "data"))))
-    (fs/mkdir (attach-dir))
-    (let ((tmp (path-join *home* "attach.b64")) (out (path-join (attach-dir) name)))
-      (fs/write tmp data)
-      (let ((r (proc/run (list "sh" "-c" (str (list "base64 -d < " (sh-quote tmp) " > " (sh-quote out)))) nil nil 30000)))
-        (fs/remove tmp)
-        (if (= (get r 'code) 0)
-            (json-response 200 (dict "path" (cat ".ultimate/attachments/" name)))
-            (json-response 500 (dict "error" (get r 'err)))))))))
+  (let ((data (text-of (or2 (arg body "data") ""))) (path (path-join (attach-folder) (safe-name (or2 (arg body "name") "file")))))
+    ; four base64 characters are three bytes; the padding may add two
+    (if (< (+ attach-max 2) (* 3 (/ (size data) 4))) (json-response 413 (dict "error" "Files up to 8 MB attach."))
+        (begin
+          (fs/write path "")
+          (let ((r (proc/run (list "sh" "-c" (cat "base64 -d > " (sh-quote path))) nil data 30000)))
+            (if (= (get r 'code) 0) (attach-answer path (clean-mime (arg body "type")))
+                (begin (fs/remove path) (json-response 500 (dict "error" (get r 'err)))))))))))
+
+(def video-file? (fn (path) (let ((p (lower-ascii path))) (any? (fn (x) (ends-with? p x)) (list ".mp4" ".mov" ".m4v" ".webm")))))
+(def *uploads* (dict))   ; id -> {dir name type size written}
+(def *upload-next* 0)
+(def bad-request (fn (why) (json-response 400 (dict "error" why))))
+(defaction "attach-part" (fn (body page)
+  (let ((id (arg-int body "id")) (offset (arg-int body "offset")) (total (arg-int body "size")) (name (safe-name (or2 (arg body "name") "file"))) (data (text-of (or2 (arg body "data") ""))))
+    (let ((up (if id (get-or *uploads* id nil) nil)))
+      (if (if id (nil? up) #f) (json-response 404 (dict "error" "This upload is gone; attach the file again."))
+      (if (if id #f (if (nil? total) #t (< (if (video-file? name) 268435456 attach-max) total)))
+          (json-response 413 (dict "error" (if (video-file? name) "Videos up to 256 MB attach." "Files up to 8 MB attach.")))
+      (if (< 5600000 (size data)) (json-response 413 (dict "error" "A piece is at most 4 MB."))
+      (if (not (= offset (if up (get up 'written) 0))) (bad-request (str (list "Expected the piece at " (if up (get up 'written) 0) ".")))
+          (attach-piece! (if id id (begin (def *upload-next* (+ *upload-next* 1)) *upload-next*))
+                         (or2 up (dict 'dir (attach-folder) 'name name 'type (clean-mime (arg body "type")) 'size total 'written 0)) data)))))))))
+(def attach-piece! (fn (id up data)
+  (let ((part (path-join (get up 'dir) ".part")))
+    (fs/mkdir (get up 'dir))
+    (let ((r (proc/run (list "sh" "-c" (cat "base64 -d >> " (sh-quote part))) nil data 30000)) (written (or2 (fs/size part) 0)))
+      (if (if (= (get r 'code) 0) (< (get up 'size) written) #t) (begin (attach-drop! id up) (bad-request "The piece did not decode, or went past the file's size."))
+      (if (< written (get up 'size)) (begin (def *uploads* (assoc *uploads* id (assoc up 'written written))) (json-response 200 (dict "id" id "received" written)))
+          (let ((path (path-join (get up 'dir) (get up 'name))))
+            (proc/run (list "mv" part path) nil nil 10000)
+            (def *uploads* (dissoc *uploads* id))
+            (attach-answer path (get up 'type)))))))))
+(def attach-drop! (fn (id up) (def *uploads* (dissoc *uploads* id)) (fs/remove (get up 'dir))))
+(defaction "attach-cancel" (fn (body page)
+  (let ((id (arg-int body "id"))) (let ((up (if id (get-or *uploads* id nil) nil))) (if up (attach-drop! id up) nil)))))
+
+; Attached audio reaches GPT-6.3 Astra on the ChatGPT login as sound: the
+; request reads the clip after its line; the message keeps only the path.
+(def audio-types (list (list ".wav" "audio/wav") (list ".mp3" "audio/mpeg") (list ".m4a" "audio/mp4") (list ".ogg" "audio/ogg")))
+(def audio-of (fn (path mime)
+  (let ((hit (find-first (fn (t) (ends-with? (lower-ascii path) (car t))) audio-types)))
+    (if hit (second hit) (if (starts-with? mime "audio/webm") "audio/webm" nil)))))
+(def *audio-data* (dict))
+(def audio-block (fn (path type)
+  (let ((hit (get-or *audio-data* path nil)))
+    (let ((data (if hit hit (text/replace-all (text/trim (get (proc/run (list "base64" "-i" path) nil nil 30000) 'out)) "\n" ""))))
+      (if hit nil (def *audio-data* (assoc *audio-data* path data)))
+      (dict "type" "input_audio" "audio_url" (str (list "data:" type ";base64," data)))))))
+(def audio-line (fn (line)
+  (let ((a (attach-parse line)))
+    (if (if a (if (= (car a) "file") (some? (fourth a)) #f) #f)
+        (let ((path (fourth a)) (type (audio-of (fourth a) (text/trim (or2 (second (split-once (third a) ",")) "")))))
+          (if (if type (if (starts-with? path (cat (attach-dir) "/")) (if (contains? path "/../") #f (fs/exists? path)) #f) #f) (list path type) nil))
+        nil))))
+(def with-audio (fn (blocks)
+  (flatten1 (map-list (fn (b) (if (contains? (text-of (get-or b "text" "")) "Attached file: `") (audio-split (get b "text") 0 0 nil) (list b))) blocks))))
+(def audio-split (fn (t from search acc)
+  (let ((at (text/find t "Attached file: `" search)) (text (fn (x) (dict "type" "input_text" "text" x))))
+    (if (nil? at) (reverse (if (= from (size t)) acc (cons (text (text-slice t from (size t))) acc)))
+        (let ((end (or2 (text/find t "\n" at) (size t))))
+          (let ((hit (audio-line (text-slice t at end))))
+            (if (nil? hit) (audio-split t from end acc)
+                (audio-split t end end (cons (audio-block (car hit) (second hit)) (cons (text (text-slice t from end)) acc))))))))))
+
+; A form's message: what was typed, then a line per attachment.
+(def body-message (fn (body)
+  (let ((typed (text/trim (text-of (or2 (arg body "text") "")))) (lines (text/trim (text-of (or2 (arg body "attachments") "")))))
+    (if (= lines "") typed (if (= typed "") lines (str (list typed "\n\n" lines)))))))
+
+; ---- how a sent message shows them
+
+; (kind name note path) for an attachment line, else nil
+(def attach-parse (fn (line)
+  (let ((kind (find-first (fn (k) (starts-with? line (str (list "Attached " k ": `")))) (list "file" "image" "video"))))
+    (if (nil? kind) nil
+        (let ((from (+ (size kind) 12)))
+          (let ((name-end (text/find line "` (" from)))
+            (let ((note-end (if name-end (text/find line ")" name-end) nil)))
+              (if (nil? note-end) nil
+                  (list kind (text-slice line from name-end) (text-slice line (+ name-end 3) note-end)
+                        (let ((at (text/find line ") at `" note-end))) (if at (text-slice line (+ at 6) (- (size line) 1)) nil)))))))))))
+(def chip-html (fn (kind name note body extra)
+  (str (list "<span class=\"file-chip\" data-ui=\"file-chip\"" (attr "data-kind" kind) (attr "title" name) extra "><span class=\"file-chip-top\">" body "</span><span class=\"file-chip-name\">" (e name) "</span><span class=\"file-chip-note\">" (e note) "</span></span>"))))
+(def attach-chip (fn (a names)
+  (let ((path (fourth a)))
+    (let ((gone (if path (not (fs/exists? path)) #f)) (image (find-first (fn (n) (= (car a) "image")) names)))
+      (chip-html (car a) (second a) (if gone "removed after 30 days" (car (text/split (third a) ",")))
+                 (if image (image-thumb image "h-14 w-full object-cover") (icon (if (if (= (car a) "video") #t (video-file? (second a))) "film" "paperclip") "size-7"))
+                 (if (if gone (nil? image) #f) " data-gone" ""))))))
+; Images are kept in the order their lines come, so each image line takes
+; the next name; what is left was forwarded by an agent.
+(def attach-chips (fn (as names acc)
+  (if (empty? as) (str (reverse (cons (str (map-list (fn (n) (chip-html "image" "image" "forwarded" (image-thumb n "h-14 w-full object-cover") "")) names)) acc)))
+      (let ((takes (if (= (car (car as)) "image") (not (empty? names)) #f)))
+        (attach-chips (cdr as) (if takes (cdr names) names) (cons (attach-chip (car as) (if takes (list (car names)) nil)) acc))))))
+(def user-body-html (fn (text images)
+  (let ((ls (text/split text "\n")))
+    (let ((found (filter some? (map-list attach-parse ls))))
+      (if (if (empty? found) (empty? images) #f) (e text)
+          (let ((rest (text/trim (text/join (filter (fn (l) (nil? (attach-parse l))) ls) "\n"))))
+            (str (list (e rest) "<span class=\"file-chips\">" (attach-chips found (or2 images nil) nil) "</span>"))))))))
+
 (defcomposer (fn (c page) (str (list "<button type=\"button\" title=\"Attach files: images inline, others up to 8 MB\" aria-label=\"Attach files\" data-action=\"attach\" class=\"flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:size-9\">" (icon "paperclip" "size-3.5") "</button>"))))
+; The composer's chips live in the page, by draft: a patch may redraw the
+; form at any time, so they are drawn into it again after each one. Other
+; extensions claim a kind of file by pushing {test, add} to
+; Ultimate.uploads (video does); the rest comes here.
 (defclient "(() => {
-  async function send(file) {
-    const data = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.readAsDataURL(file); });
-    const res = await fetch('/api/attach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: file.name || 'pasted.png', data }) });
-    const j = await res.json().catch(() => ({}));
-    const box = document.getElementById('composer-text');
-    if (j.path && box) { box.value += (box.value && !box.value.endsWith('\\n') ? '\\n' : '') + '[attached: ' + j.path + ']\\n'; box.focus(); }
+  const drafts = new Map(), key = () => location.search, uploads = Ultimate.uploads = [];
+  const list = (k = key()) => { if (!drafts.has(k)) drafts.set(k, []); return drafts.get(k); };
+  const form = () => document.getElementById('composer-text')?.closest('form');
+  const size = (n) => n < 1000 ? n + ' B' : n < 1e6 ? (n / 1e3).toFixed(n < 1e4 ? 1 : 0) + ' KB' : (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' MB';
+  function draw() {
+    const f = form(); if (!f) return;
+    let box = f.querySelector('[data-attachments]');
+    const items = list();
+    if (!box) { if (!items.length) return; box = document.createElement('div'); box.dataset.attachments = ''; box.className = 'file-chips draft'; f.querySelector('.grid').before(box); }
+    let field = f.querySelector('[name=attachments]');
+    if (!field) { field = document.createElement('input'); field.type = 'hidden'; field.name = 'attachments'; f.append(field); }
+    field.value = items.filter((x) => x.line).map((x) => x.line).join('\\n');
+    box.replaceChildren(...items.map((x) => {
+      const c = document.createElement('span'); c.className = 'file-chip'; c.dataset.ui = 'file-chip'; c.title = x.error || x.name; if (x.error) c.dataset.error = '';
+      const top = document.createElement('span'); top.className = 'file-chip-top';
+      if (x.preview) { const i = document.createElement('img'); i.src = x.preview; i.alt = ''; i.className = 'h-14 w-full object-cover'; top.append(i); } else top.textContent = x.line || x.error ? (x.name.split('.').pop() || 'file').slice(0, 5) : '…';
+      const name = document.createElement('span'); name.className = 'file-chip-name'; name.textContent = x.name;
+      const note = document.createElement('span'); note.className = 'file-chip-note'; note.textContent = x.error || x.note || size(x.bytes);
+      const drop = document.createElement('button'); drop.type = 'button'; drop.className = 'file-chip-x'; drop.textContent = '✕'; drop.setAttribute('aria-label', 'Remove ' + x.name);
+      drop.onclick = () => { x.gone = true; x.onremove?.(); const at = items.indexOf(x); if (at >= 0) items.splice(at, 1); if (x.preview?.startsWith('blob:')) URL.revokeObjectURL(x.preview); draw(); };
+      c.append(top, name, note, drop);
+      if (x.progress !== undefined && !x.line) { const p = document.createElement('span'); p.className = 'file-chip-bar'; p.style.transform = 'scaleX(' + x.progress + ')'; c.append(p); }
+      return c;
+    }));
+    if (!items.length) box.remove();
   }
-  Ultimate.actions.attach = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.onchange = () => [...i.files].forEach(send); i.click(); };
-  document.addEventListener('paste', (e) => { if (e.target.id !== 'composer-text') return; const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); fs.forEach(send); } });
+  const base64 = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
+  async function add(file) {
+    const item = { name: file.name || 'pasted.png', bytes: file.size }; const items = list(); items.push(item);
+    if (/^image\\/(png|jpeg|gif|webp)$/.test(file.type)) item.preview = URL.createObjectURL(file);
+    const claim = uploads.find((u) => u.test(file));
+    item.done = (async () => {
+      try {
+        if (claim) { draw(); await claim.add(file, item, draw); return; }
+        const video = /\\.(mp4|mov|m4v|webm)$/i.test(item.name), PIECE = 4 * 1024 * 1024;
+        if (file.size > (video ? 256 : 8) * 1024 * 1024) throw new Error(video ? 'Videos up to 256 MB attach' : 'Files up to 8 MB attach');
+        draw();
+        if (file.size > PIECE) {
+          let id, stop = new AbortController();
+          const send = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: path.endsWith('cancel') ? undefined : stop.signal }).then((r) => r.status === 204 ? {} : r.json());
+          item.onremove = () => { stop.abort(); if (id) send('/api/attach-cancel', { id }); };
+          for (let offset = 0; offset < file.size; offset += PIECE) {
+            const j = await send('/api/attach-part', { id, name: item.name, type: file.type, size: file.size, offset, data: await base64(file.slice(offset, offset + PIECE)) });
+            if (j.error) { if (id) send('/api/attach-cancel', { id }); throw new Error(j.error); }
+            id = j.id ?? id; if (j.line) item.line = j.line;
+            item.progress = Math.min(1, (offset + PIECE) / file.size); item.note = j.line ? undefined : 'Uploading… ' + Math.round(100 * item.progress) + '%'; draw();
+          }
+          item.onremove = undefined; return;
+        }
+        const res = await fetch('/api/attach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: item.name, type: file.type, data: await base64(file) }) });
+        const j = await res.json().catch(() => ({})); if (!j.line) throw new Error(j.error || 'Attaching failed');
+        item.line = j.line;
+      } catch (err) { item.error = err.message || String(err); }
+      finally { draw(); }
+    })();
+    document.getElementById('composer-text')?.focus();
+    return item.done;
+  }
+  Ultimate.attach = add; Ultimate.base64 = base64;
+  Ultimate.actions.attach = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.onchange = () => [...i.files].forEach(add); i.click(); };
+  Ultimate.onPatch((el) => { if (el?.querySelector?.('#composer-text') || !document.contains(el)) draw(); });
+  document.addEventListener('paste', (e) => { if (e.target.id !== 'composer-text') return; const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); fs.forEach(add); } });
   document.addEventListener('dragover', (e) => { if (e.target.closest?.('.composer')) e.preventDefault(); });
-  document.addEventListener('drop', (e) => { if (!e.target.closest?.('.composer')) return; e.preventDefault(); [...e.dataTransfer.files].forEach(send); });
+  document.addEventListener('drop', (e) => { if (!e.target.closest?.('.composer')) return; e.preventDefault(); [...e.dataTransfer.files].forEach(add); });
+  // A send waits for uploads still running, then takes the chips with it.
+  document.addEventListener('submit', (e) => {
+    const f = e.target; if (!f.querySelector?.('#composer-text')) return;
+    const items = list();
+    if (items.some((x) => !x.line && !x.error)) { e.preventDefault(); e.stopImmediatePropagation(); Promise.all(items.map((x) => x.done)).then(() => form()?.requestSubmit()); return; }
+    setTimeout(() => { items.forEach((x) => { if (x.preview?.startsWith('blob:')) URL.revokeObjectURL(x.preview); }); items.length = 0; const field = f.querySelector('[name=attachments]'); if (field) field.value = ''; draw(); }, 0);
+  }, true);
 })();")
+(defcss ".file-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;white-space:normal}.file-chips.draft{margin:0;padding:10px 12px 0}
+.file-chip{position:relative;display:flex;flex-direction:column;width:112px;padding:4px;border:1px solid var(--border);border-radius:6px;background:color-mix(in oklch,var(--muted) 40%,transparent);overflow:hidden}
+.file-chip[data-gone]{opacity:.6}.file-chip[data-error]{border-color:var(--destructive)}
+.file-chip-top{display:flex;height:56px;align-items:center;justify-content:center;color:var(--muted-foreground);font:12px var(--font-mono)}.file-chip-top a,.file-chip-top img{display:block;width:100%;height:56px;object-fit:cover;object-position:top;border-radius:3px}
+.file-chip-name,.file-chip-note{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;font-size:12px;line-height:16px}.file-chip-note{font-size:11px;color:var(--muted-foreground)}
+.file-chip-x{position:absolute;top:2px;right:2px;width:20px;height:20px;border:0;border-radius:4px;background:var(--card);color:var(--foreground);font-size:11px;cursor:pointer}
+.file-chip-bar{position:absolute;left:4px;right:4px;bottom:2px;height:2px;background:var(--brand);transform-origin:left}
+.tool-images{display:flex;flex-wrap:wrap;gap:8px;padding:8px 10px;border-top:1px solid var(--border)}.tool-images img{display:block;max-width:100%;max-height:320px;border:1px solid var(--border);border-radius:4px}")

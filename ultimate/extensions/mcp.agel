@@ -321,8 +321,17 @@ exit 0")
 (def mcp-result-text (fn (msg)
   (if (has-key? msg "error") (list (cat "MCP error: " (text-of (get-or (get msg "error") "message" "unknown"))) #t)
       (let ((r (get-or msg "result" (dict))))
-        (list (unlines (map-list (fn (c) (if (= (get-or c "type" "") "text") (get c "text") (json-emit c))) (get-or r "content" nil)))
-              (get-or r "isError" #f))))))
+        (let ((parts (map-list mcp-part (or2 (get-or r "content" nil) nil))))
+          (list (unlines (filter some? (map-list car parts))) (get-or r "isError" #f) (filter some? (map-list second parts))))))))
+
+; One content item as (text image-name): an image is kept for the model to see.
+(def mcp-part (fn (c)
+  (let ((type (get-or c "type" "")))
+    (if (= type "text") (list (text-of (get-or c "text" "")) nil)
+        (if (if (= type "image") (= (type-of (get-or c "data" nil)) 'string) #f)
+            (let ((r (keep-image-base64 (get c "data"))))
+              (list (if (get r 'name) (if (= (get r 'note) "") nil (get r 'note)) (str (list "[an image the server sent could not be shown: " (get r 'error) "]"))) (get r 'name)))
+            (list (json-emit c) nil))))))
 
 (def mcp-schema (fn (t) (json-emit (get-or t "inputSchema" (dict "type" "object")))))
 ; tools whose names a regex matches, or (error text): grep -E, any case

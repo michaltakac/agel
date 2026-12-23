@@ -124,7 +124,7 @@ expect "$(curl -s "$url/ext.css")" '.ext-row' "ext.css"
 
 post /api/attach '{"name": "note.txt", "data": "aGVsbG8gZnJvbSB0aGUgcGFnZQ=="}'
 path=$(sed -n 's/.*"path": *"\([^"]*\)".*/\1/p' "$work/last-post")
-[ "$(cat "$work/project/$path")" = "hello from the page" ] || fail "attachment ($path)"
+[ "$(cat "$path")" = "hello from the page" ] || fail "attachment ($path)"
 
 post /api/secret-set '{"name": "EXT_TEST_SECRET", "value": "s3cret-value"}'
 grep -q s3cret-value "$work/user/secrets.json" || fail "secret not saved"

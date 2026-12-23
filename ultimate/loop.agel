@@ -81,7 +81,7 @@
 
 (def finish-tool (fn (c call name result start)
   (fire 'tool-end (list c (car call) name result))
-  (add-entry c 'tool (list (car call) name (car result) (second result)))
+  (add-entry c 'tool (append (list (car call) name (car result) (second result)) (if (empty? (third result)) nil (list (third result)))))
   (def *tool-us* (+ *tool-us* (- (clock/us) start)))
   result))
 

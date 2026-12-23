@@ -200,7 +200,7 @@
 ; ---- the follow-up queue and Stop
 
 ; A queued follow-up is its text, or (text sender-line) when a person sent it.
-(defrecord 'queue-input (fn (args) (update-conv (car args) 'queued (fn (q) (append q (list (if (third args) (list (second args) (third args)) (second args))))))))
+(defrecord 'queue-input (fn (args) (update-conv (car args) 'queued (fn (q) (append q (list (if (if (third args) #t (fourth args)) (cdr args) (second args))))))))
 (defrecord 'dequeue (fn (args) (update-conv (car args) 'queued cdr)))
 
 (def busy? (fn (c) (if (in-flight? c) #t (has-work? c))))
@@ -217,7 +217,7 @@
                     (let ((q (car (conv-field c 'queued))))
                       (commit (list 'dequeue c))
                       (if (= (type-of q) 'list)
-                          (begin (def *forced-sender* (second q)) (input c (car q)) (def *forced-sender* nil))
+                          (begin (def *forced-sender* (second q)) (input-with (third q) (fn () (input c (car q)))) (def *forced-sender* nil))
                           (input c q)))
                     nil))
         (conv-ids))))

@@ -1,0 +1,4 @@
+; Replies for tests/models.sh: two subagents that run on their own models.
+(ultimate
+  "```call\n(subagent \"quick\" \"Say hi.\")\n(subagent \"calm\" \"Say hi.\")\n```"
+  "Both answered.")

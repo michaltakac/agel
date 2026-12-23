@@ -23,7 +23,7 @@
 
 (def adhoc-base "You were made for one task: do what your brief asks, and only that. Read the code and the repository instructions it touches first. Never delegate or push. Report problems instead of working around them. Answer with conclusions and their evidence (`path:line`, commands with their output), not dumps; say what you could not confirm.")
 
-(def start-keys '("agent" "task" "background" "fork" "isolate" "label" "family" "model" "thinking" "tools" "instructions"))
+(def start-keys '("agent" "task" "background" "fork" "isolate" "label" "family" "model" "thinking" "tools" "instructions" "images"))
 (def start-fail (fn (text) (signal 'subagent/start text)))
 (def kv-text (fn (kv k) (let ((v (get-or kv k nil))) (if (nil? v) nil (let ((t (text/trim (text-of v)))) (if (= t "") nil t))))))
 
@@ -85,7 +85,8 @@
           (start-fail (str (list agent " brings its own instructions and tools: keep agent, leave out instructions and tools, and put the brief in task"))) nil)
       (let ((key (say (list "subagent:" call))))
         (if (has-key? (st 'memos) key) (start-answer caller (get (st 'memos) key) kv)
-            (let ((refusal (if agent (start-refusal caller (list agent)) nil)) (runs (start-runs kv))
+            (let ((images (forwarded-images caller (get-or kv "images" nil))))
+            (let ((refusal (if agent (start-refusal caller (list agent) images) nil)) (runs (start-runs kv))
                   (def* (if agent nil (adhoc-definition caller kv (adhoc-name label))))
                   (history (if (= (get-or kv "fork" #f) #t) (fork-history caller) nil)))
               (if (if refusal (not (if (= iso "none") (starts-with? refusal "an isolated") #f)) #f) (start-fail refusal) nil)
@@ -94,9 +95,9 @@
                 (if def* (commit (list 'adhoc-agent name def*)) nil)
                 (let ((child (memo key (fn ()
                                (start-child-with caller name task
-                                 (dict 'isolate isolate
+                                 (dict 'isolate isolate 'images images
                                        'setup (fn (id) (apply-start! caller id label agent runs history))))))))
-                  (start-answer caller child kv))))))))))
+                  (start-answer caller child kv)))))))))))
 
 (def apply-start! (fn (caller id label agent runs history)
   (let ((mkey (cat "model:" (int->text id))) (fkey (cat "family:" (int->text id))) (ekey (cat "effort:" (int->text id))))

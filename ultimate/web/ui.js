@@ -242,7 +242,7 @@
       e.preventDefault();
       const f = t.closest("form"); const mode = f.querySelector("[name=mode]");
       if (mode) mode.value = e.altKey ? "followUp" : "steer";
-      if (t.value.trim()) f.requestSubmit();
+      if (t.value.trim() || f.querySelector("[data-attachments]")) f.requestSubmit();
       return;
     }
     const keys = JSON.parse($("#keys")?.textContent || "{}");

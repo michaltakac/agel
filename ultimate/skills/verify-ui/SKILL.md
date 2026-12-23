@@ -17,7 +17,8 @@ Never claim a UI change works without an image of it.
 
 ## How
 
-- `(screenshot url)` for a still image; `(screenshot url 390 844)` for a phone.
+- `(screenshot url)` for a still image you see; `(screenshot url width 390 height 844)` for a phone, and
+  `selector "…"`, `fullPage #t`, `theme dark` as you need them.
 - `(browser url step…)` drives a fresh headless page and answers each step plus a screenshot:
   - `("snapshot")` lists the controls by kind, label and row; act on one with `("act" "Model and thinking")`.
   - `("until" "document.querySelector('[data-popover=limits]')")` waits on state; never a guessed sleep.

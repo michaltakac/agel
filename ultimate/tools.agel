@@ -68,19 +68,24 @@
 
 ; ---- read
 
-(deftool "read" #t "- (read path [offset limit]): a file's text from line offset (1-based), up to limit lines (2000)."
+(deftool "read" #t "- (read path [offset limit]): a file's text from line offset (1-based), up to limit lines (2000). A PNG, JPEG, GIF or WebP comes back as an image you see."
   (fn (ctx args)
     (if (any? (fn (s) (starts-with? (lower-ascii (arg-text args 0 "read")) s)) '("http://" "https://"))
         (fail (str (list "read takes a file path; fetch the page with (fetch \"" (car args) "\")")))
     (let ((path (resolve-path ctx (arg-text args 0 "read")))
           (offset (max2 1 (or2 (second args) 1))) (limit (or2 (third args) 2000)))
-      (let ((text (fs/read path)))
+      (let ((text (if (image-file? path) (if (fs/exists? path) "" nil) (fs/read path))))
         (if (nil? text) (fail (cat "No such file: " path))
+        (if (image-file? path) (read-image path)
             (let ((all (lines text)))
               (let ((shown (take (drop all (- offset 1)) limit)) (after (- (count all) (+ offset limit -1))))
                 (ok (clip (cat (unlines shown)
                                (if (< 0 after) (say (list "\n[" after " more lines; read again with offset " (+ offset limit) "]")) ""))
-                          51200))))))))))
+                          51200)))))))))))
+(def read-image (fn (path)
+  (let ((r (keep-image path)))
+    (if (nil? (get r 'name)) (fail (say (list path ": " (get r 'error))))
+        (ok-images (str (list "Read image file [" (image-type (get r 'name)) "]" (if (= (get r 'note) "") "" "\n") (get r 'note))) (list (get r 'name)))))))
 
 ; ---- write
 
@@ -224,16 +229,25 @@
     (ok (clip (if (= (type-of value) 'string) value (agel/print value)) 51200)))))
 
 ;; one step: run the script; answer, fail, or start the next call
+; (defcodemode-end (fn (call) text)): what a finished script's answer adds
+; (classify's usage line). *codemode-call* is the running script's call id.
+(def *codemode-call* nil)
+(def *codemode-ends* nil)
+(def defcodemode-end (fn (f) (def *codemode-ends* (append *codemode-ends* (list (owned f))))))
+(def codemode-end (fn (ctx answer)
+  (list (cat (car answer) (str (map-list (fn (f) (f (get ctx 'call))) (live-fns *codemode-ends*)))) (second answer))))
+
 (def codemode-step (fn (ctx source results)
   (def *codemode-now* ctx)
+  (def *codemode-call* (get ctx 'call))
   (let ((r (codemode-run source results)))
-    (if (get r 'ok) (begin (codemode-stored! (get ctx 'conv) (get r 'writes)) (codemode-value r))
+    (if (get r 'ok) (begin (codemode-stored! (get ctx 'conv) (get r 'writes)) (codemode-end ctx (codemode-value r)))
         (if (= (text-of (get r 'kind)) "codemode/tool")
             (if (< 199 (count results)) (fail "codemode: more than 200 tool calls in one script")
                 (let ((called (begin (codemode-asked! (get ctx 'call) (get r 'message)) (codemode-call (assoc ctx 'done results) (get r 'message)))))
                   (if (pending? called) (list 'waiting (second called) results)
                       (codemode-step ctx source (append results (list called))))))
-            (fail (say (list (get r 'kind) ": " (get r 'message)))))))))
+            (codemode-end ctx (fail (say (list (get r 'kind) ": " (get r 'message))))))))))
 
 ;; the tool's operation: steps until the script answers, polling each
 ;; asynchronous call it waits on

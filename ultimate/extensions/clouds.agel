@@ -189,7 +189,7 @@
                     (if (third keys) (list (cat "x-amz-security-token: " (third keys))) nil))))))))
 (def bedrock-body (fn (c system prompt id)
   (json-emit (dict "system" (list (dict "text" system))
-                   "messages" (list (dict "role" "user" "content" (list (dict "text" prompt))))
+                   "messages" (list (dict "role" "user" "content" (bedrock-content c prompt)))
                    "inferenceConfig" (dict "maxTokens" (cloud-max-tokens bedrock-catalog id))))))
 ; Model ids hold ':' (anthropic.claude-haiku-4-5-20251001-v1:0), which the
 ; path takes percent-encoded.
@@ -267,7 +267,7 @@
 (def vertex-body (fn (c system prompt id) (gemini-body c system prompt (cloud-max-tokens vertex-catalog id))))
 (def gemini-body (fn (c system prompt max)
   (json-emit (dict "systemInstruction" (dict "parts" (list (dict "text" system)))
-                   "contents" (list (dict "role" "user" "parts" (list (dict "text" prompt))))
+                   "contents" (list (dict "role" "user" "parts" (gemini-parts c prompt)))
                    "generationConfig" (fields (dict "maxOutputTokens" max) (vertex-thinking (conv-effort c)))))))
 (def vertex-event (fn (id) (gemini-event "Vertex AI" (cdr (cdr (or2 (catalog-row vertex-catalog id) (list id id 0 0 0 0 8192)))))))
 (def gemini-event (fn (label prices)

@@ -1,0 +1,20 @@
+; Replies for tests/threads.sh (the scripted provider): main and its threads
+; run on the same agent, so they take these in turn.
+(ultimate
+  "Main answer: the cache is per process."
+  "@saw:Main answer: the cache is per process."
+  "```call\n(remember ((add \"shared-cache\" decision \"The cache becomes shared\" \"Decided in a thread.\")))\n(branch \"Build the shared cache.\" \"Shared cache\")\n```"
+  "Started it."
+  "The thread heard its branch."
+  "```call\n(branch \"Do it slowly.\" \"Slow one\")\n```"
+  "It runs; close me."
+  "Main heard the slow branch."
+  "@saw:How does the cache work?"
+  "Noted.")
+(coordinator
+  "Built the shared cache."
+  "```call\n(bash \"while [ ! -e go ]; do sleep 0.2; done; echo went\")\n```"
+  "Went slowly.")
+(summary
+  "{\"summary\": \"The cache was explained.\", \"feature\": \"Cache\"}"
+  "{}" "{}" "{}" "{}" "{}" "{}" "{}" "{}" "{}" "{}" "{}" "{}")
