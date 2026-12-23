@@ -14,6 +14,7 @@
 (check "no other program's names" (contains? (program-refusal "tally" (cat tally " (def tally/x (fn () (other/act 1)))")) "may not use other/act") #t)
 (check "division and text words are allowed" (program-refusal "tally" (cat tally " (def tally/x (fn (a) (/ (count (text/split a \" \")) 2)))")) nil)
 (check "all three parts" (contains? (program-refusal "tally" "(def tally/start 0)") "does not define tally/view") #t)
+(check "a start that asks what time it is is told where to ask" (contains? (program-refusal "tally" (text/replace-all tally "start 0" "start (dict 'day (day-of now))")) "compare it with (day-of now)") #t)
 (check "a slug" (some? (program-refusal "Tally!" tally)) #t)
 (check "a view that is not nodes" (contains? (program-trial "tally" (text/replace-all tally "'title" "'script") tally-checks 0) "not a node") #t)
 (def loops (text/replace-all tally "(if (= event 'add) (+ n 1) 0)" "(tally/act n event value now)"))
