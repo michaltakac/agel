@@ -71,7 +71,7 @@ page_has '/?conversation=2' 'data-late-answer'
 
 # ---- compact
 say_to 2 "Compact yourself."
-wait_for '"After compacting."' "$j"
+wait_for ' 2 assistant "SUMMARYWORD of everything."' "$j"
 injournal 'compaction 2 [0-9]* "SUMMARYWORD of everything."' "the summary"
 injournal 'You compacted your context' "the reminder after it"
 

@@ -75,7 +75,7 @@
   (let ((log (with-handler (* p) nil (agel/read (or2 (fs/read (path-join *home* "changes.agel")) "")))))
     (let ((r (last (filter (fn (r) (= (second r) 'core)) log)))) (if (if r (= (fourth r) 'swapped) #f) (text-of (fifth r)) nil)))))
 (on 'pages (fn (id)
-  (if (if (starts-with? (or2 (option "--swap-note") "") "Build changed") (< (- (clock/ms) *booted-at*) 30000) #f)
+  (if (if (starts-with? (or2 (option "--swap-note") "") "Build changed") (< (- (clock/ms) *booted-at*) 120000) #f)
       (let ((page (get *pages* id)) (what (last-core-change)))
         (if page (net/send (get page 'conn) (patch "toast" "" (str (list "Restarted · gen " (generation) (if (if what (not (= what "")) #f) (cat " · " (cut what 160)) ""))))) nil))
       nil)))

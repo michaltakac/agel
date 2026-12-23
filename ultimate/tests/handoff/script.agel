@@ -22,7 +22,6 @@
   "Late answer noted."
   "```call\n(compact)\n```"
   "SUMMARYWORD of everything."
-  "After compacting."
   "Noted." "Noted.")
 (coordinator
   "@saw:how-tests-run"

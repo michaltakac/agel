@@ -18,7 +18,8 @@ fresh() { rm -rf "$work/home"; git -C "$p" worktree prune; git -C "$p" branch -q
 git init -q --bare -b main "$work/origin.git"
 mkdir -p "$p/docs"
 echo notes > "$p/docs/kept.md"
-printf 'Read `docs/kept.md` and [the guide](docs/gone.md).\n' > "$p/AGENTS.md"
+printf 'Read `docs/kept.md` and [the guide](docs/gone.md), later `docs/planned.md`.\n' > "$p/AGENTS.md"
+mkdir -p "$p/.ultimate"; printf '# written later\ndocs/planned.md\n' > "$p/.ultimate/refs-ignore"
 git -C "$p" add -A && git -C "$p" commit -qm docs
 git -C "$p" remote add origin "$work/origin.git" && git -C "$p" push -q origin main
 git clone -q "$work/origin.git" "$work/other"
@@ -47,6 +48,7 @@ for f in remote.txt second.txt a.txt; do [ -f "$p/$f" ] || fail "$f is not on ma
 [ "$(wc -l < "$work/checks" | tr -d ' ')" = 2 ] || fail "the check should run once per attempt"
 has "$out" 'AGENTS.md:1: `docs/gone.md` does not exist' "the stale link"
 hasnt "$out" '`docs/kept.md` does not exist' "a path that exists"
+hasnt "$out" '`docs/planned.md` does not exist' "a path in refs-ignore"
 has "$(cat "$work/removed")" '^ult-[0-9a-f]*-3$' "the landed branch's checkout is freed by the remove template"
 
 # ---- a silent check, and the tester's pass reused
