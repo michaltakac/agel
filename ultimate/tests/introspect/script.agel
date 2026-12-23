@@ -1,0 +1,36 @@
+; Replies for tests/introspect.sh (the scripted provider).
+(ultimate
+  "```call
+(codemode \"(get (system) \\\"provider\\\")\")
+(codemode \"(text/join (map-list (fn (x) (get x \\\"name\\\")) (apis)) \\\",\\\")\")
+(codemode \"(api \\\"catchup\\\")\")
+(codemode \"(get (find-first (fn (x) (= (get x \\\"extension\\\") \\\"debug\\\")) (catalogue)) \\\"tools\\\")\")
+(codemode \"(begin (store \\\"n\\\" (dict \\\"seen\\\" 41)) \\\"stored\\\")\")
+(codemode \"(+ 1 (get (load \\\"n\\\") \\\"seen\\\"))\")
+(codemode \"(begin (store \\\"n\\\" 0) (signal 'x \\\"stop\\\"))\")
+(codemode \"(get (load \\\"n\\\") \\\"seen\\\")\")
+(subagent \"scout\" \"Say hi.\")
+(read \"missing.txt\")
+```"
+  "```call
+(codemode \"(map-list (fn (r) (list (get r \\\"kind\\\") (get r \\\"name\\\") (get r \\\"ok\\\"))) (trace (dict \\\"conversation\\\" 2 \\\"limit\\\" 500)))\")
+(codemode \"(let ((t (get (last (trace (dict \\\"conversation\\\" 3))) \\\"trace\\\"))) (let ((sub (find-first (fn (r) (= (get r \\\"name\\\") \\\"subagent\\\")) (get (car (trace-tree t)) \\\"children\\\")))) (cat \\\"under subagent: \\\" (get (car (get sub \\\"children\\\")) \\\"caller\\\"))))\")
+(codemode \"(map-list (fn (x) (get x \\\"id\\\")) (conversations-of (dict \\\"after\\\" 1 \\\"limit\\\" 1)))\")
+(codemode \"(map-list (fn (x) (get x \\\"text\\\")) (entries-of 3 (dict \\\"kinds\\\" (list \\\"assistant\\\"))))\")
+(codemode \"(get (car (search-in \\\"Say hi\\\" (dict \\\"conversation\\\" 3))) \\\"excerpt\\\")\")
+(codemode \"(map-list (fn (x) (get x \\\"event\\\")) (events (dict \\\"events\\\" (list \\\"codemode-store\\\"))))\")
+(codemode \"(action \\\"todo-add\\\" (dict \\\"text\\\" \\\"From a script\\\"))\")
+(codemode \"(action \\\"secret-set\\\" (dict \\\"name\\\" \\\"X\\\"))\")
+(codemode \"(begin (tool (list 'bash \\\"echo TOKEN=abcdef0123456789abcdef x\\\")) (tool (list 'read \\\"hello.txt\\\")))\")
+(codemode \"(doc \\\"nothing-here\\\")\")
+```"
+  "Looked around."
+  "```call
+(codemode \"(get (system-in \\\"other\\\") \\\"project\\\")\")
+(codemode \"(map-list (fn (x) (get x \\\"text\\\")) (entries-of 2 (dict \\\"project\\\" \\\"other\\\" \\\"kinds\\\" (list \\\"user\\\"))))\")
+(codemode \"(system-in \\\"nowhere\\\")\")
+```"
+  "Read the other project.")
+(scout "Hi.")
+(summary "{\"line\":\"Read a trace tree\",\"effect\":false}" "{\"line\":\"Added a to-do\",\"effect\":true}" "{\"line\":\"Failed to set a secret\",\"effect\":false}"
+  "{\"line\":\"Printed a word and read hello.txt\",\"effect\":true}")

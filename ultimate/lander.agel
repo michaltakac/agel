@@ -6,12 +6,14 @@
 ; then queues a submission. The lander runs no model. For each submission it:
 ;   1. resets its detached checkout (<home>/lander) to the target's tip,
 ;   2. merges the submitted tip with a merge commit (a conflict fails it
-;      with the paths),
-;   3. runs the settings' lander checks in order (a failure reruns once;
-;      passing then counts as flaky),
-;   4. fast-forwards the target (merge --ff-only where it is checked out,
-;      update-ref otherwise), retrying from step 1 if the target moved,
-;   5. reports: a landing concludes the branch and wakes its starter; a
+;      with the paths); with lander.push the remote's branch is fetched
+;      and merged first when it is ahead,
+;   3. runs the settings' lander checks in order, reusing a recorded pass
+;      for the same tree; one that fails, hangs or falls silent fails it,
+;   4. fast-forwards the target under the landing lock (merge --ff-only
+;      where it is checked out, update-ref otherwise), retrying from step 1
+;      if the target moved; pushes, integrating once more on a rejection,
+;   5. reports, with the stale references the landing touched: a landing concludes the branch and wakes its starter; a
 ;      failure wakes the branch to fix it and submit again.
 
 (def git (fn (dir args) (proc/run (cons "git" (cons "-C" (cons dir args))) nil nil 300000)))
@@ -23,13 +25,91 @@
 
 (def lander-target (fn () (get-or (setting "lander") "target" "main")))
 
+;; ---- checkouts: where they go and how they are made and removed
+;
+; Settings isolates.worktree.path ("~/trees/{name}"), add and remove
+; replace <home>/worktrees/<id>, `git worktree add` and `git worktree
+; remove`. {name} is ult-<home hash>-<conversation> (ult-lander-<hash> for
+; the lander's), {path} the checkout; add and remove run with sh in the
+; project, five minutes each.
+(def worktree-setting (fn (k) (get-or (get-or (get-or *settings* "isolates" (dict)) "worktree" (dict)) k nil)))
+(def home-hash (fn () (hex-of (text-hash *home*) 8)))
+(def checkout-name (fn (id) (str (list "ult-" (home-hash) "-" id))))
+(def checkout-path (fn (name default)
+  (let ((t (worktree-setting "path")))
+    (if (nil? t) default
+        (let ((p (text/replace-all (if (starts-with? t "~/") (cat (or2 (env/get "HOME") "") (text-slice t 1 (size t))) t) "{name}" name)))
+          (if (if (contains? t "{name}") (starts-with? p "/") #f) p
+              (signal 'git/failed "settings isolates.worktree.path must contain {name} and be an absolute path (or start with ~/)")))))))
+(def run-template (fn (template name dir)
+  (let ((run (proc/run (list "/bin/sh" "-c" (text/replace-all (text/replace-all template "{name}" (sh-quote name)) "{path}" (sh-quote dir))) *project* nil 300000)))
+    (if (if (get run 'timed-out) #f (= (get run 'code) 0)) nil
+        (str (list template (if (get run 'timed-out) " timed out after 5 minutes" "") ": " (setup-tail (cat (get run 'out) (get run 'err)) 1500)))))))
+(def common-dir (fn (dir) (let ((r (git dir (list "rev-parse" "--path-format=absolute" "--git-common-dir")))) (if (= (get r 'code) 0) (text/trim (get r 'out)) nil))))
+(def checkout-of-project? (fn (dir) (if (fs/dir? dir) (let ((c (common-dir dir))) (if c (= c (common-dir *project*)) #f)) #f)))
+;; how: (new branch start), (fresh branch start) which resets a landed
+;; branch, (branch existing) or (detach commit)
+(def add-checkout! (fn (dir name how)
+  (let ((add (worktree-setting "add")) (kind (car how)) (flag (if (= (car how) 'new) "-b" "-B")))
+    (if (nil? add)
+        (git-out *project* (append (list "worktree" "add" "-q")
+                                   (if (= kind 'branch) (list dir (second how)) (if (= kind 'detach) (list "--detach" dir (second how)) (list flag (second how) dir (third how))))))
+        (let ((problem (or2 (run-template add name dir) (if (checkout-of-project? dir) nil (str (list add " left no worktree of this project at " dir))))))
+          (if problem
+              (begin (git *project* (list "worktree" "remove" "--force" dir)) (fs/remove dir) (git *project* (list "worktree" "prune")) (signal 'git/failed problem))
+              (git-out dir (append (list "checkout" "-q")
+                                   (if (= kind 'branch) (list (second how)) (if (= kind 'detach) (list "--detach" (second how)) (list flag (second how) (third how))))))))))))
+;; Only for a checkout without modified or untracked files.
+(def remove-checkout! (fn (dir name)
+  (let ((remove (worktree-setting "remove")))
+    (if (nil? remove) (git-out *project* (list "worktree" "remove" dir))
+        (let ((problem (run-template remove name dir)))
+          (if (if problem #t (checkout-of-project? dir)) (signal 'git/failed (or2 problem (str (list remove " left the worktree at " dir)))) nil))))))
+;; A copied home (a preview) names checkouts of the home it came from; it
+;; never frees those.
+(def own-checkout? (fn (dir) (if (starts-with? dir (cat *home* "/worktrees/")) #t (contains? dir (home-hash)))))
+
+;; Why the project cannot isolate work, as (reason empty?), or nil.
+(def project-isolation (fn ()
+  (if (nil? (common-dir *project*))
+      (list "The project is not a Git repository" (empty? (or2 (fs/list *project*) nil)))
+      (if (not (git-ok? *project* (list "rev-parse" "--verify" "-q" "HEAD")))
+          (list "The project has no commit yet" (empty? (filter (fn (f) (not (= f ".git/"))) (or2 (fs/list *project*) nil))))
+          (if (git-ok? *project* (list "rev-parse" "--verify" "-q" (cat "refs/heads/" (lander-target)))) nil
+              (list (str (list "The project has no branch " (lander-target) " (settings lander.target)")) #f))))))
+;; Makes an empty folder isolatable: git init, then an empty first commit.
+(def setup-git! (fn ()
+  (let ((why (project-isolation)))
+    (if (nil? why) "The project already has Git and a first commit."
+        (if (not (second why)) (cat (car why) ". A folder with files needs its first commit judged: ask @ultimate to make it.")
+            (begin
+              (if (nil? (common-dir *project*)) (git-out *project* (list "init" "-q" "-b" (lander-target))) nil)
+              (git-out *project* (list "commit" "-q" "--allow-empty" "-m" "Start"))
+              "Git is set up with an empty first commit."))))))
+
 (def open-workspace (fn (c)
-  (let ((dir (str (list *home* "/worktrees/" c))) (branch (say (list "ultimate/" c))) (target (lander-target)))
+  (let ((dir (checkout-path (checkout-name c) (str (list *home* "/worktrees/" c)))) (branch (say (list "ultimate/" c))) (target (lander-target)))
     (let ((base (git-out *project* (list "rev-parse" target))))
-      (if (fs/dir? dir) nil (git-out *project* (list "worktree" "add" "-q" "-b" branch dir base)))
+      (if (fs/dir? dir) nil (add-checkout! dir (checkout-name c) (list 'new branch base)))
       (commit (list 'workspace c dir branch base target))
       (prepare-workspace c dir)
       dir))))
+
+;; A removed checkout comes back at the same path: on its branch when that
+;; has unlanded commits, else on a fresh branch from the target's tip.
+(def ensure-checkout! (fn (c)
+  (let ((ws (conv-field c 'workspace)))
+    (if (if (nil? ws) #t (fs/dir? (get ws 'dir))) nil
+        (let ((dir (get ws 'dir)) (branch (get ws 'branch)) (target (or2 (get ws 'target) (get ws 'base))))
+          (let ((problem (with-handler (* p) (get p 'message)
+                           (let ((ahead (git *project* (list "rev-list" "--count" (str (list target ".." branch))))))
+                             (git *project* (list "worktree" "prune"))
+                             (add-checkout! dir (checkout-name c)
+                               (if (if (= (get ahead 'code) 0) (not (= (text/trim (get ahead 'out)) "0")) #f) (list 'branch branch)
+                                   (list 'fresh branch (if (git-ok? *project* (list "rev-parse" "--verify" "-q" target)) target (get ws 'base)))))
+                             nil))))
+            (if problem (begin (def *setup-failed* (assoc *setup-failed* c problem)) problem) (prepare-workspace c dir))))))))
+(on 'before-input (fn (c) (ensure-checkout! c)))
 
 ; ---- worktree setup: settings isolates.worktree.setup, shell commands run
 ; in order in a new worktree with ULTIMATE_SOURCE set to the project (two
@@ -50,10 +130,10 @@
     problem)))
 ;; nil when the conversation may use its tools; else why not (a retry runs first)
 (def workspace-blocked (fn (c name)
-  (if (if (has-key? *setup-failed* c) (not (member? name '("ask"))) #f)
+  (if (if (has-key? *setup-failed* c) (not (member? name '("ask" "message"))) #f)
       (let ((ws (conv-field c 'workspace)))
-        (if ws (prepare-workspace c (get ws 'dir)) (begin (def *setup-failed* (dissoc *setup-failed* c)) nil)))
-      nil)))
+        (if ws (if (fs/dir? (get ws 'dir)) (prepare-workspace c (get ws 'dir)) (ensure-checkout! c)) (begin (def *setup-failed* (dissoc *setup-failed* c)) nil)))
+      (if (conv-field c 'workspace) (ensure-checkout! c) nil))))
 
 (def workspace-status (fn (c)
   (let ((ws (conv-field c 'workspace)))
@@ -82,89 +162,163 @@
 
 ; ---- the lander
 
-(def lander-dir (fn () (str (list *home* "/lander"))))
+(def lander-name (fn () (cat "ult-lander-" (home-hash))))
+(def lander-dir (fn () (checkout-path (lander-name) (str (list *home* "/lander")))))
 
-;; A check is a command or (dict "command" c "timeout" seconds); 10 minutes by default.
+;; A check is a command or (dict "command" c "timeout" seconds); 10 minutes
+;; by default. One that prints nothing for 2 minutes is stopped too (its own
+;; timeout caps that as well).
 (def check-command (fn (check) (if (= (type-of check) 'map) (get check "command") check)))
 (def check-ms (fn (check) (if (= (type-of check) 'map) (* 1000 (get-or check "timeout" 600)) 600000)))
-(def run-check (fn (dir check)
-  (let ((run (proc/run (list "/bin/sh" "-c" (check-command check)) dir nil (check-ms check))))
-    (list (if (get run 'timed-out) #f (= (get run 'code) 0))
-          (cat (if (get run 'timed-out) (say (list "(timed out after " (/ (check-ms check) 1000) " s)\n")) "") (clip (cat (get run 'out) (get run 'err)) 4000))))))
-;; An array of checks runs concurrently: one shell starts each in the
-;; background with its own output file and exit code, then waits for all.
-(def run-group (fn (dir checks)
-  (let ((tmp (str (list *home* "/lander-group"))))
-    (fs/mkdir tmp)
-    (let ((script (str (map-list (fn (i) (let ((ch (nth checks i)))
-                                           (str (list "( timeout_s=" (/ (check-ms ch) 1000) "; /bin/sh -c " (sh-quote (check-command ch)) " > " (sh-quote (say (list tmp "/out" i))) " 2>&1; echo $? > " (sh-quote (say (list tmp "/code" i))) " ) &\n"))))
-                                 (range 0 (count checks)))))
-          (limit (fold (fn (m ch) (max2 m (check-ms ch))) 0 checks)))
-      (let ((run (proc/run (list "/bin/sh" "-c" (cat script "wait\n")) dir nil limit)))
-        (map-list (fn (i) (let ((code (text/trim (or2 (fs/read (say (list tmp "/code" i))) ""))) (out (or2 (fs/read (say (list tmp "/out" i))) "")))
-                            (list (= code "0") (cat (if (if (get run 'timed-out) (= code "") #f) "(timed out)\n" "") (clip out 4000)))))
-                  (range 0 (count checks))))))))
-(def check-label (fn (check) (if (= (type-of check) 'list) (text/join (map-list check-command check) " & ") (check-command check))))
-(def run-entry (fn (dir entry)
-  (if (= (type-of entry) 'list)
-      (let ((results (run-group dir entry)))
-        (list (all? car results) (unlines (map-list second (filter (fn (r) (not (car r))) results)))))
-      (run-check dir entry))))
+(def silence-ms (fn (check) (min2 (check-ms check) (or2 (text->int (or2 (env/get "ULTIMATE_LANDER_SILENCE_MS") "")) 120000))))
+(def check-spawn (fn (dir check)
+  (let ((now (clock/ms))) (dict 'check check 'h (proc/spawn (list "/bin/sh" "-c" (check-command check)) dir nil) 'out "" 'start now 'heard now 'code nil))))
+(def check-look (fn (r)
+  (if (some? (get r 'code)) r
+      (let ((chunk (proc/read (get r 'h))) (now (clock/ms)))
+        (let ((new (cat (get chunk 'out) (get chunk 'err))))
+          (let ((r (fields r (list 'out (cat (get r 'out) new) 'heard (if (= new "") (get r 'heard) now)))) (code (proc/status (get r 'h))))
+            (let ((over (if (some? code) nil
+                            (if (< (check-ms (get r 'check)) (- now (get r 'start))) (say (list "(timed out after " (/ (check-ms (get r 'check)) 1000) " s)"))
+                                (if (< (silence-ms (get r 'check)) (- now (get r 'heard))) (say (list "(stopped: no output for " (/ (silence-ms (get r 'check)) 1000) " s)")) nil)))))
+              (if (if (nil? code) (nil? over) #f) r
+                  (begin (if over (proc/kill (get r 'h)) nil)
+                         (let ((rest (proc/read (get r 'h))))
+                           (proc/close (get r 'h))
+                           (fields r (list 'code (if over -1 code) 'over over 'out (cat (get r 'out) (cat (get rest 'out) (get rest 'err)))))))))))))))
+(def checks-wait (fn (rs)
+  (let ((open (filter (fn (r) (nil? (get r 'code))) rs)))
+    (if (empty? open) rs
+        (begin (io/wait (map-list (fn (r) (get r 'h)) open) 250) (checks-wait (map-list check-look rs)))))))
+(def check-output (fn (r)
+  (let ((fails (failing-lines (get r 'out))))
+    (str (list (if (get r 'over) (cat (get r 'over) "\n") "")
+               (if (if (get r 'over) (not (empty? fails)) #f) (str (list "Failed so far:\n" (unlines fails) "\n")) "")
+               (setup-tail (get r 'out) 4000))))))
 
-; Each check: pass, flaky (failed then passed), or the failure's output.
-(def run-checks (fn (dir checks acc)
-  (if (empty? checks) (list #t (reverse acc))
-      (let ((first-try (run-entry dir (car checks))) (label (check-label (car checks))))
-        (if (car first-try) (run-checks dir (cdr checks) (cons (cat "passed: " label) acc))
-            (let ((second-try (run-entry dir (car checks))))
-              (if (car second-try) (run-checks dir (cdr checks) (cons (cat "flaky: " label) acc))
-                  (list #f (reverse (cons (str (list "failed: " label "\n" (second second-try))) acc))))))))))
+;; A pass the tester recorded for this exact tree, command and toolchain
+;; counts, when its snapshot descends from the landing's base (a revert can
+;; share an older tree). The lander records its own passes the same way.
+(def check-key (fn (dir cmd)
+  (if (if (ext-on? "tester") (= (git-out dir (list "status" "--porcelain")) "") #f)
+      (say (list (git-out dir (list "rev-parse" "HEAD^{tree}")) " " (text/trim cmd) " " (toolchain dir))) nil)))
+(def cached-pass (fn (dir key base)
+  (let ((hit (if key (get (map-of 'test-cache) key) nil)))
+    (if (if (if hit (some? (third hit)) #f) (git-ok? dir (list "merge-base" "--is-ancestor" base (third hit))) #f) hit nil))))
+(def record-pass! (fn (dir key cmd)
+  (if (if key (= key (check-key dir cmd)) #f)
+      (commit (list 'test-cache key (list "lander" (text/trim cmd) (git-out dir (list "rev-parse" "HEAD")) (clock/epoch-ms)))) nil)))
+
+;; An entry is a check or a list of checks run at once: (ok? lines).
+(def run-entry (fn (dir entry base)
+  (let ((checks (if (= (type-of entry) 'list) entry (list entry))))
+    (let ((keyed (map-list (fn (ch) (let ((k (check-key dir (check-command ch)))) (list ch k (cached-pass dir k base)))) checks)))
+      (let ((ran (checks-wait (map-list (fn (x) (check-spawn dir (car x))) (filter (fn (x) (nil? (third x))) keyed)))))
+        (let ((failed (find-first (fn (r) (not (= (get r 'code) 0))) ran)))
+          (if (nil? failed) (each (fn (x) (if (nil? (third x)) (record-pass! dir (second x) (check-command (car x))) nil)) keyed) nil)
+          (list (nil? failed)
+                (append (map-list (fn (x) (str (list "checked: " (check-command (car x)) " · cached (" (fmt-ago (or2 (fourth (third x)) 0) (clock/epoch-ms) #t) ")"))) (filter (fn (x) (some? (third x))) keyed))
+                        (map-list (fn (r) (if (= (get r 'code) 0) (cat "passed: " (check-command (get r 'check)))
+                                              (str (list "failed: " (check-command (get r 'check)) "\n" (check-output r)))))
+                                  ran)))))))))
+(def run-checks (fn (dir checks acc base)
+  (if (empty? checks) (list #t acc)
+      (let ((r (run-entry dir (car checks) base)))
+        (if (car r) (run-checks dir (cdr checks) (append acc (second r)) base) (list #f (append acc (second r))))))))
 
 (def checked-out-at (fn (target)
   (if (= (with-handler (* p) "" (git-out *project* (list "rev-parse" "--abbrev-ref" "HEAD"))) target) *project* nil)))
 
-(def land-attempt (fn (sub attempt)
+;; ---- the landing lock
+;
+; Comparing and moving the target happens under a lock any program can
+; take: a SQLite BEGIN EXCLUSIVE on ultimate-landing.lock.db in the Git
+; common directory, held by a sqlite3 process, with the holder's pid beside
+; it. After two minutes the landing fails and names it. Without sqlite3 on
+; this machine it goes on unlocked, with a notice.
+(def lock-wait-ms (fn () (or2 (text->int (or2 (env/get "ULTIMATE_LANDING_LOCK_MS") "")) 120000)))
+(def lock-held? (fn (h out until)
+  (let ((ready (io/wait (list h) 250)) (chunk (proc/read h)))
+    (let ((out (cat out (get chunk 'out))))
+      (if (contains? out "held") #t
+          (if (if (some? (proc/status h)) #t (< until (clock/ms))) #f (lock-held? h out until)))))))
+(def with-landing-lock (fn (move)
+  (let ((path (path-join (common-dir *project*) "ultimate-landing.lock")))
+    (let ((h (with-handler (* p) nil (proc/open (list "sqlite3" "-batch" "-bail" (cat path ".db")) nil))))
+      (if (nil? h) (begin (notice! 'warn "Landing without the shared lock: sqlite3 is not installed.") (move))
+          (begin
+            (proc/write h (str (list ".timeout " (lock-wait-ms) "\nBEGIN EXCLUSIVE;\nSELECT 'held';\n")))
+            (if (not (lock-held? h "" (+ (clock/ms) (lock-wait-ms) 5000)))
+                (begin (proc/close h)
+                       (signal 'git/failed (str (list "Another lander (" (or2 (fs/read path) "unknown") ") has held " path ".db for " (/ (lock-wait-ms) 1000) " s; find out why it is stuck (fuser " path ".db names it), then submit again."))))
+                (let ((done (begin (fs/write path (get (proc/run (list "/bin/sh" "-c" "printf '{\"pid\":%s}' $PPID") nil nil 5000) 'out))
+                                   (with-handler (* p) (list 'failed p) (list 'ok (move))))))
+                  (fs/remove path)
+                  (proc/write h "ROLLBACK;\n") (proc/write h nil) (io/wait (list h) 2000) (proc/close h)
+                  (if (= (car done) 'ok) (second done) (signal (get (second done) 'kind) (get (second done) 'message)))))))))))
+
+;; ---- one landing
+(def push-remote (fn () (let ((r (get-or (setting "lander") "push" nil))) (if (if r (not (= r "")) #f) r nil))))
+(def merge-into (fn (dir tip message what)
+  (let ((merge (git dir (list "merge" "--no-edit" "-m" message tip))))
+    (if (= (get merge 'code) 0) nil
+        (let ((paths (with-handler (* p) "" (git-out dir (list "diff" "--name-only" "--diff-filter=U")))))
+          (git dir (list "merge" "--abort"))
+          (str (list "Merge conflict" what " in:\n" paths)))))))
+;; The remote's branch, fetched, when the target lacks it and the tip does too.
+(def remote-ahead (fn (dir target base tip)
+  (if (nil? (push-remote)) nil
+      (if (not (git-ok? *project* (list "fetch" "-q" (push-remote) (cat "refs/heads/" target)))) nil
+          (let ((sha (git-out *project* (list "rev-parse" "FETCH_HEAD"))))
+            (if (if (git-ok? *project* (list "merge-base" "--is-ancestor" sha base)) #t (git-ok? *project* (list "merge-base" "--is-ancestor" sha tip))) nil sha))))))
+
+;; repush: a push was rejected once, so this attempt merges the remote's
+;; new commits onto what already landed; it holds the base before that.
+(def land-attempt (fn (sub attempt repush)
   (let ((dir (lander-dir)) (target (get sub 'target)) (tip (get sub 'tip)) (c (get sub 'conv)))
-    (if (fs/dir? dir) nil (git-out *project* (list "worktree" "add" "-q" "--detach" dir target)))
+    (if (fs/dir? dir) nil (add-checkout! dir (lander-name) (list 'detach target)))
     (let ((base (git-out *project* (list "rev-parse" target))))
       (git-out dir (list "checkout" "-q" "--detach" base))
       (git-out dir (list "reset" "-q" "--hard" base))
-      (let ((merge (git dir (list "merge" "--no-edit" "-m"
-                                  (say (list "Merge " (text-slice tip 0 7) " from #" c " into " target
-                                             "\n\nUltimate-Conversation: " c))
-                                  tip))))
-        (if (not (= (get merge 'code) 0))
-            (let ((paths (with-handler (* p) "" (git-out dir (list "diff" "--name-only" "--diff-filter=U")))))
-              (git dir (list "merge" "--abort"))
-              (list 'failed (str (list "Merge conflict in:\n" paths
-                                       "\nMerge " target " into your workspace, resolve, verify and submit again."))))
-            (let ((setup (run-setup dir (worktree-setup-commands))))
-             (if setup (list 'failed (cat "The lander's worktree setup failed on the merged result:\n" setup))
-             (let ((checks (run-checks dir (get-or (setting "lander") "checks" nil) nil)))
+      (let ((remote (remote-ahead dir target base tip)))
+        (let ((conflict (or2 (if remote (merge-into dir remote (str (list "Merge " (push-remote) "/" target)) (str (list " with " (push-remote) "/" target))) nil)
+                             (merge-into dir tip (say (list "Merge " (text-slice tip 0 7) " from #" c " into " target "\n\nUltimate-Conversation: " c)) ""))))
+          (if conflict (list 'failed (str (list conflict "\nMerge " target " into your workspace, resolve, verify and submit again.")))
+          (let ((setup (run-setup dir (worktree-setup-commands))))
+            (if setup (list 'failed (cat "The lander's worktree setup failed on the merged result:\n" setup))
+            (let ((checks (run-checks dir (get-or (setting "lander") "checks" nil) nil base)))
               (if (not (car checks)) (list 'failed (cat "A lander check failed:\n" (unlines (second checks))))
-                  (let ((integrated (git-out dir (list "rev-parse" "HEAD"))))
-                    (if (not (= (git-out *project* (list "rev-parse" target)) base))
-                        (if (< attempt 3) (land-attempt sub (+ attempt 1))
-                            (list 'failed "The target kept moving; submit again."))
-                        (let ((at (checked-out-at target)))
-                          (if at (git-out at (list "merge" "-q" "--ff-only" integrated))
-                              (git-out *project* (list "update-ref" (cat "refs/heads/" target) integrated base)))
-                          (list 'landed (str (list "Landed " (text-slice integrated 0 7) " on " target (push-target target) "\n"
-                                                   (unlines (second checks)))))))))))))))))
-)
-;; settings lander.push names the remote; never forced. A rejected push
-;; leaves the landing in place and says so.
+                  (land-move sub attempt repush dir base (second checks)))))))))))))
+;; The checks passed: move the target, push, and say what landed.
+(def land-move (fn (sub attempt repush dir base checked)
+  (let ((target (get sub 'target)) (integrated (git-out dir (list "rev-parse" "HEAD"))))
+    (let ((moved (with-landing-lock (fn ()
+                   (if (not (= (git-out *project* (list "rev-parse" target)) base)) #f
+                       (let ((at (checked-out-at target)))
+                         (if at (git-out at (list "merge" "-q" "--ff-only" integrated))
+                             (git-out *project* (list "update-ref" (cat "refs/heads/" target) integrated base)))
+                         #t))))))
+      (if (not moved)
+          (if (< attempt 3) (land-attempt sub (+ attempt 1) repush) (list 'failed "The target kept moving; submit again."))
+          (let ((push (push-target target)) (from (or2 repush base)))
+            (if (if (= (car push) 'rejected) (not repush) #f) (land-attempt sub 1 base)
+                (let ((changed (lines (git-out *project* (list "diff" "--name-only" (str (list from ".." integrated)))))))
+                  (list 'landed (str (list "Landed " (text-slice integrated 0 7) " on " target (second push)
+                                           (if (core-landing? changed) " · Restarts the host" "") "\n"
+                                           (unlines (append checked (stale-ref-lines dir changed)))))
+                        changed)))))))))
+;; settings lander.push names the remote; never forced. (state note)
 (def push-target (fn (target)
-  (let ((remote (get-or (setting "lander") "push" nil)))
-    (if (if remote (not (= remote "")) #f)
+  (let ((remote (push-remote)))
+    (if (nil? remote) (list 'none "")
         (let ((run (git *project* (list "push" remote (str (list "refs/heads/" target ":refs/heads/" target))))))
-          (if (= (get run 'code) 0) (say (list " · pushed to " remote))
-              (say (list " · not pushed to " remote ": " (clip (text/trim (cat (get run 'out) (get run 'err))) 400)))))
-        ""))))
+          (if (= (get run 'code) 0) (list 'pushed (say (list " · pushed to " remote)))
+              (let ((why (text/trim (cat (get run 'out) (get run 'err)))))
+                (list (if (contains? why "rejected") 'rejected 'failed) (say (list " · not pushed to " remote ": " (clip why 400)))))))))))
 (def land (fn (id)
   (let ((sub (get (st 'subs) id)))
     (let ((outcome (with-handler (* problem) (list 'failed (cat "The lander stopped: " (get problem 'message)))
-                     (land-attempt sub 1)))
+                     (land-attempt sub 1 nil)))
           (c (get sub 'conv)))
       (commit (list 'landing id (car outcome) (second outcome)))
       (add-entry c 'report (list (say (list "Submission " id ": " (second outcome)))))
@@ -172,10 +326,11 @@
           (let ((starter (conv-field c 'starter)))
             (tally (root-of c) (say (list "#" c " landed " (text-slice (get sub 'tip) 0 7) " on " (get sub 'target)
                                           " · divergence: " (get sub 'divergence))))
-            (commit (list 'status c (if (has-work? c) 'landed-open 'concluded)))
+            (if (has-work? c) (commit (list 'status c 'landed-open)) (begin (commit (list 'status c 'concluded)) (free-checkouts! c)))
             (if (some? starter)
                 (begin (add-entry starter 'report (list (say (list "#" c " landed on " (get sub 'target) ": " (conv-field c 'title)))))
                        (if (conv-field starter 'ready) nil (commit (list 'ready starter #t))))
                 nil))
           (if (conv-field c 'ready) nil (commit (list 'ready c #t))))
+      (if (if (= (car outcome) 'landed) (core-landing? (third outcome)) #f) (landed-core!) nil)
       outcome))))

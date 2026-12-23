@@ -24,3 +24,45 @@
 
 (def conversations (fn ()
   (map-list cdr (filter (fn (rec) (= (second rec) 'conv)) (journal-records)))))
+
+; ---- looking into Ultimate (extensions/codemode.agel answers these)
+
+; Maps print in a form agel/read cannot take back, so they travel as
+; (agel-map k v ...).
+(def journal-encode (fn (x)
+  (let ((t (type-of x)))
+    (if (= t 'map) (cons 'agel-map (fold (fn (acc k) (append acc (list k (journal-encode (get x k))))) nil (map-keys x)))
+        (if (= t 'list) (map-list journal-encode x) x)))))
+(def journal-decode (fn (x)
+  (if (= (type-of x) 'list)
+      (if (if (empty? x) #f (= (car x) 'agel-map)) (decode-pairs (cdr x) (dict)) (map-list journal-decode x))
+      x)))
+(def decode-pairs (fn (kvs m) (if (empty? kvs) m (decode-pairs (cdr (cdr kvs)) (assoc m (car kvs) (journal-decode (car (cdr kvs))))))))
+
+(def ask-ultimate (fn (op args) (journal-decode (car (agel/read (tool (cons 'ultimate:read (cons op (journal-encode args)))))))))
+(def system (fn () (ask-ultimate "system" nil)))
+(def system-in (fn (project) (ask-ultimate "system" (list (dict "project" project)))))
+(def projects (fn () (ask-ultimate "projects" nil)))
+(def ui-state (fn () (ask-ultimate "ui-state" nil)))
+(def extensions (fn () (ask-ultimate "extensions" nil)))
+(def catalogue (fn () (ask-ultimate "catalogue" nil)))
+(def apis (fn () (ask-ultimate "apis" nil)))
+(def api (fn (name) (ask-ultimate "api" (list name))))
+(def trace (fn (opts) (ask-ultimate "trace" (list opts))))
+(def trace-tree (fn (id) (ask-ultimate "trace-tree" (list id))))
+(def task-graph (fn () (ask-ultimate "task-graph" nil)))
+(def models (fn () (ask-ultimate "models" nil)))
+(def agents (fn () (ask-ultimate "agents" nil)))
+(def events (fn (opts) (ask-ultimate "events" (list opts))))
+(def doc (fn (kind) (ask-ultimate "doc" (list kind))))
+(def doc-of (fn (kind id) (ask-ultimate "doc" (list kind id))))
+(def entries-of (fn (id opts) (ask-ultimate "entries" (list id opts))))
+(def search-in (fn (text opts) (ask-ultimate "search" (list text opts))))
+(def conversations-of (fn (opts) (ask-ultimate "conversations" (list opts))))
+(def action (fn (name args) (tool (list 'ultimate:action name (journal-encode args)))))
+
+; Values kept for this conversation's later scripts; a script sees them as
+; they were when it started, and its writes count only if it completes.
+(def *store-writes* nil)
+(def store (fn (key value) (begin (def *store-writes* (append (filter (fn (w) (not (= (car w) key))) *store-writes*) (list (list key (journal-encode value))))) value)))
+(def load (fn (key) (get-or *store* key nil)))

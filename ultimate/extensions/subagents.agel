@@ -1,0 +1,384 @@
+; subagents: agents made on the fly, history forks, standing agents and
+; the Agents tab, as the original's subagents extension has them. The
+; children themselves (start, wait, land, ...) are in forest.agel.
+(defextension "subagents" "Agents made on the fly, history forks, standing agents and the Agents tab's editor." #t)
+
+;; Definitions are read again on every start and save, so an edited file
+;; counts without a restart.
+(def reread-agents! (fn ()
+  (let ((now (discover-agents)))
+    (if (= now *agents*) nil
+        (begin (def *agents* now) (def *settings-gen* (+ *settings-gen* 1)) (repaint!))))))
+
+; ---- agents made on the fly
+;
+; An agent without a definition is kept in the journal under "~label" (a
+; tilde no file can have), its children as (label family model thinking ...).
+
+(defrecord 'adhoc-agent (fn (args) (put-in 'adhoc-agents (car args) (second args))))
+(defrecord 'subagent-run (fn (args) (set-conv (car args) 'run (second args))))
+(def agent-label (fn (name) (if (nil? name) "subagent" (if (starts-with? name "~") (text-after name "~") name))))
+(def child-label (fn (c) (or2 (get-or (or2 (conv-field c 'run) (dict)) "label" nil) (agent-label (conv-field c 'agent)))))
+(def adhoc-child? (fn (c) (starts-with? (or2 (conv-field c 'agent) "") "~")))
+
+(def adhoc-base "You were made for one task: do what your brief asks, and only that. Read the code and the repository instructions it touches first. Never delegate or push. Report problems instead of working around them. Answer with conclusions and their evidence (`path:line`, commands with their output), not dumps; say what you could not confirm.")
+
+(def start-keys '("agent" "task" "background" "fork" "isolate" "label" "family" "model" "thinking" "tools" "instructions"))
+(def start-fail (fn (text) (signal 'subagent/start text)))
+(def kv-text (fn (kv k) (let ((v (get-or kv k nil))) (if (nil? v) nil (let ((t (text/trim (text-of v)))) (if (= t "") nil t))))))
+
+;; A family or model named by the call must have a login here; nothing
+;; falls back. Under the scripted provider only scripted models count.
+(def model-has-login? (fn (m) (if (= *provider* "scripted") (= (model-provider m) "scripted") (provider-ready? (model-provider m)))))
+(def usable-families (fn ()
+  (filter some? (map-list (fn (n) (let ((m (get-or (family-spec n) "model" nil)))
+                                    (if (if (nil? m) #t (= n "default")) (cat n " (parent model)") (if (model-has-login? m) (str (list n " (" m ")")) nil))))
+                          (third (families))))))
+(def need-login (fn (m family)
+  (if (model-has-login? m) m
+      (start-fail (str (list "No login for " m (if family (str (list " (family " family ")")) "") ". Usable families: " (text/join (usable-families) ", ")))))))
+
+;; What the call asks to run on: (family model thinking), nil where it says nothing.
+(def start-runs (fn (kv)
+  (let ((fam (kv-text kv "family")) (pin (kv-text kv "model")) (thinking (kv-text kv "thinking")))
+    (if (if fam (nil? (family-spec fam)) #f) (start-fail (str (list "Unknown family: " fam ". Families: " (text/join (third (families)) ", ")))) nil)
+    (if (if pin (nil? (text/find pin "/" 0)) #f) (start-fail (cat "model must be provider/id, not " pin)) nil)
+    (if (if thinking (not (member? thinking thinking-levels)) #f) (start-fail (cat "thinking must be one of " (text/join thinking-levels ", "))) nil)
+    (let ((model (if pin (need-login (port-ref pin) nil)
+                     (let ((m (if (if fam (not (= fam "default")) #f) (get-or (family-spec fam) "model" nil) nil))) (if m (need-login m fam) nil)))))
+      (list (if pin nil fam) model (or2 thinking (if fam (get-or (family-spec fam) "thinking" nil) nil)))))))
+
+(def adhoc-name (fn (label)
+  (let ((base (cat "~" label)) (taken (map-of 'adhoc-agents)))
+    (if (has-key? taken base) (cat base (cat " " (int->text (+ 1 (count (filter (fn (k) (starts-with? k base)) (map-keys taken))))))) base))))
+(def adhoc-definition (fn (caller kv name)
+  (let ((mine (filter (fn (t) (not (= t "subagent"))) (agent-tools (agent-def (conv-field caller 'agent)))))
+        (asked (if (has-key? kv "tools") (as-list (get kv "tools")) nil)))
+    (let ((lacking (filter (fn (t) (not (member? t mine))) asked)))
+      (if (empty? lacking) nil
+          (start-fail (if (member? "subagent" lacking) "an agent made on the fly never gets subagent"
+                          (str (list name " needs " (text/join lacking ", ") ", which this agent lacks; a child gets only its parent's tools.")))))
+      (let ((tools (if (has-key? kv "tools") asked mine)))
+        (dict "name" name "description" "Made on the fly by subagent start" "source" 'adhoc "path" ""
+              "tools" (if (empty? tools) (list "none") tools) "summaries" #f
+              "isolate" (if (if (member? "edit" tools) #t (member? "write" tools)) "worktree" "none")
+              "instructions" (let ((more (kv-text kv "instructions"))) (if more (str (list adhoc-base "\n\n" more)) adhoc-base))))))))
+
+;; The caller's transcript before the reply that makes this call.
+(def fork-history (fn (caller)
+  (let ((es (conv-field caller 'entries)))
+    (let ((after (take-while (fn (en) (not (= (entry-role en) 'assistant))) es)))
+      (let ((tail (unlines (map-list render-entry (reverse (take es (+ (count after) 1)))))) (whole (transcript caller)))
+        (if (if (ends-with? whole tail) (< (+ (size tail) 1) (size whole)) #f) (text/trim (text-slice whole 0 (- (size whole) (+ (size tail) 1))))
+            (start-fail "No parent history before this call")))))))
+
+(def subagent-start (fn (caller kv call)
+  (with-handler (subagent/start p) (fail (get p 'message))
+    (let ((unknown (find-first (fn (k) (not (member? k start-keys))) (map-keys kv)))
+          (agent (kv-text kv "agent")) (task (kv-text kv "task")) (label (kv-text kv "label")) (iso (kv-text kv "isolate")))
+      (if unknown (start-fail (str (list "start has no " unknown "; it takes " (text/join start-keys ", ")))) nil)
+      (if (nil? task) (start-fail "start requires task") nil)
+      (if (if iso (not (member? iso '("none" "worktree"))) #f) (start-fail "isolate must be none or worktree") nil)
+      (if (if (nil? agent) (nil? label) #f)
+          (start-fail (str (list "Pass agent: one of " (text/join (sort-names (map-keys *agents*)) ", ") "; or, for an agent made on the fly, label with family or model, tools and instructions"))) nil)
+      (if (if agent (if (has-key? kv "tools") #t (has-key? kv "instructions")) #f)
+          (start-fail (str (list agent " brings its own instructions and tools: keep agent, leave out instructions and tools, and put the brief in task"))) nil)
+      (let ((key (say (list "subagent:" call))))
+        (if (has-key? (st 'memos) key) (start-answer caller (get (st 'memos) key) kv)
+            (let ((refusal (if agent (start-refusal caller (list agent)) nil)) (runs (start-runs kv))
+                  (def* (if agent nil (adhoc-definition caller kv (adhoc-name label))))
+                  (history (if (= (get-or kv "fork" #f) #t) (fork-history caller) nil)))
+              (if (if refusal (not (if (= iso "none") (starts-with? refusal "an isolated") #f)) #f) (start-fail refusal) nil)
+              (let ((isolate (or2 iso (if def* (get def* "isolate") (if (wants-worktree? agent) "worktree" "none")))) (name (if agent agent (get def* "name"))))
+                (if (= isolate "worktree") (let ((problem (isolate-problem caller))) (if problem (start-fail (cat problem ": start with isolate \"none\"")) nil)) nil)
+                (if def* (commit (list 'adhoc-agent name def*)) nil)
+                (let ((child (memo key (fn ()
+                               (start-child-with caller name task
+                                 (dict 'isolate isolate
+                                       'setup (fn (id) (apply-start! caller id label agent runs history))))))))
+                  (start-answer caller child kv))))))))))
+
+(def apply-start! (fn (caller id label agent runs history)
+  (let ((mkey (cat "model:" (int->text id))) (fkey (cat "family:" (int->text id))) (ekey (cat "effort:" (int->text id))))
+    (if (second runs) (begin (quiet-choose! mkey (second runs)) (quiet-choose! fkey (car runs)))
+        (begin (if (car runs) (begin (quiet-choose! fkey (car runs)) (quiet-choose! mkey nil)) nil)
+               ; the default family keeps the parent's own model
+               (let ((parents (choice (cat "model:" (int->text caller)) nil))) (if (if (nil? agent) parents #f) (quiet-choose! mkey parents) nil))))
+    (if (third runs) (quiet-choose! ekey (thinking->effort (third runs))) nil)
+    (commit (list 'subagent-run id
+                  (fold (fn (m kv) (if (nil? (second kv)) m (assoc m (car kv) (second kv))))
+                        (if agent (dict "agent" agent) (dict "adhoc" #t))
+                        (list (list "label" (or2 label agent)) (list "model" (conv-model id)) (list "provider" (conv-provider id))
+                              (list "thinking" (let ((ef (conv-effort id))) (if (= ef "") nil ef)))))))
+    (if history (add-entry id 'history (list caller history)) nil))))
+
+(def start-answer (fn (caller child kv)
+  (if (= (get-or kv "background" #f) #t)
+      (begin
+        (if (any? (fn (w) (= (car w) caller)) (conv-field child 'watchers)) nil (if (busy? child) (commit (list 'watch caller child #t)) nil))
+        (ok (say (list "Started subagent #" child " (" (child-label child) ") in the background. Its answer comes to you once, as a report; (subagent message " child " text) steers it, (subagent wait " child ") waits for it."))))
+      (pending (dict 'handle nil 'child child
+                     'poll (fn () (if (busy? child) nil (subagent-answer child (child-label child)))))))))
+
+(defrole 'history (fn (c entry)
+  (let ((p (entry-payload entry)))
+    (str (list "<details class=\"entry internal\" data-history-fork" (attr "id" (say (list "b" (entry-id entry)))) "><summary>⑂ forked with the history of #" (car p) "</summary><pre class=\"mono\" style=\"white-space:pre-wrap;font-size:12px;max-height:24rem;overflow:auto\">" (e (second p)) "</pre></details>")))))
+
+; ---- standing agents: `resident: true` definitions
+;
+; One conversation for each, pinned under Agents as @name
+; (@ultimate is conversation 2 and made by forest.agel). One whose
+; definition is gone, once every file parses, becomes an ordinary row.
+
+(defrecord 'resident (fn (args)
+  (let ((name (car args)) (id (second args)))
+    (if id (put-in 'residents name id)
+        (let ((old (get (map-of 'residents) name)))
+          (set-st 'residents (dissoc (map-of 'residents) name))
+          (if old (set-conv old 'kind 'branch) nil))))))
+(def resident-names (fn () (sort-names (filter (fn (n) (if (= n "ultimate") #f (= (get-or (get *agents* n) "resident" #f) #t))) (map-keys *agents*)))))
+(def standing-title (fn (c) (let ((name (or2 (conv-field c 'agent) "ultimate"))) (or2 (agent-look name "title") (if (= c *standing*) "Ultimate" (cat "@" name))))))
+(def refresh-residents! (fn ()
+  (let ((names (resident-names)) (have (map-of 'residents)))
+    (each (fn (n) (if (has-key? have n) nil
+                      (let ((id (new-conv 'standing n (cat "@" n) *root* nil nil nil)))
+                        (commit (list 'resident n id)))))
+          names)
+    (if (empty? *agent-errors*)
+        (each (fn (n) (if (member? n names) nil (commit (list 'resident n nil)))) (map-keys have))
+        nil))))
+(on 'opened (fn (chapter) (refresh-residents!)))
+
+(def resident-rows (fn (page)
+  (str (map-list (fn (n) (let ((c (get (map-of 'residents) n)))
+                           (let ((s (agent-state c)))
+                             (side-row c (agent-mark n 'md (let ((d (third s))) (if (= d 'working) 'working (if (= d 'waiting) 'waiting 'idle))))
+                                       (str (list "<span data-resident=\"" (e n) "\" class=\"truncate text-[13px] leading-5 font-semibold text-foreground\">" (e (or2 (agent-look n "title") (title-case n))) "</span><span class=\"shrink-0 font-mono text-[10px] text-muted-foreground/70\">@" (e n) "</span>"))
+                                       (str (list "<span class=\"min-w-0 truncate " (get tone-classes (second s)) "\">" (e (car s)) "</span>"))
+                                       (age-span (last-time c)) (= (get page 'view) c)))))
+                 (sort-names (map-keys (map-of 'residents)))))))
+
+; ---- the Agents tab
+;
+; Definitions under the family they run on (each family's model and
+; thinking edit in place), then those that pin a model, then files that
+; do not parse. One opens its config view; Save checks it as discovery
+; does and writes nothing when that fails. Built-ins are never written.
+
+(def agents-scope-dir (fn (scope)
+  (if (= scope "project") (if *trusted* (path-join *project* ".ultimate/agents") nil)
+      (if (= scope "user") (if *user-dir* (path-join *user-dir* "agents") nil) nil))))
+(def def-file (fn (scope name) (let ((d (agents-scope-dir scope))) (if d (path-join d (cat name ".md")) nil))))
+(def def-scopes (fn (name) (filter (fn (s) (let ((f (def-file s name))) (if f (fs/exists? f) #f))) '("user" "project"))))
+
+(def yaml-text (fn (v)
+  (let ((safe (all? (fn (i) (let ((b (text-byte v i))) (if (digit? b) #t (if (if (< 64 (lower-byte b)) (< (lower-byte b) 123) #f) #t (if (< 127 b) #t (member? b '(32 44 45 46 47 95 40 41 59)))))))
+                    (range 0 (size v)))))
+    (if (if safe (if (= v (text/trim v)) (not (member? v '("" "true" "false" "null"))) #f) #f)
+        (if (member? (text-byte v 0) '(45 44)) (json-emit v) v)
+        (json-emit v)))))
+(def yaml-names (fn (xs) (str (list "[" (text/join (map-list yaml-text (or2 xs nil)) ", ") "]"))))
+(def yaml-flag (fn (v) (if v "true" "false")))
+(def frontmatter-text (fn (pairs body)
+  (str (list "---\n" (str (map-list (fn (p) (str (list (car p) ": " (second p) "\n"))) (filter some? pairs))) "---\n" (if (= (text/trim body) "") "" (str (list "\n" (text/trim body) "\n")))))))
+(def serialize-definition (fn (f)
+  (let ((text-field (fn (k) (if (get-or f k nil) (list k (yaml-text (get f k))) nil))))
+    (frontmatter-text
+      (append (list (list "name" (get f "name")) (list "description" (yaml-text (get f "description"))))
+        (list (text-field "model") (text-field "thinking") (text-field "family")
+              (if (empty? (get-or f "tools" nil)) nil (list "tools" (yaml-names (get f "tools"))))
+              (if (empty? (get-or f "denyTools" nil)) nil (list "denyTools" (yaml-names (get f "denyTools"))))
+              (if (has-key? f "skills") (list "skills" (yaml-names (get f "skills"))) nil)
+              (if (= (get-or f "isolate" "none") "worktree") (list "isolate" "worktree") nil)
+              (if (get-or f "resident" #f) (list "resident" "true") nil)
+              (if (get-or f "fast" #f) (list "fast" "true") nil)
+              (if (get-or f "summaries" #t) nil (list "summaries" "false"))
+              (text-field "title") (text-field "icon") (text-field "tint")))
+      (get f "instructions")))))
+
+(def overlay-cannot (fn (base what) (signal 'subagent/define (str (list "An overlay cannot " what ": edit " (get base "path") ", or Duplicate " (get base "name"))))))
+;; The overlay that turns base into f, holding only what differs.
+(def serialize-overlay (fn (base f scope old-added)
+  (let ((differs (fn (k d) (not (= (get-or f k d) (get-or base k d))))))
+    (let ((plain (fn (k) (if (differs k nil) (if (get-or f k nil) (list k (yaml-text (get f k))) (overlay-cannot base (cat "clear the " k))) nil)))
+          (base-tools (get-or base "tools" nil)) (tools (get-or f "tools" nil)) (base-deny (get-or base "denyTools" nil)) (deny (get-or f "denyTools" nil)))
+      (if (if (empty? base-tools) (not (empty? tools)) #f) (overlay-cannot base "limit the tools of a definition that inherits all") nil)
+      (if (if (empty? tools) (not (empty? base-tools)) #f) (overlay-cannot base "make it inherit every tool") nil)
+      (let ((undenied (filter (fn (t) (not (member? t deny))) base-deny)))
+        (if (empty? undenied) nil (overlay-cannot base (str (list "allow " (text/join undenied ", ") " again")))))
+      (let ((denied (filter (fn (t) (not (member? t base-deny))) (dedupe (append deny (filter (fn (t) (not (member? t tools))) base-tools)))))
+            (start (text/trim (get base "instructions"))) (body (text/trim (get f "instructions"))) (heading (if (= scope "user") "## User additions" "## Project additions"))
+            (unpin (if (get-or base "model" nil) (nil? (get-or f "model" nil)) #f)))
+        (if (if unpin (nil? (get-or f "family" nil)) #f) (overlay-cannot base "clear the model without a family") nil)
+        (if (starts-with? body start) nil (overlay-cannot base "change the instructions it starts with"))
+        (let ((rest (text/trim (text-slice body (size start) (size body)))))
+          (frontmatter-text
+            (append
+              (list (list "name" (get f "name"))
+                    (list "addTools" (yaml-names (if (empty? tools) old-added (filter (fn (t) (if (member? t base-tools) #f (not (member? t denied)))) tools)))))
+              (list (plain "description") (if unpin nil (plain "model")) (plain "thinking")
+                    (if unpin (list "family" (yaml-text (get f "family"))) (plain "family"))
+                    (if (differs "isolate" "none") (list "isolate" (get-or f "isolate" "none")) nil)
+                    (if (differs "resident" #f) (list "resident" (yaml-flag (get-or f "resident" #f))) nil)
+                    (if (differs "fast" #f) (list "fast" (yaml-flag (get-or f "fast" #f))) nil)
+                    (if (differs "summaries" #t) (list "summaries" (yaml-flag (get-or f "summaries" #t))) nil)
+                    (if (get-or f "title" nil) (plain "title") nil) (if (get-or f "icon" nil) (plain "icon") nil) (if (get-or f "tint" nil) (plain "tint") nil)
+                    (if (= (get-or f "skills" 'all) (get-or base "skills" 'all)) nil
+                        (if (has-key? f "skills") (list "skills" (yaml-names (get f "skills"))) (overlay-cannot base "give every skill back")))
+                    (if (empty? denied) nil (list "denyTools" (yaml-names denied)))))
+            (if (starts-with? rest heading) (text-after rest heading) rest))))))))
+
+;; Writes f to scope and answers its path; signals subagent/define with why not.
+(def save-definition! (fn (f scope create overlay)
+  (let ((name (get f "name")) (refuse (fn (t) (signal 'subagent/define t))))
+    (if (agent-name-ok? name) nil (refuse "name must be a nonempty identifier (letters, digits, - and _)"))
+    (if (= (get f "description") "") (refuse "description is required") nil)
+    (let ((dir (agents-scope-dir scope)) (existing (get *agents* name)))
+      (if (nil? dir) (refuse (if (= scope "project") "Trust this project's setup before saving project definitions" "scope must be user or project")) nil)
+      (if (if create (some? existing) #f) (refuse (cat "A definition named " (cat name " exists already"))) nil)
+      (let ((path (path-join dir (cat name ".md"))))
+        (let ((text (if (if existing (if (not (empty? (get-or existing "overlays" nil))) #t (if overlay (not (= (symbol->text (get existing "source")) scope)) #f)) #f)
+                        (let ((base (get (discover-agents-without path) name)) (kept (or2 (yaml-fields (or2 (car (frontmatter-split (or2 (fs/read path) ""))) "")) (dict))))
+                          (discover-agents)
+                          (if (nil? base) (refuse (str (list "No definition named " name " for an overlay to extend"))) nil)
+                          (if (if (= scope "user") (any? (fn (p) (starts-with? p (path-join *project* ".ultimate/"))) (cons (get base "path") (get-or base "overlays" nil))) #f)
+                              (refuse "A project file applies over the user file: save to project") nil)
+                          (serialize-overlay base f scope (get-or kept "addTools" nil)))
+                        (serialize-definition f))))
+          (let ((parsed (parse-agent path text (text-symbol scope))))
+            (if (= (type-of parsed) 'list) (refuse (second parsed)) nil)
+            (fs/write path text)
+            path)))))))
+
+(def form-names (fn (t) (filter (fn (w) (not (= w ""))) (map-list text/trim (text/split (text/replace-all (text/replace-all (or2 t "") "\n" ",") " " ",") ",")))))
+(def form-definition (fn (body)
+  (let ((t (fn (k) (text/trim (text-of (or2 (arg body k) "")))))
+        (on (fn (k) (some? (arg body k)))))
+    (fold (fn (m kv) (if (member? (second kv) (list nil "")) m (assoc m (car kv) (second kv))))
+          (let ((base (dict "name" (t "name") "description" (t "description") "instructions" (t "instructions") "resident" (on "resident") "fast" (on "fast") "summaries" (on "summaries"))))
+            (if (= (t "skills") "") base (assoc base "skills" (if (= (lower-ascii (t "skills")) "none") nil (form-names (t "skills"))))))
+          (list (list "model" (t "model")) (list "thinking" (t "thinking")) (list "family" (t "family"))
+                (list "tools" (form-names (t "tools"))) (list "denyTools" (form-names (t "denytools"))) (list "isolate" (t "isolate"))
+                (list "title" (t "title")) (list "icon" (t "icon")) (list "tint" (t "tint")))))))
+
+(def after-definitions! (fn () (reread-agents!) (refresh-residents!)))
+(defaction "agent-open" (fn (body page) (reread-agents!) (set-page page 'panel "agents") (set-page page 'agent-view (list (text-of (or2 (arg body "agent") "")) (text-of (or2 (arg body "mode") "edit"))))))
+(defaction "agents-list" (fn (body page) (reread-agents!) (set-page page 'agent-view nil)))
+(defaction "agent-save" (fn (body page)
+  (with-handler (subagent/define p) (toast! (cat "Not saved: " (get p 'message)))
+    (let ((path (save-definition! (form-definition body) (text-of (or2 (arg body "scope") "user")) (= (arg body "create") "yes") (= (arg body "write") "overlay"))))
+      (after-definitions!)
+      (set-page page 'agent-view (list (text/trim (text-of (arg body "name"))) "edit"))
+      (toast! (cat "Saved " (short-path path)))))))
+(defaction "agent-delete" (fn (body page)
+  (let ((name (text-of (or2 (arg body "agent") ""))) (scope (text-of (or2 (arg body "scope") ""))))
+    (let ((f (if (agent-name-ok? name) (def-file scope name) nil)))
+      (if (if f (fs/exists? f) #f)
+          (begin (fs/remove f) (after-definitions!)
+                 (set-page page 'agent-view (if (has-key? *agents* name) (list name "edit") nil))
+                 (toast! (str (list "Deleted " (short-path f) (if (has-key? *agents* name) "; what it shadowed applies again" "")))))
+          (toast! (str (list "No " scope " definition named " name))))))))
+;; Move to another family: a full or overlay file that says so.
+(defaction "agent-move" (fn (body page)
+  (let ((d (get *agents* (text-of (or2 (arg body "agent") "")))) (fam (text-of (or2 (arg body "family") ""))))
+    (if (if d (some? (family-spec fam)) #f)
+        (with-handler (subagent/define p) (toast! (cat "Not moved: " (get p 'message)))
+          (let ((scope (if (= (get d "source") 'project) "project" "user")))
+            (save-definition! (assoc (dissoc d "model") "family" fam) (if (nil? (agents-scope-dir "user")) "project" scope) #f #t)
+            (after-definitions!)))
+        nil))))
+(defaction "agents-family" (fn (body page)
+  (let ((n (arg body "family")))
+    (if (family-spec n)
+        (update-own-family! n (fn (fams)
+          (assoc fams n (fold (fn (s k) (let ((x (arg body k))) (if (nil? x) s (if (= x "") (dissoc s k) (assoc s k x))))) (get-or fams n (dict)) '("model" "thinking")))))
+        nil))))
+
+(def agent-row (fn (n)
+  (let ((a (get *agents* n)))
+    (str (list "<div class=\"agent-def\" data-agent-def=\"" (e n) "\"><button type=\"button\" class=\"agent-open\" data-post=\"/api/agent-open\"" (attr "data-arg-agent" n) ">" (agent-mark n 'sm nil)
+               "<span class=\"t\"><b>" (e (or2 (get-or a "title" nil) n)) "</b><small>" (e (get-or a "description" "")) "</small></span></button>"
+               "<span class=\"muted mono\" style=\"font-size:11px\">" (count (agent-tools a)) " tools" (if (= (get a "source") 'builtin) "" (cat " · " (symbol->text (get a "source")))) (if (empty? (get-or a "overlays" nil)) "" " · overlay") "</span>"
+               "<span data-fields class=\"agent-move\"><input type=\"hidden\" name=\"agent\"" (attr "value" n) ">"
+               (select-html "family" (map-list (fn (f) (list f (family-title f))) (third (families))) (or2 (get-or a "family" nil) "default"))
+               "<button type=\"button\" class=\"btn small\" title=\"Put it on this family\" data-collect data-post=\"/api/agent-move\">move</button></span></div>")))))
+(def agents-list-html (fn ()
+  (let ((pins (filter (fn (n) (some? (get-or (get *agents* n) "model" nil))) (sort-names (map-keys *agents*)))))
+    (str (list "<div class=\"agents-head\"><span class=\"muted\">Definitions by the model family they run on.</span><button type=\"button\" class=\"btn small\" data-post=\"/api/agent-open\" data-arg-agent=\"\" data-arg-mode=\"new\">New</button></div>"
+               (str (map-list (fn (f)
+                 (let ((spec (family-spec f)))
+                   (str (list "<section class=\"agent-fam\" data-agent-family=\"" (e f) "\"><div class=\"agent-fam-head\" data-fields><input type=\"hidden\" name=\"family\"" (attr "value" f) ">" (family-dot f) "<b>" (e (family-title f)) "</b>"
+                              (if (= f "default") (str (list "<small class=\"muted\">" (e (model-label *model*)) "</small>")) (model-select "model" (or2 (get-or spec "model" nil) "") (list "" "The default family's")))
+                              (select-html "thinking" (cons (list "" "default") (map-list (fn (t) (list t t)) thinking-levels)) (or2 (get-or spec "thinking" nil) ""))
+                              "<button type=\"button\" class=\"btn small\" data-collect data-post=\"/api/agents-family\">Save</button></div>"
+                              (str (map-list agent-row (agents-on f))) "</section>"))))
+                 (third (families))))
+               (if (empty? pins) "" (str (list "<section class=\"agent-fam\" data-agent-family=\"pinned\"><div class=\"agent-fam-head\"><b>Pinned to a model</b></div>" (str (map-list agent-row pins)) "</section>")))
+               (if (empty? *agent-errors*) ""
+                   (str (list "<section class=\"agent-fam\" data-agent-errors><div class=\"agent-fam-head\"><b>Invalid files</b></div>" (str (map-list (fn (x) (str (list "<p class=\"warn-text\">" (e x) "</p>"))) *agent-errors*)) "</section>"))))))))
+
+(def form-row (fn (label html) (str (list "<label class=\"f\"><span>" label "</span>" html "</label>"))))
+(def form-text (fn (name value hint) (str (list "<input autocomplete=\"off\" id=\"agent-f-" name "\" name=\"" name "\"" (attr "value" (or2 value "")) (attr "placeholder" hint) ">"))))
+(def form-check (fn (name label checked) (str (list "<label class=\"c\"><input type=\"checkbox\" name=\"" name "\" value=\"yes\"" (if checked " checked" "") "> " label "</label>"))))
+(def agent-form (fn (name mode)
+  (let ((d (or2 (get *agents* name) (dict))) (new (not (= mode "edit"))) (scopes (if (= mode "edit") (def-scopes name) nil)))
+    (let ((missing (filter (fn (k) (not (has-key? *skills* k))) (or2 (get-or d "skills" nil) nil))))
+      (str (list "<form class=\"agent-form\" data-form=\"/api/agent-save\" data-agent-form=\"" (e mode) "\"><div class=\"agents-head\"><button type=\"button\" class=\"btn small\" data-post=\"/api/agents-list\">← Agents</button><b>" (if new "New agent" (e name)) "</b></div>"
+                 (if new "<input type=\"hidden\" name=\"create\" value=\"yes\">" "")
+                 (if new (form-row "name" (form-text "name" (if (= mode "copy") (cat name "-copy") "") "reviewer-security")) (str (list "<input type=\"hidden\" name=\"name\"" (attr "value" name) ">")))
+                 (form-row "description" (form-text "description" (get-or d "description" "") "What it is for"))
+                 (form-row "family" (select-html "family" (cons (list "" "default") (map-list (fn (f) (list f (family-title f))) (filter (fn (f) (not (= f "default"))) (third (families))))) (let ((f (get-or d "family" nil))) (if (= f "default") "" (or2 f "")))))
+                 (form-row "model" (form-text "model" (get-or d "model" "") "a pin, provider/id; empty follows the family"))
+                 (form-row "thinking" (select-html "thinking" (cons (list "" "the family's") (map-list (fn (t) (list t t)) thinking-levels)) (or2 (get-or d "thinking" nil) "")))
+                 (form-row "tools" (form-text "tools" (text/join (or2 (get-or d "tools" nil) nil) ", ") "empty: every tool"))
+                 (form-row "denied tools" (form-text "denytools" (text/join (or2 (get-or d "denyTools" nil) nil) ", ") ""))
+                 (form-row "skills" (form-text "skills" (if (has-key? d "skills") (if (empty? (get d "skills")) "none" (text/join (get d "skills") ", ")) "") "empty: every skill; none"))
+                 (if (empty? missing) "" (str (list "<p class=\"warn-text\" data-missing-skills>No skill named " (e (text/join missing ", ")) "</p>")))
+                 (form-row "isolate" (select-html "isolate" '(("none" "none: the parent's directory") ("worktree" "worktree: its own checkout")) (get-or d "isolate" "none")))
+                 (form-row "title" (form-text "title" (get-or d "title" "") "a standing agent's display name"))
+                 (form-row "icon" (form-text "icon" (get-or d "icon" "") "a lucide icon name"))
+                 (form-row "tint" (select-html "tint" (cons (list "" "none") (map-list (fn (t) (list t t)) agent-tints)) (or2 (get-or d "tint" nil) "")))
+                 "<div class=\"checks\">" (form-check "resident" "standing agent" (get-or d "resident" #f)) (form-check "summaries" "automatic summaries" (get-or d "summaries" #t)) (form-check "fast" "fast tier" (get-or d "fast" #f)) "</div>"
+                 (form-row "instructions" (str (list "<textarea id=\"agent-f-instructions\" name=\"instructions\" rows=\"14\">" (e (get-or d "instructions" "")) "</textarea>")))
+                 "<details><summary class=\"muted\">Preview</summary><div class=\"md\">" (md (get-or d "instructions" "")) "</div></details>"
+                 (if new "" (str (list "<p class=\"muted mono\" data-agent-path>" (e (short-path (get-or d "path" ""))) (str (map-list (fn (p) (str (list "<br>+ " (e (short-path p))))) (or2 (get-or d "overlays" nil) nil))) "</p>")))
+                 "<div class=\"agents-head\"><span>Save to "
+                 (select-html "scope" (if (agents-scope-dir "project") '(("user" "my agents") ("project" "this project")) '(("user" "my agents"))) (if (= (get-or d "source" nil) 'project) "project" "user"))
+                 (if new "" (select-html "write" '(("full" "as a whole file") ("overlay" "as an overlay")) (if (empty? (get-or d "overlays" nil)) "full" "overlay")))
+                 "</span><button class=\"btn primary\">Save</button></div>"
+                 (if new "" (str (list "<div class=\"agents-head\"><button type=\"button\" class=\"btn small\" data-post=\"/api/agent-open\"" (attr "data-arg-agent" name) " data-arg-mode=\"copy\">Duplicate</button>"
+                                       (str (map-list (fn (s) (str (list "<button type=\"button\" class=\"btn small\" data-post=\"/api/agent-delete\"" (attr "data-arg-agent" name) " data-arg-scope=\"" s "\">Delete the " s " file</button>"))) scopes)) "</div>")))
+                 "</form>"))))))
+(def render-agents (fn (page)
+  (let ((v (get page 'agent-view)))
+    (if (if v (if (= (second v) "new") #t (has-key? *agents* (car v))) #f) (agent-form (car v) (second v)) (agents-list-html)))))
+(defcommand "Work" "New agent definition…" "post:/api/agent-open?mode=new" "")
+(defcss ".agents-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0}.agent-fam{border-top:1px solid var(--border);padding:8px 0}.agent-fam-head{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px}.agent-fam-head select,.agent-move select{max-width:150px;font-size:11px}
+.agent-def{display:flex;align-items:center;gap:8px;padding:4px 0}.agent-open{display:flex;flex:1;min-width:0;gap:8px;align-items:center;text-align:left}.agent-open .t{min-width:0}.agent-open small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground)}.agent-move{opacity:.35}.agent-def:hover .agent-move,.agent-move:focus-within{opacity:1}
+.agent-form .f{display:grid;grid-template-columns:92px 1fr;gap:8px;align-items:start;margin:5px 0}.agent-form .f>span{color:var(--muted-foreground);font-size:12px;padding-top:4px}.agent-form input:not([type=checkbox]),.agent-form textarea,.agent-form select{border:1px solid var(--border);border-radius:5px;background:var(--background);padding:3px 7px;font-size:12.5px;min-width:0}.agent-form textarea{font-family:var(--font-mono);font-size:12px;width:100%}.agent-form .checks{display:flex;gap:14px;flex-wrap:wrap;margin:8px 0}")
+
+; ---- a start's card: the child's live work, then one line that opens to
+; its report: agent, id, model, outcome, time, cost and the first words
+(def call-children (fn (call)
+  (let ((base (say (list "subagent:" (car call)))))
+    (let ((one (get (st 'memos) base)))
+      (if one (list one) (filter some? (map-list (fn (a) (get (st 'memos) (say (list base ":" a)))) (if (= (type-of (second (second call))) 'list) (dedupe (map-list text-of (second (second call)))) nil))))))))
+(def child-span (fn (k)
+  (let ((ts (filter some? (map-list (fn (en) (entry-time (entry-id en))) (conv-field k 'entries))))) (if (< (count ts) 2) nil (- (car ts) (last ts))))))
+(def child-work (fn (k)
+  (let ((op (get *inflight* k)) (last-call (find-first some? (map-list (fn (en) (if (= (entry-role en) 'assistant) (last (second (entry-payload en))) nil)) (take (conv-field k 'entries) 12)))))
+    (str (list (if op (op-label op) (if (has-work? k) "queued" "idle")) (if (if last-call (if op (= (get op 'kind) 'model) #t) #f) (str (list " · last: " (call-name last-call) " " (tool-lead (call-name last-call) (cdr (second last-call))))) "")
+               " · " (tool-calls-of k) " calls")))))
+(def child-card (fn (k)
+  (let ((busy (busy? k)) (answer (final-answer k)) (model (conv-model k)) (cost (fifth (usage-of k))) (span (child-span k)))
+    (str (list "<details class=\"tool " (if busy "running" (if answer "done" "failed")) "\" data-child-card=\"" k "\"" (if busy " open" "") "><summary><span class=\"icon\">" (tool-icon (if busy 'running (if answer 'done 'failed))) "</span><b>" (e (child-label k)) "</b>"
+               "<a class=\"mention\"" (nav-attrs k) ">#" k "</a>"
+               "<span class=\"lead\">" (e (if busy (conv-title k) (if answer (cut (text/join (lines answer) " ") 160) "ended without an answer"))) "</span>"
+               "<span class=\"dur\">" (e (text/join (filter some? (list (if (= model "") nil model) (if busy nil (if answer "answered" "failed")) (if span (fmt-duration span) nil) (if (< 0 cost) (dollars cost) nil))) " · ")) "</span></summary>"
+               (if busy (str (list "<div class=\"args\" data-child-work>" (e (child-work k)) "</div>"))
+                   (str (list "<div class=\"args md\">" (md (or2 answer "It ended its turn without an answer.")) "</div>")))
+               "</details>")))))
+(deftoolview "subagent" (fn (c call result)
+  (let ((kids (call-children call)))
+    (if (empty? kids) nil (str (map-list child-card kids))))))
+(def child-call-open? (fn (call) (any? busy? (call-children call))))

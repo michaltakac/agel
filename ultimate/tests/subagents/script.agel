@@ -1,0 +1,27 @@
+; Replies for tests/subagents.sh, per agent, in order (the scripted provider).
+(ultimate
+  "Remember the word PELICAN."
+  "```call
+(subagent start label \"fixer\" task \"Look at hello.txt.\" tools (\"read\" \"bash\") family \"fast\" thinking \"high\" instructions \"Be brief.\")
+(subagent start label \"writer\" task \"Write w.txt.\" background #t)
+(subagent start agent \"scout\" task \"What was the word?\" fork #t label \"historian\")
+(subagent start agent \"scout\" task \"Fresh child.\")
+(subagent start label \"x\" task \"x\" family \"design\")
+(subagent start label \"x\" task \"x\" family \"nope\")
+(subagent start label \"x\" task \"x\" tools (\"workspace\"))
+(subagent start label \"x\" task \"x\" tools (\"subagent\"))
+(subagent start agent \"scout\" task \"x\" instructions \"y\")
+(subagent start task \"x\")
+(subagent start agent \"scout\" task \"x\" model \"scripted/pinned\" isolate \"none\")
+```"
+  "```call
+(subagent list)
+(subagent wait 4)
+```"
+  "All done."
+  "Noted.")
+("~fixer" "```call\n(read \"hello.txt\")\n(edit \"hello.txt\" \"hi\" \"ho\")\n```" "It says hi.")
+("~writer" "```call\n(bash \"pwd -P; echo w > w.txt && git add w.txt && git commit -qm w\")\n```" "Wrote w.txt.")
+(scout "@saw:PELICAN" "@saw:PELICAN" "pinned answer")
+(oracle "The oracle answers.")
+(worker "Never asked.")

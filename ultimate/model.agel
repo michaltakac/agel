@@ -50,18 +50,20 @@
 (def system-prompt (fn (c)
   (let ((agent (agent-def (conv-field c 'agent))))
     (str (list
-      "<identity>\nYou are " (get agent "name") ", an agent of UltimateAgel, a coding agent that runs on the Agel "
+      "<identity>\nYou are " (agent-label (get agent "name")) ", an agent of UltimateAgel, a coding agent that runs on the Agel "
       "language. You are conversation #" c " (" (symbol->text (conv-field c 'kind)) ") in project "
       (basename *project*) ".\n</identity>\n\n"
       (if (native-claude? c)
           (str (list
             "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
+            "Put what the reader needs in the card, message or final answer: they may never see text you wrote before a tool call. "
             "When you are done, answer without calling a tool: that ends your turn.\n</principles>\n\n"
             "<tools>\nYour tools are Ultimate's (named mcp__ultimate__<name>); any built-in tools you may know are turned off. "
             "Call them as tools, several at once when they are independent; each one's description gives its Agel form, and its "
             "parameters are those arguments by name. Results come back as tool results.\n</tools>\n\n"))
           (str (list
             "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
+            "Put what the reader needs in the card, message or final answer: they may never see text you wrote before a tool call. "
             "When you are done, answer without a call block: that ends your turn.\n</principles>\n\n"
             "<tools>\nThese are your only tools; any built-in tools you may know are turned off. Call them with Agel "
             "forms in a fenced block whose info string is `call`, one form per call; strings use \\\" and \\n escapes. "
@@ -69,9 +71,9 @@
             "Results come back in the next message, in order.\n" (tool-docs (agent-tools agent)) "\n</tools>\n\n")))
       (str (map-list (fn (p) (str (list "<project_instructions path=\"" (car p) "\">\n" (second p) "\n</project_instructions>\n\n")))
                      (project-instructions)))
-      (if (empty? (map-keys *skills*)) ""
+      (if (empty? (agent-skills agent)) ""
           (str (list "<skills>\n" (unlines (map-list (fn (k) (let ((s (get *skills* k))) (str (list "- " k ": " (get s "description") " (" (get s "path") ")"))))
-                                                    (map-keys *skills*))) "\n</skills>\n\n")))
+                                                    (agent-skills agent))) "\n</skills>\n\n")))
       "<environment>\nWorking directory: " (conv-cwd c) "\n</environment>\n\n"
       (prompt-extras c)
       "<instructions>\n" (get agent "instructions") "\n</instructions>\n")))))
@@ -87,7 +89,8 @@
     (if (= role 'report) (cat "[report]\n" (car p))
     (if (= role 'system) (cat "[system]\n" (car p))
     (if (= role 'tally) (cat "[tally]\n" (car p))
-        ""))))))))))
+    (if (= role 'history) (say (list "[history]\nYou were forked from #" (car p) "; its conversation up to then:\n" (second p) "\n[end of history]"))
+        "")))))))))))
 
 ; Older entries are left out once the transcript passes the budget; the
 ; model is told how to read them (codemode `(entries id)`). Nothing is lost:

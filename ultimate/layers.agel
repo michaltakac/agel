@@ -40,7 +40,8 @@
         (yaml-unquote v)))))))
 
 (def yaml-unquote (fn (v)
-  (if (if (starts-with? v "\"") (ends-with? v "\"") #f) (text-slice v 1 (max2 1 (- (size v) 1)))
+  (if (if (starts-with? v "\"") (ends-with? v "\"") #f)
+      (with-handler (* p) (text-slice v 1 (max2 1 (- (size v) 1))) (text-of (json-parse v)))
       (if (if (starts-with? v "'") (ends-with? v "'") #f) (text-slice v 1 (max2 1 (- (size v) 1))) v))))
 
 ; key: value lines; `key:` followed by `- item` lines makes a list.
@@ -62,11 +63,29 @@
 
 ; ---- agents
 
+;; "chapters" is an old field: accepted and ignored.
 (def agent-fields '("name" "description" "model" "thinking" "family" "tools" "addTools" "denyTools"
                     "skills" "isolate" "resident" "chapters" "fast" "summaries" "title" "icon" "tint"))
 
 ; A definition: a map with text keys from the frontmatter plus "instructions",
 ; "path" and "source"; or (error message) when the file is invalid.
+(def agent-name-ok? (fn (n)
+  (if (= n "") #f (all? (fn (i) (let ((b (lower-byte (text-byte n i)))) (if (digit? b) #t (if (if (< 96 b) (< b 123) #f) #t (member? b '(45 95))))))
+                        (range 0 (size n))))))
+(def agent-tints '("violet" "blue" "green" "amber" "red" "pink" "teal" "grey"))
+; What is wrong with the fields' values, or nil.
+(def agent-fields-problem (fn (f)
+  (let ((has (fn (k) (has-key? f k))) (one-of (fn (k vs) (if (has-key? f k) (not (member? (get f k) vs)) #f)))
+        (bad-list (fn (k) (if (has-key? f k) (if (nil? (get f k)) #f (not (= (type-of (get f k)) 'list))) #f))))
+    (if (not (agent-name-ok? (text-of (get f "name")))) "name must be a nonempty identifier"
+    (if (if (has "addTools") (has "tools") #f) "an overlay adds tools with addTools, not tools"
+    (if (one-of "isolate" '("none" "worktree")) "isolate must be none or worktree"
+    (if (one-of "tint" agent-tints) (cat "tint must be one of " (text/join agent-tints ", "))
+    (if (one-of "thinking" '("off" "minimal" "low" "medium" "high" "xhigh" "max")) "thinking must be off, minimal, low, medium, high, xhigh or max"
+    (let ((flag (find-first (fn (k) (one-of k '(#t #f))) '("resident" "fast" "summaries")))
+          (ls (find-first bad-list '("tools" "addTools" "denyTools" "skills"))))
+      (if flag (cat flag " must be true or false")
+          (if ls (cat ls " must be a list of names") nil)))))))))))
 (def parse-agent (fn (path text source)
   (let ((parts (frontmatter-split text)))
     (if (nil? (car parts)) (list 'error (cat path ": no frontmatter"))
@@ -74,41 +93,61 @@
           (let ((unknown (filter (fn (k) (not (member? k agent-fields))) (map-keys fields))))
             (if (not (empty? unknown)) (list 'error (say (list path ": unknown field " (car unknown))))
                 (if (= (get-or fields "name" "") "") (list 'error (cat path ": no name"))
-                    (if (= (second parts) "") (list 'error (cat path ": no instructions"))
+                    (if (some? (agent-fields-problem fields)) (list 'error (str (list path ": " (agent-fields-problem fields))))
+                    (if (if (= (second parts) "") (not (has-key? fields "addTools")) #f) (list 'error (cat path ": no instructions"))
                         (assoc (assoc (assoc fields "instructions" (second parts)) "path" path)
-                               "source" source))))))))))
+                               "source" source)))))))))))
 
-(def overlay-agent (fn (base extra)
+; An overlay's family replaces an earlier model pin; a base that inherits
+; every tool still does.
+(def overlay-agent (fn (whole extra)
+  (let ((base (if (if (has-key? extra "family") (not (has-key? extra "model")) #f) (dissoc whole "model") whole)))
   (let ((merged (fold (fn (acc k) (if (member? k '("addTools" "denyTools" "instructions" "path" "source"))
                                       acc (assoc acc k (get extra k))))
                       base (map-keys extra))))
-    (assoc (assoc (assoc merged "tools" (dedupe (append (get-or base "tools" nil) (get-or extra "addTools" nil))))
+    (assoc (assoc (assoc (assoc merged "overlays" (append (get-or base "overlays" nil) (list (get extra "path"))))
+                         "tools" (if (empty? (get-or base "tools" nil)) nil (dedupe (append (get-or base "tools" nil) (get-or extra "addTools" nil)))))
                   "denyTools" (dedupe (append (get-or base "denyTools" nil) (get-or extra "denyTools" nil))))
-           "instructions" (str (list (get base "instructions") "\n\n## "
+           "instructions" (if (= (get extra "instructions") "") (get base "instructions")
+                              (str (list (get base "instructions") "\n\n## "
                                      (if (= (get extra "source") 'project) "Project" "User")
-                                     " additions\n\n" (get extra "instructions")))))))
+                                     " additions\n\n" (get extra "instructions")))))))))
 
 (def markdown-files (fn (dir)
   (filter (fn (name) (ends-with? name ".md")) (fs/list dir))))
 
-(def discover-agents (fn ()
+(def *agent-errors* nil)
+(def discover-agents (fn () (discover-agents-without nil)))
+; skip: a file left out, to see what an overlay extends (or nil)
+(def discover-agents-without (fn (skip)
   (def *agent-errors* nil)
   (fold (fn (winners layer)
           (let ((dir (path-join (second layer) "agents")))
             (fold (fn (acc name)
+                    (if (= (path-join dir name) skip) acc
                     (let ((parsed (parse-agent (path-join dir name) (fs/read (path-join dir name)) (car layer))))
                       (if (= (type-of parsed) 'list)
                           (begin (def *agent-errors* (cons (second parsed) *agent-errors*)) acc)
                           (let ((agent-name (get parsed "name")))
-                            (if (if (has-key? acc agent-name) (if (has-key? parsed "addTools") (not (has-key? parsed "tools")) #f) #f)
-                                (assoc acc agent-name (overlay-agent (get acc agent-name) parsed))
-                                (assoc acc agent-name parsed))))))
+                            (if (has-key? parsed "addTools")
+                                (if (has-key? acc agent-name) (assoc acc agent-name (overlay-agent (get acc agent-name) parsed))
+                                    (begin (def *agent-errors* (cons (str (list (path-join dir name) ": addTools needs an earlier definition named " agent-name)) *agent-errors*)) acc))
+                                (assoc acc agent-name parsed)))))))
                   winners (markdown-files dir))))
         (dict) (layers))))
 
+; Agents made on the fly live in the journal; a conversation whose
+; definition file is gone stays readable on an empty one.
 (def agent-def (fn (name)
-  (let ((found (get *agents* name)))
-    (if (nil? found) (signal 'ultimate/agent (cat "no agent definition named " name)) found))))
+  (let ((found (or2 (get *agents* name) (if *state* (get (or2 (st 'adhoc-agents) (dict)) name) nil))))
+    (if (some? found) found
+        (if (if name (if *state* (any? (fn (c) (if (= (conv-field c 'agent) name) (not (= (conv-field c 'kind) 'internal)) #f)) (conv-ids)) #f) #f)
+            (dict "name" name "gone" #t "tools" (list "none") "source" 'gone "path" "" "description" "" "instructions" "This agent's definition is gone. Say so, and answer without tools.")
+            (signal 'ultimate/agent (cat "no agent definition named " name)))))))
+; The skills an agent's prompt lists: its `skills`, or every one.
+(def agent-skills (fn (agent)
+  (let ((all (sort-names (map-keys *skills*))))
+    (if (has-key? agent "skills") (filter (fn (k) (member? k (get agent "skills"))) all) all))))
 
 ; ---- skills
 

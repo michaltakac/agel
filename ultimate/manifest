@@ -72,6 +72,7 @@ extensions/keep-warm.agel
 extensions/screen-recorder.agel
 extensions/commit-trailer.agel
 extensions/tester.agel
+extensions/coding-tools.agel
 extensions/sender.agel
 extensions/viewers.agel
 extensions/documents.agel
@@ -84,6 +85,12 @@ extensions/showme.agel
 extensions/talk.agel
 extensions/dream.agel
 extensions/summaries.agel
+extensions/subagents.agel
+extensions/trace.agel
+extensions/codemode.agel
+extensions/messages.agel
+extensions/stale-refs.agel
+extensions/self.agel
 extensions/row-menu.agel
 extensions/catchup.agel
 extensions/build-note.agel

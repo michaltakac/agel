@@ -3,6 +3,7 @@
 (defextension "setup" "Setup issues on this machine, as one status item." #t)
 
 (def *setup-issues* nil)
+(defaction "setup-git" (fn (body page) (toast! (with-handler (* p) (get p 'message) (setup-git!))) (check-setup) (set-page page 'dialog (if (empty? *setup-issues*) "" "setup"))))
 (def check-setup (fn ()
   (let ((has (fn (cmd) (= 0 (get (proc/run (list "sh" "-c" (cat "command -v " cmd)) nil nil 3000) 'code)))))
     (def *setup-issues*
@@ -10,6 +11,8 @@
               (list (if (has "git") nil (list "git is not installed" "Branches, the lander and Review need git."))
                     (if (= 0 (get (proc/run (list "git" "-C" *project* "rev-parse" "--git-dir") nil nil 3000) 'code)) nil
                         (list "The project is not a git repository" "Run git init: isolated branches and the lander need it."))
+                    (if (if (= 0 (get (proc/run (list "git" "-C" *project* "rev-parse" "--git-dir") nil nil 3000) 'code)) (not (git-ok? *project* (list "rev-parse" "--verify" "-q" "HEAD"))) #f)
+                        (list "The project has no commit yet" "Isolated branches and the lander start from a first commit.") nil)
                     (if (if (= *provider* "claude-code") (not (has "claude")) #f) (list "Claude Code is not installed" "Install it and run claude auth login, or pick another provider in Get ready.") nil)
                     (if (has "curl") nil (list "curl is not installed" "HTTPS features (web search, the Anthropic API provider, video) need curl."))
                     (if (has "rg") nil (list "ripgrep is not installed" "Optional: faster code search for agents."))))))))
@@ -19,6 +22,7 @@
       (str (list "<span class=\"warn-text\"><a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"setup\">⚠ " (count *setup-issues*) " setup issue" (if (= 1 (count *setup-issues*)) "" "s") "</a></span>")))))
 (defdialog "setup" (fn (page)
   (dialog-frame "setup-recheck" "Setup" "What isn't set up on this machine, and what that costs."
-                (str (list "<div class=\"steps-box\">" (str (map-list (fn (i) (str (list "<div class=\"row\"><span class=\"warn\">!</span><span class=\"t\">" (e (car i)) "<small>" (e (second i)) "</small></span></div>"))) *setup-issues*)) "</div>"))
+                (str (list "<div class=\"steps-box\">" (str (map-list (fn (i) (str (list "<div class=\"row\"><span class=\"warn\">!</span><span class=\"t\">" (e (car i)) "<small>" (e (second i)) "</small></span></div>"))) *setup-issues*))
+                           (if (let ((why (project-isolation))) (if why (second why) #f)) "<div class=\"row\"><button type=\"button\" class=\"btn\" data-post=\"/api/setup-git\">Set up Git in this empty folder</button></div>" "") "</div>"))
                 "Check again")))
 (defaction "setup-recheck" (fn (body page) (check-setup) (set-page page 'dialog (if (empty? *setup-issues*) "" "setup"))))

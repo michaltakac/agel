@@ -43,10 +43,12 @@
         (cons "manifest" (filter (fn (l) (not (= (text/trim l) ""))) (lines (fs/read (path-join (good-dir) "manifest"))))))))
 
 (def self-test-on (fn (host) (proc/run (core-argv-on host (list "self-test")) nil nil 120000)))
+(def *self-test-failure* "")
 (def self-test-ok? (fn ()
   (let ((run (self-test-on (host-argv))))
     (if (= (get run 'code) 0) #t
-        (begin (io/eprint (str (list "supervisor: self-test failed:\n" (clip (cat (get run 'out) (get run 'err)) 2000) "\n"))) #f)))))
+        (begin (def *self-test-failure* (clip (text/trim (cat (get run 'out) (get run 'err))) 1500))
+               (io/eprint (str (list "supervisor: self-test failed:\n" (clip (cat (get run 'out) (get run 'err)) 2000) "\n"))) #f)))))
 
 ; ---- rebuilding the host
 ; The core asks for it by writing <home>/host-swap before it exits 75 (the
@@ -154,7 +156,7 @@
                        (supervise args (+ generation 1) 0 "Build changed: the core restarted on its current source."))
                 (begin (log-change! 'core (+ generation 1) 'rolled-back (core-diff)) (restore-core)
                        (io/eprint "supervisor: the new core failed its self-test; rolled back to the last good core\n")
-                       (supervise args generation failures "Build rolled back: the new core failed its self-test, so the last good core was restored over the source and restarted.")))
+                       (supervise args generation failures (cat "Build rolled back: the new core failed its self-test, so the last good core was restored over the source and restarted. The self-test said:\n" *self-test-failure*))))
             (if (< failures 3)
                 (begin (io/eprint (str (list "supervisor: core exited " (text-of code) "; restarting\n")))
                        (clock/sleep-ms (* 500 (pow2 failures)))

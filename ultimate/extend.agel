@@ -150,10 +150,14 @@
 ; A failing handler is reported on standard error and as a notice, and does
 ; not stop the others.
 (def fire (fn (event arg)
-  (each (fn (f) (with-handler (* problem) (begin (io/eprint (say (list "extension hook " event ": " (get problem 'message) "\n")))
-                                                  (notice! 'error (say (list "hook " event ": " (get problem 'message)))))
-                  (f arg)))
-        (live-fns (get-or *hooks* event nil)))))
+  (each (fn (x)
+          (let ((start (clock/ms)))
+            (with-handler (* problem) (begin (io/eprint (say (list "extension hook " event ": " (get problem 'message) "\n")))
+                                             (with-handler (* p) nil (trace-reactor! event (car x) (- (clock/ms) start) (get problem 'message)))
+                                             (notice! 'error (say (list "hook " event ": " (get problem 'message)))))
+              ((second x) arg)
+              (if (< 19 (- (clock/ms) start)) (trace-reactor! event (car x) (- (clock/ms) start) nil) nil))))
+        (filter (fn (x) (ext-on? (car x))) (get-or *hooks* event nil)))))
 
 ; Joined pieces, each rendered safely: one broken extension renders as nothing.
 (def ext-render (fn (fs args)

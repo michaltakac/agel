@@ -1,0 +1,100 @@
+; self: Ultimate's awareness of its own core, as the original's self
+; extension. While the core's source differs from what this process booted
+; on, the status line shows "core changed · restart"; a rolled-back restart
+; shows as "restart failed" with its reason. A restart drains first: no new
+; step starts and running ones get up to 90 seconds to finish; the status
+; line shows Draining… with the tasks and Restart anyway, and stopping the
+; conversation that asked cancels it. A landing that changed the core of
+; the clone this instance runs on restarts it by itself. All of it needs
+; the supervisor (ultimate-supervised), which makes the swap.
+(defextension "self" "Core changes and restarts: core changed · restart, draining, restart failed." #t)
+
+(def supervised? (fn () (some? (option "--generation"))))
+(def core-manifest (fn () (filter (fn (l) (not (= (text/trim l) ""))) (lines (or2 (fs/read (path-join *clone* "manifest")) "")))))
+
+; ---- did the core change since boot?
+(def *core-sum* nil)
+(def *core-changed* #f)
+(def *core-checked* 0)
+(def core-sum-argv (fn () (list "/bin/sh" "-c" "cd \"$1\" && for f in $(cat manifest) manifest supervisor.agel; do cksum \"$f\"; done" "sh" *clone*)))
+(on 'boot (fn (u) (def *core-sum* (get (proc/run (core-sum-argv) nil nil 20000) 'out)) (def *core-checked* (clock/ms))))
+(def check-core! (fn ()
+  (def *core-checked* (clock/ms))
+  (start-job (core-sum-argv) nil nil
+    (fn (out err code)
+      (let ((changed (if (= code 0) (not (= out *core-sum*)) #f)))
+        (if (= changed *core-changed*) nil (begin (def *core-changed* changed) (repaint!))))))))
+(on 'tick (fn (now) (if (if *core-sum* (< 10000 (- (clock/ms) *core-checked*)) #f) (check-core!) nil)))
+(on 'turn-end (fn (c) (if (if *core-sum* (< 1000 (- (clock/ms) *core-checked*)) #f) (check-core!) nil)))
+
+; ---- draining
+;
+; Every restart (a 'swap record, a chapter change) passes here in the web
+; server: the loop leaves only once swap-now? answers #t.
+(def *drain-until* nil)
+(def drain-ms (fn () (or2 (text->int (or2 (env/get "ULTIMATE_DRAIN_MS") "")) 90000)))
+(def draining? (fn () (some? *drain-until*)))
+(def draining-tasks (fn ()
+  (filter (fn (c) (let ((op (get *inflight* c))) (if (get op 'handle) (not (get op 'keep)) #f))) (sort-by (fn (x) x) (map-keys *inflight*)))))
+(def swap-now? (fn ()
+  (if (not (if (st 'swap) #t *restart-requested*)) (begin (if *drain-until* (def *drain-until* nil) nil) #f)
+      (begin
+        (if (nil? *drain-until*) (begin (def *drain-until* (+ (clock/ms) (drain-ms))) (repaint!)) nil)
+        (if (empty? (draining-tasks)) #t (<= *drain-until* (clock/ms)))))))
+(defhold (fn () (if (st 'swap) #t *restart-requested*)))
+(on 'stop (fn (c) (if (if (draining?) (= (st 'swap-by) c) #f) (begin (commit (list 'swap-done)) (toast! "Restart cancelled.")) nil)))
+
+(def request-swap! (fn (by force)
+  (if (not (supervised?)) (toast! "This instance runs without the supervisor; start it with ultimate-supervised to restart in place.")
+      (begin (if (st 'swap) nil (commit (list 'swap by)))
+             (if force (def *drain-until* 0) nil)))))
+(defaction "restart" (fn (body page) (request-swap! nil (member? (arg body "force") '(#t "yes" "true")))))
+
+; ---- a landing that changed this core
+(def clone-prefix (fn ()
+  (let ((clone (real-dir *clone*)) (project (real-dir *project*)))
+    (if (starts-with? clone (cat project "/")) (cat (text-after clone (cat project "/")) "/") nil))))
+(def core-landing? (fn (changed)
+  (if (if (supervised?) *listener* #f)
+      (let ((prefix (clone-prefix)))
+        (if prefix
+            (let ((core (append (list "manifest" "supervisor.agel") (core-manifest))))
+              (any? (fn (f) (if (starts-with? f prefix) (member? (text-after f prefix) core) #f)) changed))
+            #f))
+      #f)))
+(def landed-core! (fn () (request-swap! nil #f)))
+
+; ---- after a restart: what changed, or why it failed
+(def *restart-failure* nil)
+(def *booted-at* (clock/ms))
+(on 'boot (fn (u)
+  (def *booted-at* (clock/ms))
+  (let ((note (or2 (option "--swap-note") "")))
+    (if (if (starts-with? note "Build rolled back") #t (starts-with? note "Host rebuild failed")) (def *restart-failure* note) nil))))
+(def last-core-change (fn ()
+  (let ((log (with-handler (* p) nil (agel/read (or2 (fs/read (path-join *home* "changes.agel")) "")))))
+    (let ((r (last (filter (fn (r) (= (second r) 'core)) log)))) (if (if r (= (fourth r) 'swapped) #f) (text-of (fifth r)) nil)))))
+(on 'pages (fn (id)
+  (if (if (starts-with? (or2 (option "--swap-note") "") "Build changed") (< (- (clock/ms) *booted-at*) 30000) #f)
+      (let ((page (get *pages* id)) (what (last-core-change)))
+        (if page (net/send (get page 'conn) (patch "toast" "" (str (list "Restarted · gen " (generation) (if (if what (not (= what "")) #f) (cat " · " (cut what 160)) ""))))) nil))
+      nil)))
+
+(defstatus (fn ()
+  (let ((chip (fn (attrs label cls) (str (list "<button type=\"button\" " attrs " class=\"" status-chip-class " " cls "\">" label "</button>")))))
+    (if (draining?) (chip "data-draining data-post=\"/api/dialog\" data-arg-name=\"draining\" data-popover-trigger=\"draining\"" "Draining…" "text-amber-700 dark:text-amber-300")
+        (if *restart-failure* (chip "data-restart-failed data-post=\"/api/dialog\" data-arg-name=\"restart-failed\" data-popover-trigger=\"restart-failed\"" "restart failed" "text-error")
+            (if *core-changed* (chip "data-core-changed data-post=\"/api/restart\" title=\"The core's source changed since it booted\"" "core changed · restart" "text-amber-700 dark:text-amber-300") ""))))))
+(defdialog "draining" (fn (page)
+  (if (not (draining?)) ""
+      (popover-frame "draining"
+        (str (list "<div class=\"section-label\">Finishing before the restart</div>"
+                   (str (map-list (fn (c) (str (list "<div class=\"muted\" data-draining-task=\"" c "\">#" c " · " (e (op-label (get *inflight* c))) "</div>"))) (draining-tasks)))
+                   "<button type=\"button\" class=\"btn small\" style=\"margin-top:8px\" data-post=\"/api/restart\" data-arg-force=\"yes\">Restart anyway</button>"))))))
+(defdialog "restart-failed" (fn (page)
+  (if (nil? *restart-failure*) ""
+      (popover-frame "restart-failed"
+        (str (list "<div class=\"section-label\">The restart failed</div><pre class=\"mono\" style=\"white-space:pre-wrap;font-size:11.5px;max-height:18rem;overflow:auto\">" (e *restart-failure*) "</pre>"
+                   "<button type=\"button\" class=\"btn small\" data-post=\"/api/restart-seen\">Dismiss</button>"))))))
+(defaction "restart-seen" (fn (body page) (def *restart-failure* nil) (set-page page 'dialog "") (repaint!)))
+(defcommand "Ultimate" "Restart the core" "post:/api/restart" "")

@@ -1,0 +1,141 @@
+; coding-tools: what bash can do besides run and answer, as the original's
+; coding-tools extension.
+;
+;   (bash "npm run dev" background)       starts in its own process group and
+;     returns at once with the group id, a log and how to stop it. When the
+;     group ends by itself its exit code and last lines come as an input;
+;     concluding the conversation stops it, and so does a restart.
+;   (bash "gh run watch" 1800 interruptible)   a wait: a message that steers
+;     the conversation ends it early with the output so far. A command that
+;     changes things is refused.
+;   the × on a running bash card          ends it with the output so far; the
+;     run goes on.
+(defextension "coding-tools" "Background and interruptible bash, Cancel on a running command, and a record of each commit." #t)
+
+(def bash-flag? (fn (args word at)
+  (if (any? (fn (a) (if (member? (type-of a) '(symbol string)) (= (text-of a) word) #f)) (cdr args)) #t (= (nth args at) #t))))
+(def bash-plain-args (fn (args)
+  (cons (car args) (filter (fn (a) (if (nil? a) #f (if (= (type-of a) 'bool) #f (not (member? (text-of a) '("background" "interruptible")))))) (cdr args)))))
+(def changing-words '("git push" "git commit" "git merge" " install" " migrate" "migrate:"))
+(def changes-things (fn (cmd) (let ((w (find-first (fn (w) (contains? (cat " " cmd) w)) changing-words))) (if w (text/trim w) nil))))
+
+(def *coding-bash-run* (get (get *tools* "bash") 'run))
+(deftool "bash" #f (cat (get (get *tools* "bash") 'doc) " (bash command background) starts a server or watcher in its own process group and returns at once with its log; its end comes to you as an input, so do not poll. (bash command [seconds] interruptible) is for waits and polls: a message to you ends it early; it must not change anything.")
+  (fn (ctx args)
+    (let ((cmd (arg-text args 0 "bash")) (background (bash-flag? args "background" 3)) (interruptible (bash-flag? args "interruptible" 2)) (plain (bash-plain-args args)))
+      (if (not (ext-on? "coding-tools")) (*coding-bash-run* ctx plain)
+      (if (if background interruptible #f) (fail "Use background or interruptible, not both.")
+      (if background (start-background ctx cmd (cdr plain))
+      (if (if interruptible (some? (changes-things cmd)) #f)
+          (fail (say (list "An interruptible command must only wait, but this one changes things (" (changes-things cmd) "). Run the change in its own bash call, then wait in a separate interruptible one.")))
+          (watched-bash ctx (*coding-bash-run* ctx plain) interruptible))))))))
+
+; ---- Cancel and steering end a running call with its output so far
+
+(def *bash-cancelled* (dict))
+(def *bash-stopped* (dict))   ; call -> why, once its process was told to stop
+(def newest-user (fn (c) (let ((e (find-first (fn (e) (= (entry-role e) 'user)) (conv-field c 'entries)))) (if e (entry-id e) 0))))
+(def watched-bash (fn (ctx result interruptible)
+  (if (not (pending? result)) result
+      (let ((op (second result)) (call (get ctx 'call)) (c (get ctx 'conv)) (start (clock/ms)))
+        (let ((seen (newest-user c)))
+          (pending (assoc op 'poll (fn ()
+            (let ((done ((get op 'poll))))
+              (if (some? done)
+                  (let ((why (get-or *bash-stopped* call nil)))
+                    (def *bash-cancelled* (dissoc *bash-cancelled* call)) (def *bash-stopped* (dissoc *bash-stopped* call))
+                    (if (nil? why) done
+                        (let ((out (car done)))
+                          (ok (str (list (if (ends-with? out "[exit -1]") (text-slice out 0 (- (size out) 9)) (cat out "\n"))
+                                         "[" why (fmt-duration (- (clock/ms) start)) "; its process was stopped, the run goes on]"))))))
+                  (let ((why (if (has-key? *bash-stopped* call) nil
+                                 (if (has-key? *bash-cancelled* call) "Cancelled by the user after "
+                                     (if (if interruptible (< seen (newest-user c)) #f) "Interrupted by a steering message after " nil)))))
+                    (if (nil? why) nil
+                        (begin (def *bash-stopped* (assoc *bash-stopped* call why)) (proc/kill (get op 'handle)) nil)))))))))))))
+(defaction "bash-cancel" (fn (body page)
+  (let ((call (text-of (or2 (arg body "call") ""))))
+    (if (any? (fn (c) (let ((op (get *inflight* c))) (if (= (get op 'kind) 'tool) (= (car (get op 'call)) call) #f))) (map-keys *inflight*))
+        (begin (def *bash-cancelled* (assoc *bash-cancelled* call #t)) (repaint!))
+        (toast! "That command is not running.")))))
+(def bash-cancel-button (fn (call)
+  (str (list "<button type=\"button\" class=\"bash-cancel\" title=\"Cancel this command; the run goes on\" aria-label=\"Cancel\" data-post=\"/api/bash-cancel\"" (attr "data-arg-call" call) ">×</button>"))))
+(defcss ".bash-cancel{border-radius:4px;padding:0 6px;color:var(--muted-foreground);font-size:14px;line-height:18px}.bash-cancel:hover{background:var(--accent);color:var(--error)}")
+
+; ---- background groups
+;
+; A small Perl keeper leaves the call's process group, starts the command in
+; a group of its own and notes how it ended, so the group outlives the call.
+; <home>/background/<conversation>/<name>.{pid,log,exit}
+(def bg-keeper "use POSIX;my($b,$c)=@ARGV;pipe(R,W);if(fork){close W;<R>;exit 0}close R;POSIX::setsid();open STDIN,'<','/dev/null';open STDOUT,'>>',\"$b.log\";open STDERR,'>&STDOUT';my $p=fork;if(!$p){setpgrp(0,0);close W;exec '/bin/sh','-c',$c;exit 127}setpgrp($p,$p);my $s=`ps -o lstart= -p $p`;open F,'>',\"$b.pid\";print F \"$p\\n$s\";close F;print W \"x\\n\";close W;waitpid $p,0;my $r=($?&127)?'signal '.($?&127):$?>>8;open F,'>',\"$b.tmp\";print F $r;close F;rename \"$b.tmp\",\"$b.exit\"")
+(defrecord 'bg-start (fn (args) (put-in 'background (car args) (list (second args) (third args) (fourth args)))))   ; name -> (conv pgid command)
+(defrecord 'bg-end (fn (args) (set-st 'background (dissoc (map-of 'background) (car args)))))
+(def bg-base (fn (name c) (str (list *home* "/background/" c "/" name))))
+(def *bg-count* 0)
+(def bg-of (fn (c) (filter (fn (n) (= (car (get (map-of 'background) n)) c)) (map-keys (map-of 'background)))))
+(def concluded-above? (fn (c) (if (nil? c) #f (if (= (conv-field c 'status) 'concluded) #t (concluded-above? (conv-field c 'owner))))))
+
+(def start-background (fn (ctx cmd rest)
+  (def *bg-count* (+ *bg-count* 1))
+  (let ((c (get ctx 'conv)) (name (str (list (hex-of (clock/epoch-ms) 11) "-" *bg-count*))))
+    (let ((base (bg-base name c)))
+      (fs/mkdir (str (list *home* "/background/" c)))
+      (let ((started (*coding-bash-run* ctx (cons (str (list "perl -e " (sh-quote bg-keeper) " " (sh-quote base) " " (sh-quote cmd))) rest)))
+            (answer (fn (r)
+              (if (second r) r
+                  (let ((pgid (text->int (first-line (or2 (fs/read (cat base ".pid")) "")))))
+                    (if (nil? pgid) (fail (cat "The background command did not start.\n" (car r)))
+                        (begin (commit (list 'bg-start name c pgid cmd))
+                               (if (concluded-above? c) (stop-group! name) nil)
+                               (ok (str (list "Started in the background: process group " pgid ".\nOutput: " base ".log\nStop it with: kill -- -" pgid "\nWhen it ends by itself you get its exit code and last lines as an input; it also stops when this conversation is concluded or Ultimate restarts."))))))))))
+        (if (pending? started)
+            (let ((op (second started))) (pending (assoc op 'poll (fn () (let ((r ((get op 'poll)))) (if (nil? r) nil (answer r)))))))
+            (answer started)))))))
+
+;; Signals a group only while its leader is still the process we started.
+(def kill-group (fn (base)
+  (proc/run (list "/bin/sh" "-c" "p=$(sed -n 1p \"$1.pid\" 2>/dev/null); [ -n \"$p\" ] || exit 0; s=$(sed -n '2p' \"$1.pid\"); [ \"$(ps -o lstart= -p \"$p\")\" = \"$s\" ] || exit 0; kill -TERM -- -\"$p\" 2>/dev/null; sleep 0.3; kill -KILL -- -\"$p\" 2>/dev/null; exit 0" "sh" base) nil nil 10000)))
+(def stop-group! (fn (name)
+  (let ((b (get (map-of 'background) name)))
+    (if (nil? b) nil
+        (let ((base (bg-base name (car b))))
+          (kill-group base)
+          (commit (list 'bg-end name))
+          (each (fn (x) (fs/remove (cat base x))) '(".pid" ".exit")))))))
+(on 'conclude (fn (c) (each stop-group! (bg-of c))))
+
+(def group-ended! (fn (name how)
+  (let ((b (get (map-of 'background) name)))
+    (let ((c (car b)) (base (bg-base name (car b))))
+      (commit (list 'bg-end name))
+      (each (fn (x) (fs/remove (cat base x))) '(".pid" ".exit"))
+      (if (concluded-above? c) nil
+          (with-sender "[background]" (fn ()
+            (submit! c (str (list "[background.ended] " (if (starts-with? how "signal") (cat "Killed by " how) (cat "Exit " how)) " · $ " (cut (third b) 400) "\nLog: " base ".log\nLast lines:\n" (unlines (take-last (lines (tail-text (or2 (fs/read (cat base ".log")) "") 6000)) 20)))) "steer"))))))))
+(on 'tick (fn (now)
+  (each (fn (n) (let ((how (fs/read (cat (bg-base n (car (get (map-of 'background) n))) ".exit")))) (if (nil? how) nil (group-ended! n how)))) (map-keys (map-of 'background)))))
+;; A restart ends what an earlier process started; the agent starts it again.
+(on 'boot (fn (u)
+  (each (fn (n) (let ((b (get (map-of 'background) n)))
+                  (stop-group! n)
+                  (if (concluded-above? (car b)) nil
+                      (add-entry (car b) 'system (list (str (list "The restart stopped the background command `" (cut (third b) 200) "`; start it again if you still need it.")))))))
+        (map-keys (map-of 'background)))))
+
+; ---- a record of each commit made through bash (hooks in commit-trailer)
+
+(defrecord 'committed (fn (args) (set-st 'commits-made (take-last (append (or2 (st 'commits-made) nil) (list args)) 500))))
+; (conv sha parents repo worktree branch subject rewritten-from)
+(def record-commits! (fn (c log)
+  (let ((text (or2 (fs/read log) "")))
+    (fs/remove log)
+    (let ((ls (filter (fn (l) (not (= l ""))) (lines text))))
+      (let ((rewrites (fold (fn (m l) (let ((w (text/split l "\t"))) (if (= (car w) "rewrite") (assoc m (third w) (second w)) m))) (dict) ls)))
+        (each (fn (l)
+                (let ((w (text/split l "\t")))
+                  (let ((show (git (third w) (list "show" "-s" "--format=%H%x09%P%x09%s" (second w)))))
+                    (if (= (get show 'code) 0)
+                        (let ((f (text/split (text/trim (get show 'out)) "\t")))
+                          (commit (list 'committed c (car f) (second f) (common-dir (third w)) (third w) (if (= (fourth w) "") nil (fourth w)) (text/join (drop f 2) "\t") (get-or rewrites (car f) nil))))
+                        nil))))
+              (dedupe (filter (fn (l) (starts-with? l "commit\t")) ls))))))))

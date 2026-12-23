@@ -1,0 +1,86 @@
+; stale-refs: every landing warns about paths that no longer exist in the
+; Markdown agents read: AGENTS.md, agents/, skills/ and extension READMEs,
+; there and under .ultimate/. A reference is a local Markdown link, or a
+; backticked path whose first segment is in the project; fenced code is
+; skipped. The lander reports those in files the landing changed or that
+; point at paths it changed; they never block it. A path meant not to exist
+; goes on a line of .ultimate/refs-ignore, as written; a line naming a file
+; accepts all of that file's references.
+(defextension "stale-refs" "Landings warn about paths in agents, skills and READMEs that no longer exist." #t)
+
+(def path-segments (fn (p)
+  (reverse (fold (fn (acc s) (if (member? s '("" ".")) acc (if (if (= s "..") (if (empty? acc) #f (not (= (car acc) ".."))) #f) (cdr acc) (cons s acc))))
+                 nil (text/split p "/")))))
+(def path-normal (fn (p) (text/join (path-segments p) "/")))
+(def parent-dir (fn (p) (text/join (reverse (cdr (reverse (text/split p "/")))) "/")))
+
+(def refs-scope? (fn (f)
+  (let ((g (if (starts-with? f ".ultimate/") (text-after f ".ultimate/") f)))
+    (if (not (ends-with? g ".md")) #f
+        (if (member? f '("AGENTS.md" ".ultimate/README.md")) #t
+            (if (if (starts-with? g "agents/") #t (starts-with? g "skills/")) #t
+                (let ((s (text/split g "/")))
+                  (if (if (= (car s) "extensions") (< 2 (count s)) #f)
+                      (if (= (count s) 3) (= (third s) "README.md") (member? (third s) '("agents" "skills"))) #f))))))))
+
+(def strip-ref (fn (r)
+  (let ((r (car (split-once r "#"))))
+    (let ((parts (text/split r ":")))
+      (if (< (count parts) 2) r
+          (let ((tail (last parts)))
+            (if (if (= tail "") #f (all? (fn (i) (let ((b (text-byte tail i))) (if (digit? b) #t (= b 45)))) (range 0 (size tail))))
+                (text-slice r 0 (- (size r) (+ 1 (size tail)))) r)))))))
+(def not-a-path? (fn (r)
+  (if (any? (fn (m) (contains? r m)) '("<" ">" "{" "}" "*" "$" "|" "[" "]" "(" ")" "=" "," ";" "'" "\"" "://" " ")) #t
+      (any? (fn (m) (starts-with? r m)) '("@" "~" "/" "-")))))
+
+;; the code spans of a line, and its text without them
+(def code-spans (fn (line)
+  (let ((parts (text/split line "`")))
+    (fold (fn (acc i) (let ((x (nth parts i)))
+                        (if (if (= (- i (* 2 (/ i 2))) 1) (< i (- (count parts) 1)) #f) (list (append (car acc) (list x)) (second acc))
+                            (list (car acc) (cat (second acc) x)))))
+          (list nil "") (range 0 (count parts))))))
+(def link-refs (fn (text at acc)
+  (let ((open (text/find text "](" at)))
+    (if (nil? open) (reverse acc)
+        (let ((close (text/find text ")" open)))
+          (if (nil? close) (reverse acc)
+              (link-refs text close (cons (car (text/split (text-slice text (+ open 2) close) " ")) acc))))))))
+(def outside-link? (fn (r) (if (= r "") #t (if (any? (fn (m) (starts-with? r m)) '("/" "~")) #t (contains? (car (text/split r "/")) ":")))))
+
+(def git-lines (fn (dir args) (let ((r (git dir args))) (if (= (get r 'code) 0) (filter (fn (l) (not (= l ""))) (lines (get r 'out))) nil))))
+;; ((file line ref targets) ...) of a checkout
+(def stale-refs (fn (root)
+  (let ((files (dedupe (git-lines root (list "ls-files" "--cached" "--others" "--exclude-standard" "--" "AGENTS.md" ".ultimate" "agents" "skills" "extensions"))))
+        (top (fold (fn (m n) (assoc m n #t)) (dict) (git-lines root (list "ls-tree" "--name-only" "HEAD"))))
+        (ignored (filter (fn (l) (if (= l "") #f (not (starts-with? l "#")))) (map-list text/trim (lines (or2 (fs/read (path-join root ".ultimate/refs-ignore")) ""))))))
+    (flatten1 (map-list (fn (file) (stale-in-file root file top ignored))
+                        (filter (fn (f) (if (refs-scope? f) (if (member? f ignored) #f (fs/exists? (path-join root f))) #f)) files))))))
+(def stale-in-file (fn (root file top ignored)
+  (let ((dir (parent-dir file)))
+    (let ((known? (fn (ref) (let ((s (car (text/split ref "/")))) (if (has-key? top s) #t (fs/exists? (path-join root (path-normal (str (list dir "/" s)))))))))
+          (targets (fn (ref) (dedupe (list (path-normal (str (list dir "/" ref))) (path-normal ref))))))
+      (third (fold (fn (acc line)
+                     (let ((n (+ (car acc) 1)) (fence (let ((t (text/trim line))) (if (starts-with? t "```") #t (starts-with? t "~~~")))))
+                       (let ((inside (if fence (not (second acc)) (second acc))))
+                         (if (if fence #t inside) (list n inside (third acc))
+                             (let ((spans (code-spans line)))
+                               (let ((refs (dedupe (append (filter (fn (r) (not (outside-link? r))) (map-list strip-ref (link-refs (second spans) 0 nil)))
+                                                           (filter (fn (r) (if (contains? r "/") (if (not-a-path? r) #f (known? r)) #f)) (map-list strip-ref (car spans)))))))
+                                 (list n inside
+                                       (append (third acc)
+                                               (map-list (fn (r) (list file n r (targets r)))
+                                                         (filter (fn (r) (if (member? r ignored) #f (not (any? (fn (t) (fs/exists? (path-join root t))) (targets r))))) refs))))))))))
+                   (list 0 #f nil) (lines (fs/read (path-join root file)))))))))
+(def refs-touched-by (fn (stale changed)
+  (filter (fn (x) (if (member? (car x) changed) #t
+                      (any? (fn (path) (any? (fn (t) (if (= path t) #t (starts-with? path (cat t "/")))) (fourth x))) changed)))
+          stale)))
+(def stale-ref-lines (fn (dir changed)
+  (if (not (ext-on? "stale-refs")) nil
+      (with-handler (* p) nil
+        (let ((hits (refs-touched-by (stale-refs dir) changed)))
+          (if (empty? hits) nil
+              (cons (str (list "Stale references (" (count hits) "):"))
+                    (map-list (fn (x) (str (list (car x) ":" (second x) ": `" (third x) "` does not exist; fix the path, or add it to .ultimate/refs-ignore"))) (take hits 20)))))))))

@@ -192,4 +192,7 @@
     (check-cache-busts)
     (check-diagrams)
     (fs/remove dir)
+    (check "a credential in a script's arguments is left out" "echo […] […] x" (scrub-text "echo TOKEN=abc ghp_0123456789abcdefghij0 x"))
+    (check "stale references: a path is resolved" "docs/a.md" (path-normal "extensions/x/../../docs/./a.md"))
+    (check "stale references: line and anchor are dropped" '("lib/x.ts" "b.md") (list (strip-ref "lib/x.ts:12-14") (strip-ref "b.md#top")))
     (check-report "core"))))
