@@ -218,6 +218,15 @@
 (def toast! (fn (text) (toast-level! (toast-level text) text)))
 (def toast-level (fn (text) (let ((t (lower-ascii text))) (if (any? (fn (w) (contains? t w)) (list "failed" "error" "could not")) "error" (if (any? (fn (w) (contains? t w)) (list "must be" " first" "no such" "gave no" "no longer" "still working" "cannot" "is not")) "warning" "info")))))
 (def *acting-page* nil)      ; the page whose action runs
+; An action that answers later keeps the page that asked: (answer-page page f)
+; is f, run as that page's action.
+(def answer-page (fn (page f)
+  (let ((id (get-or (or2 page (dict)) 'id nil)))
+    (fn (x) (let ((before *acting-page*))
+      (def *acting-page* id)
+      (let ((out (with-handler (* p) (begin (def *acting-page* before) (signal (get p 'kind) (get p 'message))) (f x))))
+        (def *acting-page* before)
+        out))))))
 (def toast-level! (fn (level text)
   (if (nil? *pages*) nil
       (if (if *acting-page* (has-key? *pages* *acting-page*) #f) (net/send (get (get *pages* *acting-page*) 'conn) (patch "toast" level text))

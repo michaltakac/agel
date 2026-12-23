@@ -50,4 +50,8 @@
 (check "a check's value is its label" (car (program-events (program-node "notes"))) (list 'toggle "milk <b>"))
 (check "forms and text are the same source" (program-refusal "tally" (program-forms-text (list 'quote (agel/read tally)))) nil)
 
+; the example the tool shows a model is one that works
+(def shown (let ((doc (get (get *tools* "program") 'doc))) (car (agel/read (text-slice doc (text/find doc "(program \"make\" \"glasses\"" 0) (size doc))))))
+(check "the tool's own example passes its trial" (program-trial "glasses" (program-forms-text (fifth shown)) (program-forms-text (nth shown 5)) 86400000) nil)
+
 (def main (fn (args) (check-report "programs")))

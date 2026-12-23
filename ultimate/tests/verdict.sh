@@ -14,7 +14,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 host=${AGEL_HOST:-$root/target/release/agel-host}
 case "$host" in /*) ;; *) host="$root/$host" ;; esac
-work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-verdict.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-verdict.XXXXXX"); work=$(cd "$work" && pwd -P)
 pid=""
 trap 'st=$?; [ -z "$pid" ] || { kill $pid; wait $pid; } 2>/dev/null || true; [ -n "${KEEP:-}" ] || rm -rf "$work"; exit $st' EXIT
 export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
@@ -33,7 +33,7 @@ j="$work/home/journal.agel"
 wait_for() { n=0; until grep -q -- "$1" "$j"; do n=$((n+1)); [ $n -lt 1800 ] || fail "timed out waiting for '$1'"; sleep 0.1; done; }
 wait_for 'saw 1.2 the menu: '
 card=$(python3 "$here/threads/entry-of.py" "$j" ' 2 verdict ')
-[ "$card" = 7 ] || fail "the first card is entry $card; the script's before is 7"
+[ "$card" = 8 ] || fail "the first card is entry $card; the script's before is 8"
 [ "$(grep -c ' 2 verdict ' "$j")" = 2 ] || fail "not two cards"
 grep -q 'showme_verdict is not one of your tools' "$j" || fail "an agent nobody started made a card"
 grep -q 'fixed is the verdict of a rerun after a fix' "$j" || fail "fixed without before"

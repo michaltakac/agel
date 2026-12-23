@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """A model for Agel OS, over plain HTTP on this computer.
 
-Agel OS has no TLS, so it reaches a model through a program that has: a local
-server (Ollama, LM Studio, llama.cpp), or this one, which answers the same
-chat-completions requests with the Claude Code login of this computer.
+Agel OS has no TLS, so it reaches a model through this program, which answers
+chat-completions requests with the Claude Code or Codex login of this computer,
+or with a model that runs here in Ollama. Any other local server that speaks
+the same protocol (LM Studio, llama.cpp) can take its place.
 
-  scripts/agel-model.py [--port 4800] [--model sonnet]
+  scripts/agel-model.py [--port 4800] [--with claude|codex|ollama] [--model NAME]
   scripts/agel-model.py --script FILE     replies from a JSON list, for tests:
                                           each is a text, given in order, or
                                           [WORDS, TEXT], given to the first
                                           request whose last part has WORDS
 
-Claude Code runs without tools, settings or MCP servers: it only writes text.
+Claude Code runs without tools, settings or MCP servers, and Codex without the
+user's configuration, in an empty folder it can only read: they write text.
 The server listens on 127.0.0.1; Agel OS reaches it as `gateway`.
 """
 import argparse
@@ -20,13 +22,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 def claude(model, system, prompt):
     with tempfile.TemporaryDirectory() as empty:
         run = subprocess.run(
-            ["claude", "-p", "--output-format", "json", "--model", model, "--tools", "",
+            ["claude", "-p", "--output-format", "json", "--model", model or "sonnet", "--tools", "",
              "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
              "--system-prompt", system],
             input=prompt, capture_output=True, text=True, cwd=empty, timeout=900,
@@ -40,6 +43,38 @@ def claude(model, system, prompt):
     usage = answer.get("usage", {})
     read = sum(usage.get(k, 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     return answer["result"], {"prompt_tokens": read, "completion_tokens": usage.get("output_tokens", 0)}
+
+
+def codex(model, system, prompt):
+    with tempfile.TemporaryDirectory() as empty, tempfile.NamedTemporaryFile("r") as answer:
+        run = subprocess.run(
+            ["codex", "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
+             "--sandbox", "read-only", "--color", "never", "--output-last-message", answer.name]
+            + (["--model", model] if model else []) + ["-"],
+            input="Answer as the assistant described below, in text only. Its tools are not yours: "
+                  "where it would use one, write the call block it describes and stop.\n\n"
+                  "%s\n\n%s" % (system, prompt),
+            capture_output=True, text=True, cwd=empty, timeout=900,
+        )
+        text = answer.read()
+    if run.returncode or not text.strip():
+        raise RuntimeError((run.stderr or run.stdout or "codex answered nothing")[-500:])
+    return text, {"prompt_tokens": len(prompt) // 4, "completion_tokens": len(text) // 4}
+
+
+def ollama(model, system, prompt):
+    request = {
+        "model": model or "qwen3:30b-a3b", "stream": False, "think": False,
+        # Ollama's own default would cut the system prompt off.
+        "options": {"num_ctx": 32768, "temperature": 0.2},
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt + "\n/no_think"}],
+    }
+    call = urllib.request.Request("http://127.0.0.1:11434/api/chat", json.dumps(request).encode(),
+                                  {"Content-Type": "application/json"})
+    with urllib.request.urlopen(call, timeout=1800) as answer:
+        said = json.load(answer)
+    return said["message"]["content"], {"prompt_tokens": said.get("prompt_eval_count", 0),
+                                        "completion_tokens": said.get("eval_count", 0)}
 
 
 def scripted(replies, prompt):
@@ -56,7 +91,8 @@ def scripted(replies, prompt):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=4800)
-    parser.add_argument("--model", default="sonnet")
+    parser.add_argument("--with", dest="program", choices=("claude", "codex", "ollama"), default="claude")
+    parser.add_argument("--model", help="the program's name for a model; its default without")
     parser.add_argument("--script")
     parser.add_argument("--log", help="append each request and reply to this file")
     arguments = parser.parse_args()
@@ -74,7 +110,7 @@ def main():
                 said["system" if message["role"] == "system" else "user"] += content
             try:
                 if replies is None:
-                    text, usage = claude(arguments.model, said["system"], said["user"])
+                    text, usage = {"claude": claude, "codex": codex, "ollama": ollama}[arguments.program](arguments.model, said["system"], said["user"])
                 else:
                     with lock:
                         text = scripted(replies, said["user"])

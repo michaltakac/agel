@@ -266,7 +266,7 @@ lines and send them to an agent\"). Group small fixes into one line. No bullets,
 ; ---- actions
 
 (def upd-toast (fn (r) (toast! (if (get r "ok") (if (member? "core" (get r "layers")) "Updated. Restart to run the new core." "Updated.") (cat "Update refused: " (get r "reason"))))))
-(defaction "update" (fn (body page) (upd-apply! #f upd-toast)))
+(defaction "update" (fn (body page) (upd-apply! #f (answer-page page upd-toast))))
 (defpostroute "/api/update-apply" (fn (request)
   ; a check that happens to run is waited for, not a reason to refuse
   (let ((cell (mcp-serial)) (deadline (+ (clock/ms) 60000)))
@@ -305,7 +305,8 @@ lines and send them to an agent\"). Group small fixes into one line. No bullets,
 (defaction "update-remote" (fn (body page)
   (let ((r (find-first (fn (r) (= (car r) (arg body "machine"))) *upd-remotes*)))
     (if (if r (third r) nil)
-        (post-job (cat (third r) "/api/update-apply") (dict) 180 (fn (j code err) (begin (toast! (if (= code 0) (str (list "Updated " (car r))) (str (list (car r) ": " (if j (get-or j "reason" err) err))))) (def *upd-remotes-at* -100000))))
+        (let ((tell (answer-page page toast!)))
+        (post-job (cat (third r) "/api/update-apply") (dict) 180 (fn (j code err) (begin (tell (if (= code 0) (str (list "Updated " (car r))) (str (list (car r) ": " (if j (get-or j "reason" err) err))))) (def *upd-remotes-at* -100000)))))
         (toast! "That machine did not answer.")))))
 (def upd-remote-rows (fn ()
   (upd-remote-poll!)
