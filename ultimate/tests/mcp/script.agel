@@ -1,0 +1,11 @@
+; Scripted replies for mcp.sh, one turn per message it sends.
+(ultimate
+  "One.\n```call\n(mcp)\n(mcp \"files\")\n(mcp \"files\" match \"(?i)^GWS_docs\")\n(mcp \"files\" \"gws_docs_list\" \"{}\")\n(mcp \"files\" match \"(\")\n(mcp \"files\" \"env\" \"{\\\"list\\\": [], \\\"half\\\": 0.5}\")\n(mcp \"files\" \"refuse\")\n(mcp \"files\" \"bad\")\n(mcp \"files\" \"gws_docs_fetch\")\n(mcp \"files\" \"env\" \"nope\")\n(mcp \"off\" \"env\")\n(mcp \"many\")\n(mcp \"files\" \"grow\")\n```"
+  "one-done"
+  "Two.\n```call\n(mcp \"files\" match \"grown\")\n(mcp \"files\" \"die\")\n```"
+  "two-done"
+  "Three.\n```call\n(mcp \"web\" \"gws_mail_send\")\n(mcp \"web\" \"slow\")\n(mcp \"web\" \"bad\")\n(mcp \"web\" \"grow\")\n```"
+  "three-done"
+  "Four.\n```call\n(mcp \"web\" match \"grown\")\n(mcp \"files\" \"slow\")\n```"
+  "Five.\n```call\n(mcp \"files\" \"gws_docs_get\")\n(codemode \"(size (tool (list 'mcp \\\"files\\\")))\")\n```"
+  "five-done")

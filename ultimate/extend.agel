@@ -24,10 +24,18 @@
 
 (def *extensions* nil)
 (def *settings-gen* 0)
+; What each extension registers, newest first: (extension kind name). The
+; Extensions panel shows it when a row is opened.
+(def *offers* nil)
+(def offer! (fn (kind name) (if (nil? *current-ext*) nil (def *offers* (cons (list *current-ext* kind name) *offers*)))))
+; The file a user or project extension came from; nil for a built-in.
+(def *ext-files* (dict))
+(def *ext-file* nil)
 ; What the registrations after it belong to, until the next defextension.
 (def *current-ext* nil)
 (def defextension (fn (name description on)
   (def *current-ext* name)
+  (def *ext-files* (assoc *ext-files* name *ext-file*))
   (def *extensions* (append (filter (fn (x) (not (= (car x) name))) *extensions*) (list (list name description on))))
   (def *settings-gen* (+ *settings-gen* 1))))
 ; Turned on or off from the Extensions panel (a choice), else its default.
@@ -45,11 +53,19 @@
 (def ext-on-now? (fn (name)
   (if (nil? name) #t
   (let ((x (find-first (fn (x) (= (car x) name)) *extensions*)))
-    (let ((chosen (choice (cat "ext:" name) nil)))
-      (if (some? chosen) chosen
-          (let ((listed (fn (k) (let ((ex (get-or (if (= (type-of *settings*) 'map) *settings* (dict)) "extensions" nil)))
-                                  (if (= (type-of ex) 'map) (member? name (or2 (get-or ex k nil) nil)) #f)))))
-            (if (listed "enable") #t (if (listed "disable") #f (if x (third x) #t))))))))))
+    (let ((d (ext-decision name))) (if (some? (second d)) (second d) (if x (third x) #t)))))))
+; (layer on): what decides whether an extension runs. The manager is always
+; on; a project's extension needs the project's setup; then this instance's
+; own switch, then the project's, then the user's extensions.enable/disable
+; lists, else the default (on is nil).
+(def ext-decision (fn (name)
+  (let ((file (get-or *ext-files* name nil)) (chosen (choice (cat "ext:" name) nil))
+        (listed (find-first (fn (l) (if (member? name (second l)) #t (member? name (third l)))) *ext-lists*)))
+    (if (= name "manager") (list 'core #t)
+    (if (if file (if *trusted* #f (starts-with? file (path-join *project* ".ultimate/"))) #f) (list 'project #f)
+    (if (some? chosen) (list 'here chosen)
+    (if listed (list (car listed) (member? name (second listed)))
+        (list (if file 'folder 'default) nil))))))))
 ;; Extensions beside the built-in ones: every `*.agel` in the user
 ;; directory's `extensions/`, then the trusted project's
 ;; `.ultimate/extensions/`, each form evaluated into the running world after
@@ -70,7 +86,9 @@
           (let ((forms (with-handler (* p) (begin (def *ext-load-errors* (append *ext-load-errors* (list (list path (cat "does not read: " (get p 'message)))))) nil)
                          (agel/read (or2 (fs/read path) "")))))
             (def *current-ext* nil)
-            (each (fn (form) (with-handler (* p) (def *ext-load-errors* (append *ext-load-errors* (list (list path (get p 'message))))) (eval form))) forms)))
+            (def *ext-file* path)
+            (each (fn (form) (with-handler (* p) (def *ext-load-errors* (append *ext-load-errors* (list (list path (get p 'message))))) (eval form))) forms)
+            (def *ext-file* nil)))
         (layer-extension-files))))
 
 ; Registrations carry their extension; one turned off drops out.
@@ -79,16 +97,19 @@
 
 (def *panel-tabs* nil)
 (def defpanel (fn (key label render)
+  (offer! 'panel label)
   (def *panel-tabs* (append (filter (fn (t) (not (= (car t) key))) *panel-tabs*) (list (list key label render *current-ext*))))))
 (def live-panels (fn () (filter (fn (t) (ext-on? (fourth t))) *panel-tabs*)))
 
 (def *ext-surfaces* nil)
 (def defsurface (fn (name render)
+  (offer! 'surface name)
   (def *ext-surfaces* (append (filter (fn (t) (not (= (car t) name))) *ext-surfaces*) (list (list name render *current-ext*))))))
 (def live-surfaces (fn () (filter (fn (t) (ext-on? (third t))) *ext-surfaces*)))
 
 (def *ext-commands* nil)
 (def defcommand (fn (group label run keys)
+  (offer! 'command label)
   (def *ext-commands* (append *ext-commands* (list (list group label run keys))))
   (def *palette-html* nil)))
 
@@ -124,13 +145,13 @@
 (def defabove (fn (render) (def *entry-above* (append *entry-above* (list (owned render))))))
 
 (def *ext-actions* (dict))
-(def defaction (fn (name f) (def *ext-actions* (assoc *ext-actions* name f))))
+(def defaction (fn (name f) (offer! 'action name) (def *ext-actions* (assoc *ext-actions* name f))))
 
 (def *ext-routes* (dict))
-(def defroute (fn (path f) (def *ext-routes* (assoc *ext-routes* path f))))
+(def defroute (fn (path f) (offer! 'document path) (def *ext-routes* (assoc *ext-routes* path f))))
 
 (def *prompt-parts* nil)
-(def defprompt (fn (render) (def *prompt-parts* (append *prompt-parts* (list (owned render))))))
+(def defprompt (fn (render) (offer! 'prompt "a prompt section") (def *prompt-parts* (append *prompt-parts* (list (owned render))))))
 
 (def *client-js* nil)
 (def defclient (fn (js) (def *client-js* (append *client-js* (list js)))))
@@ -138,7 +159,7 @@
 (def defcss (fn (css) (def *client-css* (append *client-css* (list css)))))
 
 (def *hooks* (dict))
-(def on (fn (event f) (def *hooks* (assoc *hooks* event (append (get-or *hooks* event nil) (list (owned f)))))))
+(def on (fn (event f) (offer! 'hook (text-of event)) (def *hooks* (assoc *hooks* event (append (get-or *hooks* event nil) (list (owned f)))))))
 ; A notice for the Activity feed: a (feed ...) record, the same text at most
 ; once in ten minutes.
 (def *notice-seen* (dict))
@@ -164,6 +185,7 @@
 
 (def *ext-dialogs* nil)
 (def defdialog (fn (name render)
+  (offer! 'dialog name)
   (def *ext-dialogs* (append (filter (fn (t) (not (= (car t) name))) *ext-dialogs*) (list (list name render))))))
 (def ext-dialog (fn (name page)
   (let ((d (find-first (fn (t) (= (car t) name)) *ext-dialogs*)))
@@ -278,7 +300,20 @@
               (with-handler (* problem) (io/eprint (say (list "job: " (get problem 'message) "\n")))
                 ((get j 'done) (cat (get j2 'out) (get rest 'out)) (cat (get j2 'err) (get rest 'err)) code))
               nil)))))))
-(def job-handles (fn () (map-list (fn (j) (get j 'h)) *jobs*)))
+(def job-handles (fn () (append (map-list (fn (j) (get j 'h)) *jobs*) (pump-handles))))
+; Long-lived processes an extension reads itself (MCP servers):
+; (defpump handles work): the loop also waits on (handles), and runs (work)
+; on every pass.
+(def *pumps* nil)
+(def defpump (fn (handles work) (def *pumps* (append *pumps* (list (list *current-ext* handles work))))))
+(def live-pumps (fn () (filter (fn (x) (ext-on? (car x))) *pumps*)))
+(def pump-handles (fn () (fold (fn (acc x) (append acc (or2 (with-handler (* p) nil ((second x))) nil))) nil (live-pumps))))
+(def run-pumps (fn () (each (fn (x) (with-handler (* p) (io/eprint (say (list "pump: " (get p 'message) "\n"))) ((third x)))) (live-pumps))))
+; (defswitch (fn (on) ...)): told when its extension is turned on or off
+; live (its hooks no longer run once it is off).
+(def *switches* nil)
+(def defswitch (fn (f) (def *switches* (append *switches* (list (list *current-ext* f))))))
+(def switched! (fn (name on) (each (fn (x) (if (= (car x) name) (with-handler (* p) (io/eprint (say (list "switch " name ": " (get p 'message) "\n"))) ((second x) on)) nil)) *switches*)))
 
 ; HTTPS through curl (the hosts speak plain TCP only). headers is a list of
 ; "Name: value" lines; body text or nil. The answer is the curl argv.
@@ -309,7 +344,10 @@
 ;; secrets an extension declares: (name description url ext); the Secrets
 ;; panel lists them and the status line warns while one is missing
 (def *declared-secrets* nil)
-(def defsecret (fn (name description url) (def *declared-secrets* (append *declared-secrets* (list (list name description url *current-ext*))))))
+(def defsecret (fn (name description url) (offer! 'secret name) (def *declared-secrets* (append *declared-secrets* (list (list name description url *current-ext*))))))
+;; secrets known only at run time: (fn () ((name description url) ...))
+(def *secret-sources* nil)
+(def defsecrets (fn (f) (def *secret-sources* (append *secret-sources* (list (list *current-ext* f))))))
 (def read-secrets-now (fn ()
   (let ((p (path-join *user-dir* "secrets.json")))
     (with-handler (* problem) (dict) (let ((m (json-parse (fs/read p)))) (if (= (type-of m) 'map) m (dict)))))))

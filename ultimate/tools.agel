@@ -15,6 +15,7 @@
 
 (def deftool (fn (name safe doc run)
   (def *tools* (assoc *tools* name (dict 'run run 'safe safe 'doc doc)))
+  (if (member? name *tool-order*) nil (offer! 'tool name))
   (if (member? name *tool-order*) nil (def *tool-order* (append *tool-order* (list name))))))
 
 (def ok (fn (output) (list output #f)))
