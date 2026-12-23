@@ -5,7 +5,7 @@
 use crate::protocol::disk;
 use crate::sys::{read, write};
 
-mod sdhci {
+mod register {
     /// Block size (low half) and block count (high half).
     pub const BLOCK: usize = 0x04;
     pub const ARGUMENT: usize = 0x08;
@@ -89,17 +89,17 @@ struct Card {
 unsafe fn sd_wait(mmio: usize, mask: u32) -> Result<(), u64> {
     let mut polls = 0;
     loop {
-        let status = unsafe { read(mmio, sdhci::INTERRUPT_STATUS) };
-        if status & sdhci::INT_ERROR != 0 {
-            unsafe { write(mmio, sdhci::INTERRUPT_STATUS, status) };
+        let status = unsafe { read(mmio, register::INTERRUPT_STATUS) };
+        if status & register::INT_ERROR != 0 {
+            unsafe { write(mmio, register::INTERRUPT_STATUS, status) };
             return Err(disk::DEVICE_ERROR);
         }
         if status & mask != 0 {
-            unsafe { write(mmio, sdhci::INTERRUPT_STATUS, mask) };
+            unsafe { write(mmio, register::INTERRUPT_STATUS, mask) };
             return Ok(());
         }
         polls += 1;
-        if polls > sdhci::POLL_LIMIT {
+        if polls > register::POLL_LIMIT {
             return Err(disk::TIMEOUT);
         }
     }
@@ -114,25 +114,25 @@ unsafe fn sd_command(
     transfer: u32,
 ) -> Result<u32, u64> {
     let mut polls = 0;
-    while unsafe { read(mmio, sdhci::PRESENT_STATE) }
-        & (sdhci::STATE_COMMAND_INHIBIT | sdhci::STATE_DATA_INHIBIT)
+    while unsafe { read(mmio, register::PRESENT_STATE) }
+        & (register::STATE_COMMAND_INHIBIT | register::STATE_DATA_INHIBIT)
         != 0
     {
         polls += 1;
-        if polls > sdhci::POLL_LIMIT {
+        if polls > register::POLL_LIMIT {
             return Err(disk::BUSY);
         }
     }
     unsafe {
-        write(mmio, sdhci::INTERRUPT_STATUS, 0xffff_ffff);
-        write(mmio, sdhci::ARGUMENT, argument);
+        write(mmio, register::INTERRUPT_STATUS, 0xffff_ffff);
+        write(mmio, register::ARGUMENT, argument);
         write(
             mmio,
-            sdhci::COMMAND,
+            register::COMMAND,
             (index << 24) | (flags << 16) | transfer,
         );
-        sd_wait(mmio, sdhci::INT_COMMAND_COMPLETE)?;
-        Ok(read(mmio, sdhci::RESPONSE))
+        sd_wait(mmio, register::INT_COMMAND_COMPLETE)?;
+        Ok(read(mmio, register::RESPONSE))
     }
 }
 
@@ -141,20 +141,26 @@ unsafe fn sd_clock(mmio: usize, divider: u32) -> Result<(), u64> {
     unsafe {
         write(
             mmio,
-            sdhci::CLOCK_CONTROL,
-            sdhci::TIMEOUT_LONGEST | sdhci::divider(divider) | sdhci::CLOCK_INTERNAL_ENABLE,
+            register::CLOCK_CONTROL,
+            register::TIMEOUT_LONGEST
+                | register::divider(divider)
+                | register::CLOCK_INTERNAL_ENABLE,
         );
     }
     let mut polls = 0;
-    while unsafe { read(mmio, sdhci::CLOCK_CONTROL) } & sdhci::CLOCK_INTERNAL_STABLE == 0 {
+    while unsafe { read(mmio, register::CLOCK_CONTROL) } & register::CLOCK_INTERNAL_STABLE == 0 {
         polls += 1;
-        if polls > sdhci::POLL_LIMIT {
+        if polls > register::POLL_LIMIT {
             return Err(disk::BUSY);
         }
     }
     unsafe {
-        let control = read(mmio, sdhci::CLOCK_CONTROL);
-        write(mmio, sdhci::CLOCK_CONTROL, control | sdhci::CLOCK_SD_ENABLE);
+        let control = read(mmio, register::CLOCK_CONTROL);
+        write(
+            mmio,
+            register::CLOCK_CONTROL,
+            control | register::CLOCK_SD_ENABLE,
+        );
     }
     Ok(())
 }
@@ -162,30 +168,30 @@ unsafe fn sd_clock(mmio: usize, divider: u32) -> Result<(), u64> {
 /// Bring the controller and the card up: reset, power, a slow clock, then
 /// the identification sequence, then a faster clock and 512-byte blocks.
 unsafe fn sd_initialize(mmio: usize) -> Result<Card, u64> {
-    unsafe { write(mmio, sdhci::CLOCK_CONTROL, sdhci::RESET_ALL) };
+    unsafe { write(mmio, register::CLOCK_CONTROL, register::RESET_ALL) };
     let mut polls = 0;
-    while unsafe { read(mmio, sdhci::CLOCK_CONTROL) } & sdhci::RESET_ALL != 0 {
+    while unsafe { read(mmio, register::CLOCK_CONTROL) } & register::RESET_ALL != 0 {
         polls += 1;
-        if polls > sdhci::POLL_LIMIT {
+        if polls > register::POLL_LIMIT {
             return Err(disk::BUSY);
         }
     }
     unsafe {
-        write(mmio, sdhci::HOST_CONTROL, sdhci::POWER_ON_3V3);
+        write(mmio, register::HOST_CONTROL, register::POWER_ON_3V3);
         sd_clock(mmio, 0x80)?;
         // Every status is recorded and none signals: the driver polls.
-        write(mmio, sdhci::INTERRUPT_STATUS_ENABLE, 0xffff_ffff);
-        write(mmio, sdhci::INTERRUPT_SIGNAL_ENABLE, 0);
-        if read(mmio, sdhci::PRESENT_STATE) & sdhci::STATE_CARD_INSERTED == 0 {
+        write(mmio, register::INTERRUPT_STATUS_ENABLE, 0xffff_ffff);
+        write(mmio, register::INTERRUPT_SIGNAL_ENABLE, 0);
+        if read(mmio, register::PRESENT_STATE) & register::STATE_CARD_INSERTED == 0 {
             return Err(disk::ABSENT);
         }
-        sd_command(mmio, sdhci::GO_IDLE_STATE, 0, sdhci::RESPONSE_NONE, 0)?;
+        sd_command(mmio, register::GO_IDLE_STATE, 0, register::RESPONSE_NONE, 0)?;
         // A card that answers CMD8 speaks version 2 and may be high capacity.
         let version_2 = sd_command(
             mmio,
-            sdhci::SEND_IF_COND,
+            register::SEND_IF_COND,
             0x1aa,
-            sdhci::RESPONSE_48 | sdhci::CHECK_CRC | sdhci::CHECK_INDEX,
+            register::RESPONSE_48 | register::CHECK_CRC | register::CHECK_INDEX,
             0,
         )
         .is_ok_and(|response| response & 0xfff == 0x1aa);
@@ -193,16 +199,16 @@ unsafe fn sd_initialize(mmio: usize) -> Result<Card, u64> {
         let ocr = loop {
             sd_command(
                 mmio,
-                sdhci::APP_CMD,
+                register::APP_CMD,
                 0,
-                sdhci::RESPONSE_48 | sdhci::CHECK_CRC | sdhci::CHECK_INDEX,
+                register::RESPONSE_48 | register::CHECK_CRC | register::CHECK_INDEX,
                 0,
             )?;
             let ocr = sd_command(
                 mmio,
-                sdhci::SD_SEND_OP_COND,
+                register::SD_SEND_OP_COND,
                 if version_2 { 0x40ff_8000 } else { 0x00ff_8000 },
-                sdhci::RESPONSE_48,
+                register::RESPONSE_48,
                 0,
             )?;
             if ocr & (1 << 31) != 0 {
@@ -216,30 +222,30 @@ unsafe fn sd_initialize(mmio: usize) -> Result<Card, u64> {
         let high_capacity = ocr & (1 << 30) != 0;
         sd_command(
             mmio,
-            sdhci::ALL_SEND_CID,
+            register::ALL_SEND_CID,
             0,
-            sdhci::RESPONSE_136 | sdhci::CHECK_CRC,
+            register::RESPONSE_136 | register::CHECK_CRC,
             0,
         )?;
         let rca = sd_command(
             mmio,
-            sdhci::SEND_RELATIVE_ADDR,
+            register::SEND_RELATIVE_ADDR,
             0,
-            sdhci::RESPONSE_48 | sdhci::CHECK_CRC | sdhci::CHECK_INDEX,
+            register::RESPONSE_48 | register::CHECK_CRC | register::CHECK_INDEX,
             0,
         )? & 0xffff_0000;
         sd_command(
             mmio,
-            sdhci::SEND_CSD,
+            register::SEND_CSD,
             rca,
-            sdhci::RESPONSE_136 | sdhci::CHECK_CRC,
+            register::RESPONSE_136 | register::CHECK_CRC,
             0,
         )?;
         // The response words hold the CSD less its CRC byte: word 1 is
         // CSD[71:40], word 2 CSD[103:72], word 3 CSD[127:104].
-        let word1 = read(mmio, sdhci::RESPONSE + 4);
-        let word2 = read(mmio, sdhci::RESPONSE + 8);
-        let word3 = read(mmio, sdhci::RESPONSE + 12);
+        let word1 = read(mmio, register::RESPONSE + 4);
+        let word2 = read(mmio, register::RESPONSE + 8);
+        let word3 = read(mmio, register::RESPONSE + 12);
         let capacity = if word3 >> 30 == 1 {
             // Version 2: C_SIZE is CSD[69:48], in 512 KiB units.
             (u64::from((word1 >> 8) & 0x3f_ffff) + 1) * 1024
@@ -253,14 +259,14 @@ unsafe fn sd_initialize(mmio: usize) -> Result<Card, u64> {
         };
         sd_command(
             mmio,
-            sdhci::SELECT_CARD,
+            register::SELECT_CARD,
             rca,
-            sdhci::RESPONSE_48_BUSY | sdhci::CHECK_CRC | sdhci::CHECK_INDEX,
+            register::RESPONSE_48_BUSY | register::CHECK_CRC | register::CHECK_INDEX,
             0,
         )?;
         // Base clock over eight for transfers: safe on every board.
         sd_clock(mmio, 4)?;
-        write(mmio, sdhci::BLOCK, 512 | (1 << 16));
+        write(mmio, register::BLOCK, 512 | (1 << 16));
         Ok(Card {
             capacity,
             high_capacity,
@@ -278,20 +284,23 @@ unsafe fn sd_transfer(mmio: usize, card: Card, lba: u64, block: *mut u8, reading
     };
     let (index, transfer, ready) = if reading {
         (
-            sdhci::READ_SINGLE_BLOCK,
-            sdhci::TRANSFER_READ,
-            sdhci::INT_BUFFER_READ_READY,
+            register::READ_SINGLE_BLOCK,
+            register::TRANSFER_READ,
+            register::INT_BUFFER_READ_READY,
         )
     } else {
-        (sdhci::WRITE_BLOCK, 0, sdhci::INT_BUFFER_WRITE_READY)
+        (register::WRITE_BLOCK, 0, register::INT_BUFFER_WRITE_READY)
     };
     unsafe {
-        write(mmio, sdhci::BLOCK, 512 | (1 << 16));
+        write(mmio, register::BLOCK, 512 | (1 << 16));
         if let Err(status) = sd_command(
             mmio,
             index,
             address,
-            sdhci::RESPONSE_48 | sdhci::CHECK_CRC | sdhci::CHECK_INDEX | sdhci::DATA_PRESENT,
+            register::RESPONSE_48
+                | register::CHECK_CRC
+                | register::CHECK_INDEX
+                | register::DATA_PRESENT,
             transfer,
         ) {
             return status;
@@ -302,7 +311,7 @@ unsafe fn sd_transfer(mmio: usize, card: Card, lba: u64, block: *mut u8, reading
         for word in 0..512 / 4 {
             let at = block.add(word * 4);
             if reading {
-                let value = read(mmio, sdhci::BUFFER);
+                let value = read(mmio, register::BUFFER);
                 for (offset, byte) in value.to_le_bytes().iter().enumerate() {
                     at.add(offset).write_volatile(*byte);
                 }
@@ -311,10 +320,10 @@ unsafe fn sd_transfer(mmio: usize, card: Card, lba: u64, block: *mut u8, reading
                 for (offset, byte) in bytes.iter_mut().enumerate() {
                     *byte = at.add(offset).read_volatile();
                 }
-                write(mmio, sdhci::BUFFER, u32::from_le_bytes(bytes));
+                write(mmio, register::BUFFER, u32::from_le_bytes(bytes));
             }
         }
-        match sd_wait(mmio, sdhci::INT_TRANSFER_COMPLETE) {
+        match sd_wait(mmio, register::INT_TRANSFER_COMPLETE) {
             Ok(()) => disk::OK,
             Err(status) => status,
         }
@@ -348,7 +357,7 @@ impl Sd {
     }
 
     pub fn read(&mut self, sector: u64, into: &mut [u8]) -> u64 {
-        for (index, block) in into.chunks_exact_mut(512).enumerate() {
+        for (index, block) in into.as_chunks_mut::<512>().0.iter_mut().enumerate() {
             let at = sector + index as u64;
             // Safety: a whole block, in a controller `new` was given.
             let status = unsafe { sd_transfer(self.mmio, self.card, at, block.as_mut_ptr(), true) };
@@ -360,7 +369,7 @@ impl Sd {
     }
 
     pub fn write(&mut self, sector: u64, from: &[u8]) -> u64 {
-        for (index, block) in from.chunks_exact(512).enumerate() {
+        for (index, block) in from.as_chunks::<512>().0.iter().enumerate() {
             let at = sector + index as u64;
             // Safety: as `read`; a write only reads the block.
             let status =

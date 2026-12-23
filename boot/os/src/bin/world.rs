@@ -50,6 +50,11 @@ const TRIAL_US: u64 = 20_000_000;
 const CORE: &str = "/ultimate";
 const GOOD: &str = "/os/good";
 const TRIAL: &str = "/os/trial";
+const LAST_TIME: &str = "/os/time";
+
+/// No clock that says less is right: the day this was written.
+const EARLIEST: u64 = 1_798_000_000;
+const CLOCK_WAIT_MS: u64 = 10_000;
 
 // ---- memory
 
@@ -241,10 +246,8 @@ impl Console {
             if filled + 2 > CONSOLE_OUT_BYTES {
                 flush(&mut filled);
             }
-            for byte in [Some(b'\r').filter(|_| *byte == b'\n'), Some(*byte)]
-                .into_iter()
-                .flatten()
-            {
+            let line_end = *byte == b'\n';
+            for byte in line_end.then_some(b'\r').into_iter().chain([*byte]) {
                 // Safety: inside this domain's page.
                 unsafe { ((CONSOLE_OUT + filled) as *mut u8).write_volatile(byte) };
                 filled += 1;
@@ -568,17 +571,38 @@ fn clock_us(args: &[Value]) -> Result<Value, HostError> {
 }
 
 fn epoch_ms() -> u64 {
-    let state = state();
-    if state.epoch_at_zero == 0 {
-        let uptime = sys::microseconds() / 1_000_000;
-        // Safety: the keeper's page, read-only here.
-        let noted = unsafe { (NOTE as *const u64).add(note::EPOCH).read_volatile() };
-        let known = [noted, ask(channel::NET, net::STATUS, [0; 4])[2]]
-            .into_iter()
-            .find(|seconds| *seconds > uptime && *seconds != net::NONE);
-        state.epoch_at_zero = known.map_or(0, |seconds| seconds - uptime);
+    state().epoch_at_zero * 1000 + sys::microseconds() / 1000
+}
+
+/// What time it is, from the keeper's calendar clock or the network.
+fn seconds_now() -> Option<u64> {
+    // Safety: the keeper's page, read-only here.
+    let noted = unsafe { (NOTE as *const u64).add(note::EPOCH).read_volatile() };
+    [noted, ask(channel::NET, net::STATUS, [0; 4])[2]]
+        .into_iter()
+        .find(|seconds| *seconds > EARLIEST && *seconds != net::NONE)
+}
+
+/// Settle the time once, before the core runs, so that it never jumps
+/// under it: a core that sees years pass thinks it has been idle for them.
+/// A machine without a calendar clock waits for the network to say; if it
+/// does not, time goes on from the last start that knew.
+fn set_clock() {
+    let known = wait_for(Some(after_ms(CLOCK_WAIT_MS)), seconds_now);
+    let Some(store) = state().store.as_mut() else {
+        return;
+    };
+    let last = store
+        .tree()
+        .read(LAST_TIME)
+        .and_then(|text| core::str::from_utf8(text).ok()?.parse().ok())
+        .unwrap_or(EARLIEST);
+    let now = known.unwrap_or(last);
+    if known.is_none() {
+        say!("os: nobody says what time it is; going on from the last start");
     }
-    state.epoch_at_zero * 1000 + sys::microseconds() / 1000
+    let _ = store.write(LAST_TIME, now.to_string().as_bytes());
+    state().epoch_at_zero = now.saturating_sub(sys::microseconds() / 1_000_000);
 }
 
 fn clock_epoch_ms(args: &[Value]) -> Result<Value, HostError> {
@@ -1199,8 +1223,8 @@ fn recover() -> Option<String> {
         }
         (note::FIRST_START, None) => return None,
         (_, Some(_)) => roll_back(false),
-        (_, None) if restarts % 6 == 0 => roll_back(true),
-        (_, None) if restarts % 3 == 0 => roll_back(false),
+        (_, None) if restarts.is_multiple_of(6) => roll_back(true),
+        (_, None) if restarts.is_multiple_of(3) => roll_back(false),
         _ => return None,
     };
     match rolled {
@@ -1269,6 +1293,7 @@ fn run() -> ! {
         Err(problem) => say!("os: no store: {problem}"),
     }
     load_environment();
+    set_clock();
     let mut message = recover();
     let mut failures = 0_u32;
     loop {
@@ -1298,8 +1323,8 @@ fn run() -> ! {
                 }
                 let failed = outcome != Ok(0);
                 failures = if failed { failures + 1 } else { 0 };
-                if failed && (state().trial_until.is_some() || failures % 3 == 0) {
-                    match roll_back(failures % 6 == 0) {
+                if failed && (state().trial_until.is_some() || failures.is_multiple_of(3)) {
+                    match roll_back(failures.is_multiple_of(6)) {
                         Ok(changed) => {
                             let files = changed.join(", ");
                             say!("os: went back to an earlier core ({files})");
