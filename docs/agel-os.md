@@ -96,7 +96,12 @@ table of what ran where are taken from
 | Restart after ten silent minutes | not tested | not tested | | |
 
 "Yes" is a step of `scripts/test-os.py` with a scripted model, on 2026-12-23.
-@@LIVE@@
+A frontier model has not been tried on it yet. With Qwen3 30B, a model that ran
+on the same Mac, the whole loop worked but the request was not met: asked for
+a habit tracker, it wrote Agel with small mistakes, and in seven tries each
+was refused with the reason and none went live. What those refusals failed to
+say was fixed on the way: the tool now shows a whole example, and a call with
+a bracket missing hears which form was left open.
 
 QEMU's `raspi4b` has no firmware, and its interrupt controller no secure side,
 which seL4's Raspberry Pi kernel needs. `test-os.py` turns that side on and
