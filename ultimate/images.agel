@@ -1,0 +1,218 @@
+; UltimateAgel — images the model sees.
+;
+; An image in the transcript is a file under <home>/images, named by its
+; content's hash and size, with its base64 beside it (Agel text is UTF-8, so bytes
+; stay outside). An entry keeps the names: a tool result as its fifth
+; field, a user entry as its third. The rendered transcript names each one
+; in a marker line, "[image: <home>/images/<name>]"; each provider's request
+; is cut at the markers and carries real image blocks in its own format, in
+; place. A model that reads no images gets a line saying one was left out.
+;
+; As the original (Pi's fitImage): at most 1600 pixels on the longest side,
+; with a note for mapping coordinates when it was shrunk.
+
+(def images-dir (fn () (path-join *home* "images")))
+(def image-path (fn (name) (path-join (images-dir) name)))
+(def image-extensions (list ".png" ".jpg" ".jpeg" ".gif" ".webp"))
+(def image-file? (fn (path) (let ((p (lower-ascii path))) (any? (fn (x) (ends-with? p x)) image-extensions))))
+(def image-type (fn (name)
+  (if (ends-with? name ".png") "image/png" (if (ends-with? name ".gif") "image/gif" (if (ends-with? name ".webp") "image/webp" "image/jpeg")))))
+
+; Keeps the image at path: {name note width height error}; name is nil when
+; it cannot be sent, and error says why.
+(def keep-image (fn (path)
+  (let ((r (proc/run (list "sh" (path-join *clone* "extensions/image-fit.sh") path (images-dir) "1600" "3300000") nil nil 60000)))
+    (let ((out (text/trim (get r 'out))))
+      (if (not (= (get r 'code) 0)) (dict 'name nil 'note "" 'error (cat "the image could not be read: " (clip (text/trim (get r 'err)) 300)))
+          (if (starts-with? out "none ") (dict 'name nil 'note "" 'error (text-after out "none "))
+              (let ((f (text/split out " ")))
+                (let ((w (text->int (second f))) (ow (text->int (fourth f))))
+                  (dict 'name (car f) 'error nil 'note (if (= w ow) "" (image-scale-note w ow f)))))))))))
+(def image-scale-note (fn (w ow f)
+  (let ((hundredths (/ (* 100 (- ow (* w (/ ow w)))) w)))
+    (str (list "[Image: original " (fourth f) "x" (fifth f) ", displayed at " (second f) "x" (third f) ". Multiply coordinates by "
+               (/ ow w) "." (if (< hundredths 10) "0" "") hundredths " to map to original image.]")))))
+; The same for an image that arrives as base64 (an MCP tool's).
+(def keep-image-base64 (fn (data)
+  (let ((tmp (path-join *home* (str (list "image-" (clock/us) ".in")))))
+    (proc/run (list "sh" "-c" (cat "base64 -d > " (sh-quote tmp))) nil data 30000)
+    (let ((r (keep-image tmp))) (fs/remove tmp) r))))
+
+(def image-marker (fn (name) (str (list "[image: " (image-path name) "]"))))
+(def with-image-markers (fn (text names)
+  (if (empty? names) text (str (list text (if (= text "") "" "\n") (text/join (map-list image-marker names) "\n"))))))
+
+; A tool's answer that carries images: (output error? names).
+(def ok-images (fn (output names) (if (empty? names) (list output #f) (list output #f names))))
+
+; ---- which entries hold images
+
+(def entry-images (fn (e)
+  (let ((p (entry-payload e)))
+    (if (= (entry-role e) 'tool) (or2 (fifth p) nil)
+        (if (= (entry-role e) 'user) (or2 (third p) nil) nil)))))
+
+; Forwarding (the images argument of message, subagent and branch):
+; "latest" takes the newest entry with images in the current turn, a number
+; that entry of the caller's conversation. Answers the names, or signals.
+(def max-forwarded 4)
+(def max-forwarded-bytes 2097152)
+(def images-refused (fn (parts) (signal 'tool/arguments (say (cons "images: " parts)))))
+(def no-images-now "\"latest\" found no images in this turn (your current input and the tool results since)")
+(def latest-images-entry (fn (es current)
+  (if (empty? es) (images-refused (list no-images-now "; no earlier entry has images either"))
+      (let ((e (car es)))
+        (if (not (empty? (entry-images e)))
+            (if current e (images-refused (list no-images-now "; entry " (entry-id e) " has images: pass images " (entry-id e))))
+            (latest-images-entry (cdr es) (if (member? (entry-role e) '(user report)) #f current)))))))
+(def images-entry (fn (c ref)
+  (if (= (text-of ref) "latest") (latest-images-entry (conv-field c 'entries) #t)
+      (let ((id (if (= (type-of ref) 'int) ref (text->int (text-of ref)))))
+        (if (nil? id) (images-refused (list "pass \"latest\" or the id of an entry with images"))
+            (let ((e (entry-by-id c id)))
+              (if (nil? e) (images-refused (list "entry " id " is not in this conversation")) e)))))))
+(def forwarded-images (fn (c ref)
+  (if (if (nil? ref) #t (= ref #f)) nil
+      (let ((e (images-entry c ref)))
+        (let ((names (entry-images e)))
+          (if (empty? names) (images-refused (list "entry " (entry-id e) " has no images"))
+          (if (< max-forwarded (count names)) (images-refused (list "entry " (entry-id e) " has " (count names) " images; at most " max-forwarded " go along"))
+          (if (any? (fn (n) (let ((b (fs/size (image-path n)))) (if (nil? b) #t (< max-forwarded-bytes b)))) names)
+              (images-refused (list "entry " (entry-id e) " has an image that is gone or over 2 MiB"))
+              names))))))))
+
+; ---- the model's side
+
+; The catalogue has no input column, so text-only models are known by
+; family name; settings "textOnlyModels" adds ids and "imageModels" overrides.
+(def text-only-names (list "deepseek" "gpt-oss" "glm-4.5" "glm-4.6" "glm-4.7" "glm-5" "minimax-m2" "qwen3-coder" "qwen3-32b" "qwen3-235b" "qwen3-next"
+                           "kimi-k2-" "kimi-k2:" "llama-3.1" "llama-3.3" "llama3-1" "llama3-3" "codestral" "devstral" "magistral" "voxtral" "nova-micro"
+                           "nemotron-3" "nemotron-nano-9b" "nemotron-super" "ling-3" "gpt-3.5" "palmyra" "mercury"))
+(def vision-names (list "-vl" "4.5v" "4.6v" "5v" "vision"))
+(def text-only-model? (fn (id)
+  (let ((m (lower-ascii id)))
+    (if (any? (fn (x) (contains? m x)) vision-names) #f
+        (any? (fn (x) (contains? m x)) text-only-names)))))
+(def reads-images? (fn (c) (reads-images-model? (conv-model-full c))))
+(def reads-images-model? (fn (full)
+  (let ((id (model-id full)))
+    (let ((listed (fn (k) (let ((l (get-or *settings* k nil))) (if (member? full l) #t (member? id l))))))
+      (if (listed "imageModels") #t (if (listed "textOnlyModels") #f (not (text-only-model? id))))))))
+
+; At most this many images go with a request, the newest; older ones drop
+; out twenty at a time, so the cached start of the prompt seldom changes.
+(def max-prompt-images 60)
+
+(def image-mark-prefix (fn () (str (list "[image: " (images-dir) "/"))))
+(def has-images? (fn (prompt) (contains? prompt (image-mark-prefix))))
+; The prompt cut at its markers: texts and (image name), in order. A
+; marker whose image is gone stays text.
+(def prompt-pieces (fn (prompt) (prompt-pieces-loop prompt (image-mark-prefix) 0 0 nil)))
+(def prompt-pieces-loop (fn (t prefix from search acc)
+  (let ((at (text/find t prefix search)))
+    (let ((end (if at (text/find t "]" at) nil)))
+      (if (nil? end) (reverse (if (= from (size t)) acc (cons (text-slice t from (size t)) acc)))
+          (let ((name (text-slice t (+ at (size prefix)) end)))
+            (if (if (contains? name "/") #t (not (fs/exists? (cat (image-path name) ".b64"))))
+                (prompt-pieces-loop t prefix from (+ at (size prefix)) acc)
+                (prompt-pieces-loop t prefix (+ end 1) (+ end 1)
+                                    (cons (list 'image name) (if (= from at) acc (cons (text-slice t from at) acc)))))))))))
+; Why images cannot go to a conversation, or nil. A definition's model, for
+; a child that does not exist yet.
+(def refuse-blind (fn (c names)
+  (if (if (empty? names) #t (reads-images? c)) nil
+      (str (list "images: " (conv-model-full c) " reads no images; send them to a conversation on a model that does")))))
+(def definition-model (fn (agent)
+  (let ((d (agent-def agent)))
+    (let ((pin (get-or d "model" nil)) (fam (get-or d "family" nil)))
+      (if (if pin (not (= pin "")) #f) (port-ref pin)
+          (let ((runs (if fam (car (family-runs (if (family-spec fam) fam "default"))) nil))) (if runs runs *model*)))))))
+(def image-piece? (fn (p) (= (type-of p) 'list)))
+(def image-omitted "(image omitted: this model does not read images)")
+
+; The pieces as a provider's content blocks: as-text builds one from a
+; text, as-image one from a media type and base64 data.
+(def content-blocks (fn (c prompt as-text as-image)
+  (if (not (has-images? prompt)) (list (as-text prompt))
+      (let ((pieces (prompt-pieces prompt)))
+        (let ((n (count (filter image-piece? pieces))))
+          (content-blocks-loop pieces (reads-images? c) (if (< max-prompt-images n) (* 20 (/ (+ (- n max-prompt-images) 19) 20)) 0)
+                               0 as-text as-image nil))))))
+(def content-blocks-loop (fn (pieces sees skip seen as-text as-image acc)
+  (if (empty? pieces) (reverse acc)
+      (let ((p (car pieces)))
+        (if (not (image-piece? p)) (content-blocks-loop (cdr pieces) sees skip seen as-text as-image (cons (as-text p) acc))
+            (content-blocks-loop (cdr pieces) sees skip (+ seen 1) as-text as-image
+              (cons (if (not sees) (as-text image-omitted)
+                        (if (< seen skip) (as-text (str (list "(an older image was left out; it is at " (image-path (second p)) ")")))
+                            (as-image (image-type (second p)) (fs/read (cat (image-path (second p)) ".b64")))))
+                    acc)))))))
+
+; The user message of each API.
+(def text-block (fn (t) (dict "type" "text" "text" t)))
+(def anthropic-image (fn (type data) (dict "type" "image" "source" (dict "type" "base64" "media_type" type "data" data))))
+(def anthropic-content (fn (c prompt)
+  (let ((blocks (reverse (content-blocks c prompt text-block anthropic-image))))
+    (reverse (cons (assoc (car blocks) "cache_control" (dict "type" "ephemeral")) (cdr blocks))))))
+; Chat completions keeps a plain string when no image goes along: local
+; servers often take nothing else.
+(def chat-content (fn (c prompt)
+  (if (not (has-images? prompt)) prompt
+      (if (reads-images? c)
+          (content-blocks c prompt text-block (fn (type data) (dict "type" "image_url" "image_url" (dict "url" (str (list "data:" type ";base64," data))))))
+          (str (map-list (fn (b) (get b "text")) (content-blocks c prompt text-block nil)))))))
+(def responses-content (fn (c prompt)
+  (content-blocks c prompt (fn (t) (dict "type" "input_text" "text" t))
+                  (fn (type data) (dict "type" "input_image" "detail" "auto" "image_url" (str (list "data:" type ";base64," data)))))))
+(def gemini-parts (fn (c prompt)
+  (content-blocks c prompt (fn (t) (dict "text" t)) (fn (type data) (dict "inlineData" (dict "mimeType" type "data" data))))))
+(def bedrock-content (fn (c prompt)
+  (content-blocks c prompt (fn (t) (dict "text" t))
+                  (fn (type data) (dict "image" (dict "format" (text-after type "image/") "source" (dict "bytes" data)))))))
+(def mcp-content (fn (c text)
+  (content-blocks c text text-block (fn (type data) (dict "type" "image" "data" data "mimeType" type)))))
+
+; ---- what a user entry carries
+;
+; The composer names each attached image in a line of the message:
+;   Attached image: `name` (1.2 MB, image/png) at `/path`
+; and the entry carries the image itself. Only files the attachments
+; extension stored count, so quoted text cannot pull in another file.
+; Images forwarded by an agent come through input-with.
+(def *input-images* nil)
+(def input-with (fn (images f)
+  (def *input-images* images)
+  (let ((r (with-handler (* p) (begin (def *input-images* nil) (signal (get p 'kind) (get p 'message))) (f))))
+    (def *input-images* nil)
+    r)))
+(def attached-image (fn (line)
+  (if (not (starts-with? line "Attached image: `")) nil
+      (let ((at (text/find line ") at `" 0)))
+        (if (nil? at) nil
+            (let ((path (text-slice line (+ at 6) (- (size line) (if (ends-with? line "`") 1 0)))))
+              (if (if (starts-with? path (cat (path-join *home* "attachments") "/")) (not (contains? path "/../")) #f)
+                  (get (keep-image path) 'name) nil)))))))
+(def input-images (fn (text)
+  (append *input-images* (if (contains? text "Attached image: `") (filter some? (map-list attached-image (lines text))) nil))))
+
+; ---- on the page
+;
+; The server sends text only, so an image travels as an SVG that holds it
+; (the size is in its name).
+(def image-size-of (fn (name)
+  (let ((d (text/find name "-" 0)) (dot (text/find name "." 0)))
+    (if (if d dot nil) (text/split (text-slice name (+ d 1) dot) "x") nil))))
+(def image-name? (fn (n) (if (image-file? n) (if (contains? n "/") #f (= (count (image-size-of n)) 2)) #f)))
+(defroute "/api/image" (fn (request)
+  (let ((n (get-or (get request 'query) "f" "")))
+    (let ((data (if (image-name? n) (fs/read (cat (image-path n) ".b64")) nil)))
+      (if (nil? data) (text-response 404 "This image is no longer stored.")
+          (let ((wh (image-size-of n)))
+            (let ((svg (str (list "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" (car wh) "\" height=\"" (second wh) "\" viewBox=\"0 0 " (car wh) " " (second wh) "\"><image width=\"" (car wh) "\" height=\"" (second wh)
+                                  "\" href=\"data:" (image-type n) ";base64," data "\"/></svg>"))))
+              (str (list "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: " (size svg) "\r\nCache-Control: private, max-age=31536000, immutable\r\nX-Content-Type-Options: nosniff\r\n\r\n" svg)))))))))
+(def image-thumb (fn (name cls)
+  (let ((src (cat "/api/image?f=" name)))
+    (str (list "<a" (attr "href" src) " target=\"_blank\" rel=\"noopener\" title=\"Open full size\"><img loading=\"lazy\" decoding=\"async\" alt=\"\" data-ui=\"entry-image\"" (attr "class" cls) (attr "src" src) "></a>")))))
+(def tool-images-html (fn (names)
+  (if (empty? names) "" (str (list "<div class=\"tool-images\">" (str (map-list (fn (n) (image-thumb n "")) names)) "</div>")))))

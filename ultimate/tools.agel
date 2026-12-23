@@ -67,17 +67,22 @@
 
 ; ---- read
 
-(deftool "read" #t "- (read path [offset limit]): a file's text from line offset (1-based), up to limit lines (2000)."
+(deftool "read" #t "- (read path [offset limit]): a file's text from line offset (1-based), up to limit lines (2000). A PNG, JPEG, GIF or WebP comes back as an image you see."
   (fn (ctx args)
     (let ((path (resolve-path ctx (arg-text args 0 "read")))
           (offset (max2 1 (or2 (second args) 1))) (limit (or2 (third args) 2000)))
-      (let ((text (fs/read path)))
+      (let ((text (if (image-file? path) (if (fs/exists? path) "" nil) (fs/read path))))
         (if (nil? text) (fail (cat "No such file: " path))
+        (if (image-file? path) (read-image path)
             (let ((all (lines text)))
               (let ((shown (take (drop all (- offset 1)) limit)) (after (- (count all) (+ offset limit -1))))
                 (ok (clip (cat (unlines shown)
                                (if (< 0 after) (say (list "\n[" after " more lines; read again with offset " (+ offset limit) "]")) ""))
-                          51200)))))))))
+                          51200))))))))))
+(def read-image (fn (path)
+  (let ((r (keep-image path)))
+    (if (nil? (get r 'name)) (fail (say (list path ": " (get r 'error))))
+        (ok-images (str (list "Read image file [" (image-type (get r 'name)) "]" (if (= (get r 'note) "") "" "\n") (get r 'note))) (list (get r 'name)))))))
 
 ; ---- write
 

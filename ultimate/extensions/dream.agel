@@ -120,7 +120,7 @@
         (start-branch *standing* (str (list "Continue conversation #" c " from chapter " name ". A recap, not a copy: its last entries were:\n\n"
                                             (let ((ls (lines t))) (unlines (take-last ls 12)))
                                             "\n\nPick the work up from here."))
-                      (str (list "Continue #" c)) #f)))))
+                      (str (list "Continue #" c)) #f nil)))))
 
 ; ---- 5. asleep
 (def all-idle? (fn () (not (any? busy? (conv-ids)))))

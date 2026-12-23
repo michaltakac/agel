@@ -22,12 +22,13 @@
   (let ((hit (find-first (fn (en) (if (= (entry-role en) 'assistant) (some? (find-first (fn (call) (= (car call) id)) (second (entry-payload en)))) #f)) (entries-of c))))
     (if hit (second (find-first (fn (call) (= (car call) id)) (second (entry-payload hit)))) nil))))
 
+(def reel-width-option (fn (xs) (if (empty? xs) nil (if (= (text-of (car xs)) "width") (second xs) (reel-width-option (cdr xs))))))
 ;; a frame's label from the call's own arguments: its URL, width, last step
 (def reel-step (fn (name form)
   (if (nil? form) name
       (let ((args (cdr form)))
         (let ((url (if (= (type-of (car args)) 'string) (car args) ""))
-              (width (if (= name "screenshot") (if (= (type-of (second args)) 'int) (cat (int->text (second args)) " px") "") ""))
+              (width (if (= name "screenshot") (let ((w (if (= (type-of (second args)) 'int) (second args) (reel-width-option (cdr args))))) (if (= (type-of w) 'int) (cat (int->text w) " px") "")) ""))
               (last-step (if (= name "browser") (let ((steps (filter (fn (s) (= (type-of s) 'list)) (cdr args)))) (if (empty? steps) nil (last steps))) nil)))
           (let ((step (if (nil? last-step) ""
                           (let ((s (if (= (car last-step) 'list) (cdr last-step) last-step)))

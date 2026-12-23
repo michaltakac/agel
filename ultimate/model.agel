@@ -80,9 +80,9 @@
 
 (def render-entry (fn (e)
   (let ((role (entry-role e)) (p (entry-payload e)))
-    (if (= role 'user) (cat "[user]\n" (if (second p) (cat (second p) (cat "\n" (car p))) (car p)))
+    (if (= role 'user) (cat "[user]\n" (with-image-markers (if (second p) (cat (second p) (cat "\n" (car p))) (car p)) (third p)))
     (if (= role 'assistant) (cat "[assistant]\n" (car p))
-    (if (= role 'tool) (say (list "[result " (car p) " " (second p) (if (fourth p) " error" "") "]\n" (third p)))
+    (if (= role 'tool) (say (list "[result " (car p) " " (second p) (if (fourth p) " error" "") "]\n" (with-image-markers (third p) (fifth p))))
     (if (= role 'note) (say (list "[note]\nNote from #" (car p) ": " (second p)))
     (if (= role 'report) (cat "[report]\n" (car p))
     (if (= role 'system) (cat "[system]\n" (car p))
@@ -248,10 +248,15 @@
 (def conv-effort (fn (c) (let ((v (if (nil? c) nil (choice (cat "effort:" (int->text c)) nil)))) (if (nil? v) (or2 (choice "effort" nil) "") v))))
 
 (def claude-start (fn (c system prompt start) (claude-start-argv c (claude-argv c system) prompt start nil #f)))
+; A prompt with images goes in as one stream-json user message.
+(def claude-spawn (fn (c argv prompt)
+  (if (has-images? prompt)
+      (proc/spawn (append (list (car argv) "--input-format" "stream-json") (cdr argv)) (conv-cwd c) (native-message c prompt))
+      (proc/spawn argv (conv-cwd c) prompt))))
 ; retry: nil, or (fn () new-handle) to try once more when the process
 ; gives no result (a session Claude Code no longer has).
 (def claude-start-argv (fn (c argv prompt start retry session)
-  (let ((h (proc/spawn argv (conv-cwd c) prompt)))
+  (let ((h (claude-spawn c argv prompt)))
     (def *live* (assoc *live* c ""))
     (def *stream* (assoc *stream* c (dict 'line "" 'err "" 'result nil 'h h 'retry retry 'session session)))
     (pending (dict 'handle h 'poll (fn () (claude-poll c (get (get *stream* c) 'h) start)))))))
@@ -325,7 +330,7 @@
             (save-session! c (assoc (assoc sess "sent" sent) "bytes" (+ (get-or sess "bytes" 0) (size delta))))
             (def *prompt-bytes* (+ *prompt-bytes* (size delta)))
             (claude-start-argv c (session-argv c system "--resume" (get sess "sid")) delta start
-              (fn () (let ((f (fresh))) (proc/spawn (car f) (conv-cwd c) (second f)))) #t))
+              (fn () (let ((f (fresh))) (claude-spawn c (car f) (second f)))) #t))
           (let ((f (fresh)))
             (claude-start-argv c (car f) (second f) start nil #t)))))))
 

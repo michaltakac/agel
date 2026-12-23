@@ -25,7 +25,7 @@
   (let ((effort (conv-effort c)))
     (json-emit (fields (dict "model" (anthropic-model c) "max_tokens" 64000 "stream" #t
                              "system" (list (dict "type" "text" "text" system "cache_control" (dict "type" "ephemeral")))
-                             "messages" (list (dict "role" "user" "content" (list (dict "type" "text" "text" prompt "cache_control" (dict "type" "ephemeral"))))))
+                             "messages" (list (dict "role" "user" "content" (anthropic-content c prompt))))
                        (if (= effort "") nil (list "output_config" (dict "effort" effort))))))))
 
 (defprovider "anthropic" (fn (c system prompt start)

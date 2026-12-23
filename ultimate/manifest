@@ -5,6 +5,7 @@ store.agel
 chapters.agel
 layers.agel
 tools.agel
+images.agel
 model.agel
 claude-native.agel
 openai.agel

@@ -80,7 +80,7 @@
   (let ((effort (conv-effort c)))
     (json-emit (fields (dict "model" (let ((m (conv-model c))) (if (= m "") "gpt-6.1-sol" m)) "store" #f "stream" #t
                              "instructions" system
-                             "input" (list (dict "type" "message" "role" "user" "content" (list (dict "type" "input_text" "text" prompt))))
+                             "input" (list (dict "type" "message" "role" "user" "content" (responses-content c prompt)))
                              "text" (dict "verbosity" "low") "prompt_cache_key" (cat "ultimate-" (int->text c)))
                        (if (= effort "") nil (list "reasoning" (dict "effort" (if (= effort "max") "xhigh" effort) "summary" "auto"))))))))
 (def codex-event (fn (s ev)
@@ -164,11 +164,11 @@
     (sse-op c (curl-argv "POST" (cat (copilot-base (get cred "access")) "/chat/completions")
                          (append (list (cat "Authorization: Bearer " (get cred "access")) "Content-Type: application/json"
                                        "Openai-Intent: conversation-edits" "X-Initiator: user")
-                                 copilot-headers)
+                                 (append (if (has-images? prompt) (list "Copilot-Vision-Request: true") nil) copilot-headers))
                          "x")
             (json-emit (dict "model" (let ((m (conv-model c))) (if (= m "") "claude-sonnet-5.5" m)) "stream" #t
                              "stream_options" (dict "include_usage" #t)
-                             "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" prompt))))
+                             "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" (chat-content c prompt)))))
             copilot-event
             (fn (s raw status)
               (if (if (= (get s 'text) "") (not (= status 200)) #f)

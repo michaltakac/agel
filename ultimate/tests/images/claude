@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""A stand-in Claude Code for images.sh: keeps every line it is sent in
+$FAKE_CLAUDE_LOG and plays one turn that reads pic.png, then answers.
+With no --mcp-config it is the text mode (call blocks)."""
+import json, os, sys
+
+log = open(os.environ["FAKE_CLAUDE_LOG"], "a")
+args = sys.argv[1:]
+
+
+def out(x):
+    print(json.dumps(x), flush=True)
+
+
+USAGE = {"input_tokens": 5, "output_tokens": 3}
+if args[:2] == ["auth", "status"]:
+    print('{"loggedIn": true}')
+    sys.exit(0)
+if "--mcp-config" not in args:
+    text = sys.stdin.read()
+    log.write((text if "--input-format" in args else json.dumps({"plain": text})) + "\n")
+    out({"type": "result", "is_error": False, "usage": USAGE, "result": "Done." if "[result " in text else 'Reading.\n```call\n(read "pic.png")\n```'})
+    sys.exit(0)
+for line in sys.stdin:
+    log.write(line)
+    log.flush()
+    m = json.loads(line)
+    if m["type"] == "control_request":
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {}}})
+    elif m["type"] == "user":
+        out({"type": "assistant", "message": {"role": "assistant", "usage": USAGE, "content": [{"type": "tool_use", "id": "toolu_1", "name": "mcp__ultimate__read", "input": {"path": "pic.png"}}]}})
+        out({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "tool_use"}}})
+        out({"type": "control_request", "request_id": "call-1", "request": {"subtype": "mcp_message", "server_name": "ultimate", "message": {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read", "arguments": {"path": "pic.png"}, "_meta": {"claudecode/toolUseId": "toolu_1"}}}}})
+    elif m["type"] == "control_response" and m["response"].get("request_id") == "call-1":
+        out({"type": "assistant", "message": {"role": "assistant", "usage": USAGE, "content": [{"type": "text", "text": "Done."}]}})
+        out({"type": "result", "subtype": "success", "is_error": False, "result": "Done.", "usage": USAGE})

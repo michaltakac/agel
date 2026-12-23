@@ -391,7 +391,7 @@
 
 (def action (fn (name body page)
   (if (= name "view") (let ((id (get page 'id))) (if (has-key? *pages* id) (begin (def *pages* (assoc *pages* id (fields (page-from-query (get *pages* id) body) (list 'version -1)))) (fire 'navigate (get *pages* id))) nil))
-  (if (= name "submit") (let ((text (text/trim (text-of (arg body "text"))))) (if (= text "") nil (submit! (page-conv body page) text (arg body "mode"))))
+  (if (= name "submit") (let ((text (body-message body))) (if (= text "") nil (submit! (page-conv body page) text (arg body "mode"))))
   (if (= name "stop") (stop! (page-conv body page))
   (if (= name "answer") (answer-card body)
   (if (= name "dismiss") (dismiss! (arg body "call"))
@@ -407,7 +407,7 @@
                                  (if (choice "onboarded" #f) nil (start-onboarding)))
   (if (= name "panel") (set-page page 'panel (arg body "tab"))
   (if (= name "target") (set-page page 'target (let ((t (arg body "target"))) (if (= t "toggle") (if (= (get page 'target) "side") "normal" "side") t)))
-  (if (= name "side") (let ((text (text/trim (text-of (arg body "text"))))) (if (= text "") nil (begin (side-submit! (page-conv body page) text) (set-page page 'panel "side"))))
+  (if (= name "side") (let ((text (body-message body))) (if (= text "") nil (begin (side-submit! (page-conv body page) text) (set-page page 'panel "side"))))
   (if (= name "side-back") (side-send-back! (page-conv body page))
   (if (= name "todo-add") (let ((text (text/trim (text-of (arg body "text"))))) (if (= text "") nil (todo-add! 'user text)))
   (if (= name "todo-done") (commit (list 'todo-done (arg-int body "id") (= (arg body "done") "yes")))

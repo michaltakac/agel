@@ -82,19 +82,19 @@
     (if (= api "c")
         (list (cat base "/chat/completions") (cons "accept: text/event-stream" (prov-auth p key))
               (json-emit (fields (dict "model" id "stream" #t "stream_options" (dict "include_usage" #t) "max_tokens" max
-                                       "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" prompt)))
+                                       "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" (chat-content c prompt))))
                                  (if (if effort (= (nth row 9) 1) #f) (list "reasoning_effort" effort) nil)))
               (chat-event prices))
     (if (= api "a")
         (list (cat base "/v1/messages") (list (cat "x-api-key: " key) (cat "Authorization: Bearer " key) "anthropic-version: 2023-06-01")
               (json-emit (dict "model" id "max_tokens" max "stream" #t
                                "system" (list (dict "type" "text" "text" system "cache_control" (dict "type" "ephemeral")))
-                               "messages" (list (dict "role" "user" "content" (list (dict "type" "text" "text" prompt "cache_control" (dict "type" "ephemeral")))))))
+                               "messages" (list (dict "role" "user" "content" (anthropic-content c prompt)))))
               (messages-event prices))
     (if (= api "r")
         (list (cat base "/responses") (cons "accept: text/event-stream" (prov-auth p key))
               (json-emit (fields (dict "model" id "stream" #t "store" #f "instructions" system "max_output_tokens" max
-                                       "input" (list (dict "type" "message" "role" "user" "content" (list (dict "type" "input_text" "text" prompt)))))
+                                       "input" (list (dict "type" "message" "role" "user" "content" (responses-content c prompt))))
                                  (if (if effort (= (nth row 9) 1) #f) (list "reasoning" (dict "effort" effort)) nil)))
               (responses-event prices))
         (list (str (list base "/models/" id ":streamGenerateContent?alt=sse")) (list (cat "x-goog-api-key: " key))

@@ -33,7 +33,8 @@
 (def input (fn (c text)
   (resume-for-input! c)
   (fire 'before-input c)
-  (let ((who (input-sender-line))) (add-entry c 'user (if who (list text who) (list text))))
+  (let ((who (input-sender-line)) (images (input-images text)))
+    (add-entry c 'user (if (empty? images) (if who (list text who) (list text)) (list text who images))))
   (fire 'input c)
   (if (conv-field c 'ready) nil (commit (list 'ready c #t)))
   (if (= (conv-field c 'status) 'concluded) (commit (list 'status c 'open)) nil)))
@@ -133,14 +134,14 @@
 
 (def intent-of (fn (title prompt) (if (= (or2 title "") "") (cut (first-line prompt) 80) (cut title 60))))
 
-(def start-branch (fn (caller prompt title isolated)
+(def start-branch (fn (caller prompt title isolated images)
   (if (not (= (conv-field caller 'kind) 'standing)) (fail "only a standing agent starts branches; use subagent for bounded work")
       (let ((root (root-of caller)) (source caller) (at (entry-id (last-entry caller))))
         (let ((b (new-conv 'branch "coordinator" (intent-of title prompt) source nil caller nil)))
           (tally root (say (list "#" b " started by #" caller " from #" source "/" at ": " (intent-of title prompt))))
           (if isolated (open-workspace b) nil)
           (commit (list 'watch caller b #t))
-          (input b (cat (memory-brief root) prompt))
+          (input-with images (fn () (input b (cat (memory-brief root) prompt))))
           (ok (say (list "Started branch #" b (if isolated (cat " in " (conv-cwd b)) "")
                          ". It runs on its own; you wake when it finishes."))))))))
 
@@ -149,14 +150,14 @@
 ;; A list of agents starts every one on the task at once (a review team);
 ;; the call answers when all have, each answer under its child, a child
 ;; that ends without one marked missing.
-(def subagents (fn (caller agents task call)
-  (let ((refusal (start-refusal caller agents)))
+(def subagents (fn (caller agents task call images)
+  (let ((refusal (start-refusal caller agents images)))
     (if refusal (fail refusal)
         ;; the same agent may run more than once (six dream-pass passes): its
         ;; first child keeps the plain key (journals replay it), later ones add #n
         (let ((children (map-list (fn (i) (let ((a (nth agents i)) (n (count (filter (fn (b) (= b (nth agents i))) (take agents i)))))
                                             (list a (memo (say (list "subagent:" call ":" a (if (= n 0) "" (say (list "#" (+ n 1))))))
-                                                          (fn () (start-child caller a task))))))
+                                                          (fn () (start-child caller a task images))))))
                                   (range 0 (count agents)))))
           (pending (dict 'handle nil 'children children
                          'poll (fn () (if (any? (fn (ch) (if (has-work? (second ch)) #t (in-flight? (second ch)))) children) nil
@@ -172,10 +173,10 @@
         task))))
 (def sort-names (fn (xs) (if (empty? xs) nil (let ((p (car xs))) (append (sort-names (filter (fn (x) (text-before? x p)) (cdr xs))) (cons p (sort-names (filter (fn (x) (not (text-before? x p))) (cdr xs)))))))))
 
-(def subagent (fn (caller agent task call)
-  (if (start-refusal caller (list agent)) (fail (start-refusal caller (list agent)))
+(def subagent (fn (caller agent task call images)
+  (if (start-refusal caller (list agent) images) (fail (start-refusal caller (list agent) images))
       (let ((child (memo (say (list "subagent:" call))
-                         (fn () (start-child caller agent task)))))
+                         (fn () (start-child caller agent task images)))))
         ; The caller waits while the child works; the scheduler runs the
         ; child's steps and this answers once the child has none left.
         (pending (dict 'handle nil 'child child
@@ -203,28 +204,29 @@
 (def child-id (fn (v) (if (= (type-of v) 'int) v (let ((t (text-of v))) (text->int (if (starts-with? t "#") (text-slice t 1 (size t)) t))))))
 (def child-state (fn (c) (if (in-flight? c) "working" (if (has-work? c) "queued" "idle"))))
 
-(def subagent-background (fn (caller agent task call)
-  (if (start-refusal caller (list agent)) (fail (start-refusal caller (list agent)))
+(def subagent-background (fn (caller agent task call images)
+  (if (start-refusal caller (list agent) images) (fail (start-refusal caller (list agent) images))
       (let ((child (memo (say (list "subagent:" call))
-                         (fn () (let ((id (start-child caller agent task))) (commit (list 'watch caller id #t)) id)))))
+                         (fn () (let ((id (start-child caller agent task images))) (commit (list 'watch caller id #t)) id)))))
         (ok (say (list "Started subagent #" child " (" agent ") in the background. Its answer comes to you once, as a report; (subagent message " child " text) steers it, (subagent wait " child ") waits for it.")))))))
 
 (def with-sender (fn (line f) (begin (def *forced-sender* line) (let ((r (f))) (def *forced-sender* nil) r))))
 
 ;; Deliver text to a conversation: steer a busy one, queue a follow-up
 ;; when steer is off, wake an idle one, reopen a concluded one.
-(def deliver-message (fn (from to text steer)
+(def deliver-message (fn (from to text steer images)
   (let ((line (say (list "[Message from #" from " (" (or2 (conv-field from 'agent) "agent") ")]")))
         (busy (busy? to)))
-    (with-sender line (fn ()
+    (with-sender line (fn () (input-with images (fn ()
       (if (if busy (not steer) #f)
-          (begin (commit (list 'queue-input to text line)) "queued after its current run")
-          (begin (input to text) (if busy "steered its current run" "woke it"))))))))
+          (begin (commit (append (list 'queue-input to text line) (if (empty? images) nil (list images)))) "queued after its current run")
+          (begin (input to text) (if busy "steered its current run" "woke it"))))))))))
 
-(def subagent-message (fn (caller id text steer)
+(def subagent-message (fn (caller id text steer images)
   (if (not (own-child? caller id)) (fail (say (list "#" id " is not one of your subagents; (subagent list) shows them")))
+  (if (refuse-blind id images) (fail (refuse-blind id images))
       (begin (commit (list 'unwatch caller id)) (commit (list 'watch caller id #t))
-             (ok (say (list "Sent to #" id ": " (deliver-message caller id text steer) ". Its next answer comes to you as a report.")))))))
+             (ok (say (list "Sent to #" id ": " (deliver-message caller id text steer images) (images-along images) ". Its next answer comes to you as a report."))))))))
 
 (def subagent-wait (fn (caller id)
   (if (not (own-child? caller id)) (fail (say (list "#" id " is not one of your subagents; (subagent list) shows them")))
@@ -264,7 +266,8 @@
 
 (def started-by? (fn (caller c) (if (= (conv-field c 'owner) caller) #t (= (conv-field c 'starter) caller))))
 
-(def send-message (fn (caller to-arg text steer-arg)
+(def images-along (fn (images) (if (empty? images) "" (say (list " with " (count images) " image" (if (= (count images) 1) "" "s"))))))
+(def send-message (fn (caller to-arg text steer-arg images)
   (let ((to (message-target to-arg)))
     (if (= to 'user) (fail "agents reach the user only in their own conversation: the final answer, or ask")
         (if (= (type-of to) 'list) (fail (say (list "no standing agent " (second to) "; the standing agents are: @ultimate")))
@@ -274,12 +277,13 @@
                         (if (= (conv-field to 'kind) 'root) (fail "the project root is a tally: leave context there with note")
                             (if (if (= (conv-field caller 'kind) 'subagent) (not (= to (conv-field caller 'owner))) #f)
                                 (fail (say (list "a subagent may message only its parent, #" (conv-field caller 'owner))))
+                                (if (refuse-blind to images) (fail (refuse-blind to images))
                                 (let ((down (started-by? caller to))
                                       (steer (if (nil? steer-arg) (if (= caller *standing*) #t (if (= (conv-field to 'kind) 'subagent) (= (conv-field to 'owner) caller) #f)) steer-arg)))
                                   (if down (begin (commit (list 'unwatch caller to)) (commit (list 'watch caller to #t))) nil)
-                                  (let ((how (deliver-message caller to text steer)))
-                                    (ok (say (list "Sent to #" to " (" (conv-field to 'title) "): " how "."
-                                                   (if down " Its next answer comes to you as its report." " It is one-way: no answer comes back from it."))))))))))))))))
+                                  (let ((how (deliver-message caller to text steer images)))
+                                    (ok (say (list "Sent to #" to " (" (conv-field to 'title) "): " how (images-along images) "."
+                                                   (if down " Its next answer comes to you as its report." " It is one-way: no answer comes back from it.")))))))))))))))))
 
 ;; Subagent isolates (the original's `isolate: worktree`): a child whose
 ;; definition says so works in its own checkout, made from its parent's
@@ -342,15 +346,17 @@
 
 ;; One child: its conversation, its checkout when its definition asks for
 ;; one, and its first input.
-(def start-child (fn (caller agent task)
+(def start-child (fn (caller agent task images)
   (let ((id (new-conv 'subagent agent (cut (first-line task) 60) nil caller nil (conv-cwd caller))))
     (if (wants-worktree? agent) (open-isolate id caller) nil)
-    (input id (cat (isolate-brief id) (team-brief agent task)))
+    (input-with images (fn () (input id (cat (isolate-brief id) (team-brief agent task)))))
     id)))
-(def start-refusal (fn (caller agents)
+(def start-refusal (fn (caller agents images)
   (let ((unknown (find-first (fn (a) (nil? (get *agents* a))) agents)))
     (if unknown (cat "no agent definition named " unknown)
-        (if (any? wants-worktree? agents) (isolate-problem caller) nil)))))
+        (let ((blind (find-first (fn (a) (not (reads-images-model? (definition-model a)))) (if (empty? images) nil agents))))
+          (if blind (str (list "images: " (definition-model blind) " reads no images; start the subagent on a model that does (model or family)"))
+              (if (any? wants-worktree? agents) (isolate-problem caller) nil)))))))
 
 ; ---- notes, notify, conclude, resume
 
@@ -442,24 +448,24 @@
     (let ((root (root-of (get ctx 'conv))))
       (ok (let ((answer (if (nil? (car args)) (memory-index root) (memory-read root (car args)))))
             (if (= answer "") "(no memories)" answer))))))
-(deftool "branch" #f "- (branch prompt [title isolated]): start a coordinator branch for a feature or fix (@ultimate only); isolated #t gives it a git worktree."
-  (fn (ctx args) (start-branch (get ctx 'conv) (arg-text args 0 "branch") (second args) (third args))))
-(deftool "subagent" #f "- (subagent agent task): run a subagent (scout, worker, reviewer, ...) on a bounded task and get its answer. (subagent (agent ...) task) runs several at once on the same task and answers with every answer. (subagent background agent task) starts one and returns its id at once; its answer comes as a report. (subagent message id text [steer]) steers a busy child (steer #f queues a follow-up); its next answer is reported. (subagent wait id) returns its answer; (subagent list) shows your children; (subagent stop id) stops its work. A child whose definition says isolate: worktree works in its own checkout: (subagent land id) fast-forwards yours to its clean tip, (subagent discard id) removes its clean checkout and keeps its branch."
+(deftool "branch" #f "- (branch prompt [title isolated images]): start a coordinator branch for a feature or fix (@ultimate only); isolated #t gives it a git worktree; images \"latest\" or an entry id sends images along."
+  (fn (ctx args) (start-branch (get ctx 'conv) (arg-text args 0 "branch") (second args) (third args) (forwarded-images (get ctx 'conv) (fourth args)))))
+(deftool "subagent" #f "- (subagent agent task): run a subagent (scout, worker, reviewer, ...) on a bounded task and get its answer. (subagent (agent ...) task) runs several at once on the same task and answers with every answer. (subagent background agent task) starts one and returns its id at once; its answer comes as a report. (subagent message id text [steer]) steers a busy child (steer #f queues a follow-up); its next answer is reported. (subagent wait id) returns its answer; (subagent list) shows your children; (subagent stop id) stops its work. A child whose definition says isolate: worktree works in its own checkout: (subagent land id) fast-forwards yours to its clean tip, (subagent discard id) removes its clean checkout and keeps its branch. A last argument after the task (or after steer in message) forwards images from your conversation: \"latest\" for this turn's (your input, or a screenshot since), or an entry id."
   (fn (ctx args) (if (if (= (type-of (car args)) 'list) #f (member? (text-of (car args)) subagent-ops))
                      (subagent-op (get ctx 'conv) (text-of (car args)) (cdr args) (get ctx 'call))
                      (if (= (type-of (car args)) 'list)
-                     (subagents (get ctx 'conv) (map-list text-of (car args)) (arg-text args 1 "subagent") (get ctx 'call))
-                     (subagent (get ctx 'conv) (arg-text args 0 "subagent") (arg-text args 1 "subagent") (get ctx 'call))))))
+                     (subagents (get ctx 'conv) (map-list text-of (car args)) (arg-text args 1 "subagent") (get ctx 'call) (forwarded-images (get ctx 'conv) (third args)))
+                     (subagent (get ctx 'conv) (arg-text args 0 "subagent") (arg-text args 1 "subagent") (get ctx 'call) (forwarded-images (get ctx 'conv) (third args)))))))
 (def subagent-op (fn (caller op args call)
-  (if (= op "background") (subagent-background caller (text-of (car args)) (arg-text args 1 "subagent background") call)
-      (if (= op "message") (subagent-message caller (child-id (car args)) (arg-text args 1 "subagent message") (if (< (count args) 3) #t (third args)))
+  (if (= op "background") (subagent-background caller (text-of (car args)) (arg-text args 1 "subagent background") call (forwarded-images caller (third args)))
+      (if (= op "message") (subagent-message caller (child-id (car args)) (arg-text args 1 "subagent message") (if (< (count args) 3) #t (third args)) (forwarded-images caller (fourth args)))
           (if (= op "wait") (subagent-wait caller (child-id (car args)))
               (if (= op "list") (subagent-list caller)
                   (if (= op "land") (subagent-land caller (child-id (car args)))
                       (if (= op "discard") (subagent-discard caller (child-id (car args)))
                           (subagent-stop caller (child-id (car args)))))))))))
-(deftool "message" #f "- (message to text [steer]): steer or queue another conversation: to is #123, 123 or @ultimate. A busy recipient is steered (steer #t, the default from @ultimate and to your own subagent) or gets it after its current run (steer #f); an idle one wakes; a concluded one reopens. One-way: a child or branch you started answers as its report, anyone else only by messaging you. A subagent may message only its parent; the user is reached with ask."
-  (fn (ctx args) (send-message (get ctx 'conv) (car args) (arg-text args 1 "message") (if (< (count args) 3) nil (third args)))))
+(deftool "message" #f "- (message to text [steer images]): steer or queue another conversation: to is #123, 123 or @ultimate. A busy recipient is steered (steer #t, the default from @ultimate and to your own subagent) or gets it after its current run (steer #f); an idle one wakes; a concluded one reopens. One-way: a child or branch you started answers as its report, anyone else only by messaging you. A subagent may message only its parent; the user is reached with ask. images forwards images from your conversation: \"latest\" for this turn's (your input, or a screenshot since), or an entry id."
+  (fn (ctx args) (send-message (get ctx 'conv) (car args) (arg-text args 1 "message") (if (< (count args) 3) nil (third args)) (forwarded-images (get ctx 'conv) (fourth args)))))
 (deftool "note" #f "- (note to text): leave context for conversation `to` (an id or 'root) without waking it."
   (fn (ctx args) (note (get ctx 'conv) (car args) (arg-text args 1 "note"))))
 (deftool "notify" #f "- (notify id [wake]): be told when conversation id finishes; wake #f makes it a note."

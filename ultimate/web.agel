@@ -369,7 +369,7 @@
                              (str (list "<div class=\"args\">" (e (cut (agel/print args) 2000)) "</div>"))))
                      (if (nil? result)
                          (let ((live (get-or *tool-live* (car call) nil))) (if (some? live) (str (list "<pre class=\"out\">" (e (tail-text live 6000)) "</pre>")) ""))
-                         (str (list "<pre class=\"out\">" (e (tail-text (third result) 8000)) "</pre>")))
+                         (str (list "<pre class=\"out\">" (e (tail-text (third result) 8000)) "</pre>" (tool-images-html (fifth result)))))
                      "</details>")))))))
 
 (def tail-text (fn (t n) (if (< n (size t)) (cat "…" (text-slice t (char-start t (- (size t) n)) (size t))) t)))
@@ -536,7 +536,7 @@
                      (if (starts-with? text "[automation: ") (str (list "<div class=\"divider\">⏱ " (e (text-slice text 13 (or2 (text/find text "]" 0) 13))) "</div>")) "")
                      (let ((label (internal-label text)))
                        (if label (str (list "<div class=\"divider\">" (e label) "</div><details class=\"internal\"><summary>what @ultimate was told</summary><div class=\"bubble\">" (e text) "</div></details>"))
-                           (str (list "<div class=\"bubble\">" (e (strip-brief text)) "</div>"))))
+                           (str (list "<div class=\"bubble\">" (user-body-html (strip-brief text) (third p)) "</div>"))))
                      "</div>")))
     (if (= role 'note)
         (str (list "<div class=\"card note entry\"" (attr "id" id) "><div class=\"card-head\">✎ Note from <a class=\"mention\"" (nav-attrs (car p)) ">#" (car p) "</a>"
