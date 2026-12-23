@@ -31,7 +31,7 @@ start() {
   spid=$!
   sleep 1
 }
-stop() { for p in $pid $spid; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null || true; done; pid=""; spid=""; }
+stop() { for p in $pid $spid; do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done; pid=""; spid=""; }
 post() { curl -s --max-time 30 -H "Content-Type: application/json" -d "$2" "$url$1" || true; }
 wait_for() { n=0; until grep -q "$1" "$2" 2>/dev/null; do n=$((n + 1)); [ $n -lt 300 ] || fail "timed out waiting for '$1'"; sleep 0.1; done; }
 count() { grep -c "$1" "$work/events" 2>/dev/null || true; }

@@ -116,7 +116,7 @@
                "<button type=\"button\" class=\"sc-keys\" data-shortcut-record=\"" (e id) "\" title=\"Press to record new keys\">" (if (= keys "") (if (= state "off") "off" "none") (e (key-label keys))) "</button></li>")))))
 (def shortcuts-tab (fn ()
   (let ((rows (shortcut-rows)))
-    (str (list "<div class=\"sc-box\" data-shortcuts><div class=\"sc-top\"><div class=\"flex items-center gap-2 font-mono text-[11px] text-muted-foreground\"><span class=\"section-label\">Shortcuts</span><span class=\"min-w-0 truncate\">press a command's keys to change them</span>"
+    (str (list "<div class=\"shortcut-list sc-box\" data-shortcuts><div class=\"sc-top\"><div class=\"flex items-center gap-2 font-mono text-[11px] text-muted-foreground\"><span class=\"section-label\">Shortcuts</span><span class=\"min-w-0 truncate\">press a command's keys to change them</span>"
                "<button type=\"button\" class=\"sc-act ml-auto\" data-post=\"/api/shortcuts-reset\"" (if (empty? (map-keys (key-overrides))) " disabled" "") ">reset all</button></div>"
                "<div class=\"flex flex-wrap items-center gap-2\"><input id=\"shortcut-search\" type=\"search\" aria-label=\"Search shortcuts\" placeholder=\"Search commands or keys…\" class=\"min-w-40 flex-1 rounded-md border border-border bg-background px-2 py-1 text-[13px]\"><span role=\"radiogroup\" aria-label=\"Show\" class=\"flex gap-0.5\">"
                (str (map-list (fn (f) (let ((n (if (= f "changed") (count (filter (fn (r) (not (= (get r 'state) "default"))) rows)) (if (= f "problems") (count (filter (fn (r) (not (empty? (get r 'problems)))) rows)) nil))))

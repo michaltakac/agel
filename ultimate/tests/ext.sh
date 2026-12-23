@@ -132,7 +132,7 @@ grep -q s3cret-value "$work/one-home/journal.agel" && fail "a secret reached the
 case "$(ls -l "$work/user/secrets.json")" in -rw-------*) ;; *) fail "secrets.json is not mode 600" ;; esac
 
 post /api/shortcuts-save '{"post:/api/pause": "mod+shift+y"}'
-grep -q 'mod+shift+y' "$work/one-home/journal.agel" || fail "shortcut not kept"
+grep -q 'mod+shift+y' "$work/user/settings.json" || fail "shortcut not kept"
 post /api/set-model '{"conversation": "2", "model": "sonnet", "effort": "high"}'
 grep -q '"model:2" "sonnet"' "$work/one-home/journal.agel" || fail "model choice not kept"
 
@@ -222,7 +222,7 @@ post /api/key-logout '{"provider": "cloudflare-ai-gateway"}'
 post /api/set-model '{"conversation": "2", "model": "codex/gpt-6-luna", "effort": "*"}'
 post /api/submit '{"text": "Hello on ChatGPT", "mode": "steer"}'
 wait_for 'Done\.' "$work/three-home/journal.agel"
-grep -q ' usage 2 20 2 100 ' "$work/three-home/journal.agel" || fail "no ChatGPT usage ($(grep usage "$work/three-home/journal.agel"))"
+wait_for ' usage 2 20 2 100 ' "$work/three-home/journal.agel"
 wait_for 'limits "chatgpt"' "$work/three-home/journal.agel"
 wait_for '>42%<' "$work/three.events"
 post /api/set-model '{"conversation": "2", "model": "copilot/claude-sonnet-5.5", "effort": "*"}'
