@@ -7,6 +7,11 @@ same names:
 - Rust: `crates/agel-host` (`agel-host FILE... [-- ARG...]`)
 - Nim: `seeds/nim` (`agel host FILE... [-- ARG...]`)
 
+A third, the world domain of [Agel OS](agel-os.md) on seL4 (`boot/os`),
+provides the same names without an operating system under them. It has files,
+sockets and a console, and runs no processes: a program answers exit code 127,
+as a shell does for one that is not installed.
+
 A program written against this table runs on either host and gets the same
 answers. UltimateAgel (`ultimate/`) is the main such program: its tests
 pass on both hosts, and a journal written by one host replays on the other.

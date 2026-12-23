@@ -51,6 +51,13 @@
 (check "a check's value is its label" (car (program-events (program-node "notes"))) (list 'toggle "milk <b>"))
 (check "forms and text are the same source" (program-refusal "tally" (program-forms-text (list 'quote (agel/read tally)))) nil)
 
+; a call block that does not read says what is off and where
+(def block (fn (act-end) (str (list "```call\n(program \"make\" \"x\" \"X\"\n  '((def x/start 0)\n    (def x/act (fn (s) \")\"" act-end "\n    (def x/view (fn (s) s)))\n  '((= 1 1)))\n```"))))
+(def told (fn (act-end) (text-of (second (car (calls-loop (block act-end) 0 nil))))))
+(check "a sound block is its call" (car (car (calls-loop (block "))") 0 nil))) 'program)
+(check "one bracket short, and where" (told ")") "The call block does not read, so nothing in it ran: read error at byte 1: unterminated list. 1 closing bracket is missing. It looks like the form on line 3 is not closed: (def x/act (fn (s) \")\") Send the whole block again.")
+(check "one too many" (contains? (told ")))") "There is 1 closing bracket too many. It looks like the form on line 3 is closed too early") #t)
+
 ; the example the tool shows a model is one that works
 (def shown (let ((doc (get (get *tools* "program") 'doc))) (car (agel/read (text-slice doc (text/find doc "(program \"make\" \"glasses\"" 0) (size doc))))))
 (check "the tool's own example passes its trial" (program-trial "glasses" (program-forms-text (fifth shown)) (program-forms-text (nth shown 5)) 86400000) nil)

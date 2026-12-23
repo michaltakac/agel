@@ -69,7 +69,7 @@
   (let ((form (second call)) (start (clock/us)))
     (let ((name (text-of (car form))) (args (cdr form)))
       (let ((tool (get *tools* name)) (agent (agent-def (conv-field c 'agent))))
-        (let ((result (if (nil? tool) (fail (say (list "Unknown tool " name ". Tools: " (text/join (agent-tools agent) ", "))))
+        (let ((result (if (nil? tool) (fail (if (= name "parse-error") (text-of (car args)) (say (list "Unknown tool " name ". Tools: " (text/join (agent-tools agent) ", ")))))
                           (if (not (member? name (agent-tools agent))) (fail (cat name " is not one of your tools"))
                           (let ((blocked (workspace-blocked c name)))
                            (if blocked (fail (cat blocked "\nFix the setup (settings isolates.worktree.setup) or ask; the next tool call retries it."))

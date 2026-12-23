@@ -530,12 +530,43 @@
     (if (if (= name "write") path #f) (list path (or2 (param-of params (list "content")) ""))
     (if (if (= name "edit") path #f) (list path (or2 (param-of params (list "old_string" "oldText")) "") (or2 (param-of params (list "new_string" "newText")) ""))
         (map-list second params))))))))
+; What is wrong with a call block that does not read, so that a model can
+; mend it: the reader's word, how many brackets are off, and the line where
+; that began, judged by its indentation: two lines that start a form at the
+; same column should be at the same depth.
+(def call-problem (fn (source message)
+  (let ((r (bracket-lines (lines source) 0 0 #f nil nil)))
+    (let ((off (car r)) (at (second r)))
+      (str (list "The call block does not read, so nothing in it ran: " message "."
+                 (if (< 0 off) (str (list " " off " closing bracket" (if (= off 1) " is" "s are") " missing."))
+                     (if (< off 0) (str (list " There " (if (= off -1) "is 1 closing bracket" (str (list "are " (- 0 off) " closing brackets"))) " too many.")) ""))
+                 (if at (str (list " It looks like the form on line " (car at) (if (< 0 (third at)) " is not closed: " " is closed too early: ") (clip (text/trim (second at)) 120))) "")
+                 " Send the whole block again."))))))
+; (depth problem): seen holds (indent depth text number) of the lines that
+; start a form, the latest first; problem is (number text off) of the first
+; one that the next at its column contradicts.
+(def bracket-lines (fn (ls n depth inside seen problem)
+  (if (empty? ls) (list depth problem)
+      (let ((l (car ls)))
+        (let ((indent (- (size l) (size (text/trim (cat l "."))) -1)) (after (bracket-line l 0 depth inside)))
+          (let ((starts (if inside #f (if (starts-with? (text/trim l) "(") #t (starts-with? (text/trim l) "'(")))))
+            (let ((peer (if starts (find-first (fn (s) (= (car s) indent)) seen) nil)))
+              (bracket-lines (cdr ls) (+ n 1) (car after) (second after)
+                             (if starts (cons (list indent depth l n) (filter (fn (s) (< (car s) (+ indent 1))) seen)) seen)
+                             (if problem problem (if (if peer (not (= (second peer) depth)) #f) (list (fourth peer) (third peer) (- depth (second peer))) nil))))))))))
+(def bracket-line (fn (l i depth inside)
+  (if (= i (size l)) (list depth inside)
+      (let ((b (text-byte l i)))
+        (if inside (if (= b 92) (bracket-line l (min2 (size l) (+ i 2)) depth #t) (bracket-line l (+ i 1) depth (not (= b 34))))
+            (if (= b 34) (bracket-line l (+ i 1) depth #t)
+            (if (= b 59) (list depth #f)
+                (bracket-line l (+ i 1) (if (= b 40) (+ depth 1) (if (= b 41) (- depth 1) depth)) #f))))))))
 (def calls-loop (fn (text from acc)
   (let ((start (text/find text "```call" from)))
     (if (nil? start) (reverse acc)
         (let ((end (text/find text "```" (+ start 7))))
           (if (nil? end) (reverse acc)
-              (let ((forms (with-handler (* problem) (list (list 'parse-error (get problem 'message)))
+              (let ((forms (with-handler (* problem) (list (list 'parse-error (call-problem (text-slice text (+ start 7) end) (get problem 'message))))
                              (agel/read (text-slice text (+ start 7) end)))))
                 (calls-loop text (+ end 3)
                             (rev-onto (map-list (fn (f) (if (= (type-of f) 'list) f (list f))) forms) acc)))))))))

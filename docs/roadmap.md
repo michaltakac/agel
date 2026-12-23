@@ -147,7 +147,9 @@ smoke, not an integrated model episode or Exo comparison. See
 | The `domain` and `interrupt` groups | open | declared in the contract, in no backend's profile |
 | Timers, networking and model brokering as contract operations | open | today these are the supervisor's |
 | UltimateAgel as the system on seL4: six protection domains, all of UltimateAgel in one without a device, its own source changed on request with self-test, trial and rollback, files that survive a power cut, a keeper that restarts it | done | `scripts/test-os.py virt`, `cargo test -p agel-store` ([Agel OS](agel-os.md)); under QEMU, with a scripted model |
-@@PI@@
+| The same on the Raspberry Pi 4: mini UART, SD card, sockets over a serial cable | partial | `scripts/test-os.py raspi4` passes on QEMU's `raspi4b` with a stand-in for the board's firmware; never run on a board. No Ethernet or Wi-Fi driver ([Agel OS](agel-os.md)) |
+| Agel OS on a phone | open | needs a Microkit board built from seL4's source and drivers for the screen, touch, storage and USB; the Moto G Pure and Moto G Play 2024 are the phones seL4 is known to boot on |
+| TLS in Agel OS, and changing its drivers and image from inside | open | the model is reached through a computer on the same link; two image slots and a compiler that runs on the system are missing |
 | Running a verified seL4 configuration | open | Microkit ships MCS kernels whose proofs are ongoing |
 
 ## Isolation, drivers and recovery
