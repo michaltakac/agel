@@ -3,7 +3,7 @@
 // interrupt controller to the non-secure world, set the counter's frequency,
 // and enter the image at EL2 on core 0. A board never runs this.
 //
-//   qemu-system-aarch64 -machine raspi4b -device loader,file=THIS
+//   qemu-system-aarch64 -machine raspi4b -device loader,force-raw=on,addr=0,file=THIS
 //     -global arm_gic.has-security-extensions=on
 //     -device loader,force-raw=on,addr=0x10000000,file=agel-os.img
 

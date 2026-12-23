@@ -188,7 +188,6 @@
     const opt = (v, cur, label) => '<option value=\"' + v + '\"' + (v === cur ? ' selected' : '') + '>' + (label || v) + '</option>';
     o.innerHTML = '<div class=\"so-title\">Speech</div><label>Voice<select name=\"voice\">' + opt('system', c.voice, 'System') + all.map((p) => opt(p.id, c.voice, p.label + (p.ready ? '' : ' (not ready)'))).join('') + '</select></label>'
       + (cur ? '<label title=\"' + (cur.why || '') + '\">' + cur.label + ' voice<select name=\"' + cur.id + 'Voice\">' + cur.voices.map((v) => opt(v.id, cur.voice, v.label)).join('') + '</select></label>' + (cur.ready ? '' : '<div class=\"so-why\">' + cur.why + '</div>') : '')
-      + '
       + '<label>Speed <span class=\"so-rate\">' + rate().toFixed(1) + '×</span><input type=\"range\" name=\"rate\" min=\"0.7\" max=\"2\" step=\"0.1\" value=\"' + rate() + '\"></label>';
     document.body.appendChild(o); const r = anchor.getBoundingClientRect(); o.style.bottom = (innerHeight - r.top + 6) + 'px'; o.style.right = Math.max(8, innerWidth - r.right) + 'px';
     const keyOf = (n) => (n === 'voice' ? 'speech-voice' : n === 'rate' ? 'speech-rate' : cur && n === cur.id + 'Voice' ? 'speech-' + cur.id + '-voice' : null);

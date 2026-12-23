@@ -113,7 +113,7 @@ class Machine:
                     "-serial", "tcp:127.0.0.1:%d,server=on,wait=off" % LINK,
                     "-chardev", "file,id=console,append=on,path=" + CONSOLE, "-serial", "chardev:console",
                     "-global", "arm_gic.has-security-extensions=on",
-                    "-device", "loader,file=" + os.path.join(built, "firmware.elf"),
+                    "-device", "loader,force-raw=on,addr=0,file=" + os.path.join(built, "firmware.bin"),
                     "-device", "loader,force-raw=on,file=%s,addr=0x10000000" % image,
                     "-drive", "if=sd,format=raw,cache=unsafe,file=" + DISK]
         self.start(["qemu-system-aarch64", "-display", "none", "-monitor", "none", "-no-reboot"] + line)

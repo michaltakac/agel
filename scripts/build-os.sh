@@ -53,8 +53,8 @@ if test "$machine" = raspi4; then
   if test -z "${AGEL_CLANG:-}" && test -x /opt/homebrew/opt/llvm/bin/clang; then
     clang=/opt/homebrew/opt/llvm/bin/clang
   fi
-  "$clang" --target=aarch64-none-elf -nostdlib -fuse-ld=lld -Wl,-Ttext=0 \
-    -o "$build_dir/firmware.elf" "$crate_dir/firmware/raspi4-stub.S" >&2
+  "$clang" --target=aarch64-none-elf -nostdlib -fuse-ld=lld -Wl,-Ttext=0,--image-base=0,--oformat=binary \
+    -o "$build_dir/firmware.bin" "$crate_dir/firmware/raspi4-stub.S" >&2
 fi
 
 # The disk: the core, and how this machine starts it.
