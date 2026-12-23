@@ -175,8 +175,8 @@
       (get-or (or2 (json-or-nil (or2 (fs/read (trust-path)) "")) (dict)) (trust-key) nil))))
 
 (def load-layers (fn ()
+  (def *settings* (load-settings))   ; first: a file that does not parse stops here, and everything stays as it was
   (def *ext-lists* (load-ext-lists))
-  (def *settings* (load-settings))
   (def *settings-gen* (+ *settings-gen* 1))
   (def *agents* (discover-agents))
   (def *skills* (discover-skills))))

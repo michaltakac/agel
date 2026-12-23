@@ -68,9 +68,9 @@ expect "$(panel)" 'data-ext="hello" data-source="project"' "its row"
 on diagrams && fail "the project's disable list"
 grep -q "\"$work/project\":true" "$work/user/trust.json" || fail "trust.json: $(cat "$work/user/trust.json")"
 expect "$(page '?panel=agents')" 'greeter' "its agent"
+post /api/panel '{"tab": "extensions"}'
 post /api/ext-open '{"name": "hello"}'
 wait_for 'data-ext-details="hello"' "$work/events"
-post /api/panel '{"tab": "extensions"}'
 wait_for '<b>hello</b> <span class="muted">(hello): greets.</span>' "$work/events"
 d=$(ext mcp)
 expect "$d" '"tools":["mcp"]' "mcp's tools"
