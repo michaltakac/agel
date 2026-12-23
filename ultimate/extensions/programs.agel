@@ -1,0 +1,294 @@
+; programs: small applications the user asks for and the agents grow, live,
+; inside the running system.
+;
+; A program is Agel source that defines three names under its own:
+;
+;   (def tally/start 0)                             the first state, plain data
+;   (def tally/view  (fn (state now) node))         what to show for a state
+;   (def tally/act   (fn (state event value now) state))   the next state
+;
+; Both functions are pure, and run in a fresh world with a fuel limit and
+; nothing but the language, the prelude and the words in *program-words*: a
+; program cannot read a file, reach the network, call the system's own
+; functions or hang it. View answers a tree of nodes (program-node), not
+; HTML, so whatever draws it decides how it looks.
+;
+; A new version is tried before anyone sees it: its checks must all answer
+; #t, its first view must draw, every button in that view is pressed once
+; and must leave a state that draws, and it must draw the state there is
+; now. Versions and states are journal records, so a program outlives
+; restarts, and `undo` goes back one version with its state.
+(defextension "programs" "Small applications grown on request: checked, live at once, undoable." #t)
+
+(def *programs* (dict))   ; name -> {title versions state}; a version is (source checks by at)
+(def *program-views* (dict))   ; name -> (key node), the last drawn
+(defrecord 'program (fn (args)   ; (name title source checks by at)
+  (let ((old (get-or *programs* (car args) nil)) (version (cdr (cdr args))))
+    (def *programs* (assoc *programs* (car args)
+      (dict 'title (second args) 'state (if old (get old 'state) nil) 'started (if old (get old 'started) #f)
+            'versions (cons (append version (list (if old (get old 'state) nil))) (if old (get old 'versions) nil))))))))
+(defrecord 'program-state (fn (args)
+  (if (has-key? *programs* (car args))
+      (def *programs* (assoc *programs* (car args) (assoc (assoc (get *programs* (car args)) 'state (second args)) 'started #t))) nil)))
+(defrecord 'program-undo (fn (args)
+  (let ((p (get *programs* (car args))))
+    (def *programs* (assoc *programs* (car args)
+      (assoc (assoc p 'state (fifth (car (get p 'versions)))) 'versions (cdr (get p 'versions))))))))
+(defrecord 'program-remove (fn (args) (def *programs* (dissoc *programs* (car args)))))
+
+; ---- what a program may say
+
+(def *program-fuel* 3000000)
+(def *program-source-limit* 40000)
+(def *program-words* (list 'text/find 'text/split 'text/join 'text/replace-all 'text/trim))
+(def *program-refused* (list 'eval 'def))
+
+; Added to the prelude in a program's world: its state comes in as data
+; without maps (agel/read has no map literal), and dates are plain numbers.
+(def *program-library* "
+(def program-in (fn (x)
+  (if (= (type-of x) 'list)
+      (if (if (empty? x) #f (= (car x) 'agel-map)) (program-in-map (cdr x) (dict)) (map-list program-in x)) x)))
+(def program-in-map (fn (kvs m) (if (empty? kvs) m (program-in-map (cdr (cdr kvs)) (assoc m (car kvs) (program-in (second kvs)))))))
+(def day-of (fn (now) (/ now 86400000)))
+(def parse-number (fn (text default) (let ((n (if (= (type-of text) 'string) (text->int (text/trim text)) nil))) (if (nil? n) default n))))
+")
+
+(def program-name? (fn (name)
+  (if (if (= name "") #t (< 32 (size name))) #f
+      (all? (fn (b) (if (= b 45) #t (if (digit? b) #t (if (< 96 b) (< b 123) #f)))) (byte-list name)))))
+
+; The first symbol in x a program may not use, or nil.
+(def program-outside (fn (x own)
+  (if (= (type-of x) 'symbol)
+      (let ((s (symbol->text x)))
+        (if (starts-with? s own) nil
+            (if (member? x *program-refused*) s
+                (if (= s "/") nil
+                    (if (contains? s "/") (if (member? x *program-words*) nil s) nil)))))
+      (if (= (type-of x) 'list) (program-outside-list x own) nil))))
+(def program-outside-list (fn (xs own)
+  (if (empty? xs) nil
+      (let ((found (program-outside (car xs) own))) (if found found (program-outside-list (cdr xs) own))))))
+
+; What is wrong with the source as text, or nil.
+(def program-refusal (fn (name source)
+  (let ((own (cat name "/")))
+    (if (not (program-name? name)) "A program's name is lowercase letters, digits and dashes, at most 32."
+    (if (< *program-source-limit* (size source)) (say (list "The source is over " *program-source-limit* " bytes."))
+    (with-handler (* p) (cat "The source does not read: " (get p 'message))
+      (let ((forms (agel/read source)))
+        (let ((odd (find-first (fn (f) (not (if (= (type-of f) 'list)
+                                                (if (= (count f) 3) (if (= (car f) 'def) (if (= (type-of (second f)) 'symbol) (starts-with? (symbol->text (second f)) own) #f) #f) #f) #f)))
+                               forms))
+              (names (map-list second (filter (fn (f) (= (type-of f) 'list)) forms))))
+          (if (some? odd) (str (list "Every form must be (def " own "... value); this is not: " (clip (agel/print odd) 200)))
+              (let ((outside (program-outside-list (map-list third forms) own))
+                    (missing (find-first (fn (part) (not (any? (fn (n) (= (symbol->text n) (cat own part))) names))) (list "start" "view" "act"))))
+                (if outside (str (list "A program may not use " outside ": it has the language, the prelude and its own names."))
+                    (if missing (str (list "It does not define " own missing "."))
+                        nil))))))))))))
+
+; ---- running one
+
+(def *program-prelude* nil)
+(def program-prelude (fn ()
+  (if *program-prelude* *program-prelude*
+      (begin (def *program-prelude* (cat (fs/read (path-join *clone* "prelude.agel")) *program-library*)) *program-prelude*))))
+
+; Evaluates forms after the program: (ok value) or (failed message).
+(def program-run (fn (source expr)
+  (let ((r (agel/eval (str (list (program-prelude) "\n" source "\n" expr)) *program-fuel*)))
+    (if (get r 'ok) (list 'ok (last (get r 'values)))
+        (list 'failed (if (contains? (cat (get r 'kind) (get r 'message)) "fuel") "it ran for too long" (get r 'message)))))))
+(def program-data (fn (x) (str (list "(program-in (quote " (agel/print (journal-encode x)) "))"))))
+(def program-view (fn (name source state now)
+  (program-run source (if (nil? state) (str (list "(" name "/view " name "/start " now ")"))
+                          (str (list "(" name "/view " (program-data (car state)) " " now ")"))))))
+; state is nil before the first event, else (list value)
+(def program-next (fn (name source state event value now)
+  (program-run source (str (list "(" name "/act " (if (nil? state) (cat name "/start") (program-data (car state)))
+                                 " (quote " (agel/print event) ") " (program-data value) " " now ")")))))
+
+; ---- nodes
+
+(def *program-shapes* (dict 'title 1 'text 1 'note 1 'button nil 'field nil 'check 3 'progress 2 'row nil 'column nil 'card nil 'divider 0 'table nil 'big 1))
+; What is wrong with a view's tree, or nil.
+(def program-node-problem (fn (n depth)
+  (if (< 40 depth) "the view is nested too deeply"
+  (if (not (if (= (type-of n) 'list) (if (empty? n) #f (has-key? *program-shapes* (car n))) #f))
+      (str (list "the view holds something that is not a node: " (clip (agel/print n) 120) " (nodes: " (text/join (map-list symbol->text (map-keys *program-shapes*)) ", ") ")"))
+      (let ((arity (get *program-shapes* (car n))) (kind (car n)) (args (cdr n)))
+        (if (if (nil? arity) #f (not (= arity (count args)))) (str (list "(" kind " ...) takes " arity " arguments: " (clip (agel/print n) 120)))
+        (if (member? kind '(row column card)) (program-nodes-problem args (+ depth 1))
+        (if (= kind 'table) (if (all? (fn (r) (= (type-of r) 'list)) args) nil "a table's rows are lists of cells")
+        (if (member? kind '(button field)) (if (if (< 1 (count args)) (= (type-of (second args)) 'symbol) #f) nil (str (list "(" kind " label 'event) needs an event: " (clip (agel/print n) 120))))
+        (if (= kind 'check) (if (= (type-of (third args)) 'symbol) nil "(check on? label 'event) needs an event")
+        (if (= kind 'progress) (if (= (map-list type-of args) '(int int)) nil "(progress done total) takes integers")
+            nil)))))))))))
+(def program-nodes-problem (fn (ns depth)
+  (if (empty? ns) nil (let ((p (program-node-problem (car ns) depth))) (if p p (program-nodes-problem (cdr ns) depth))))))
+
+; Every (event value) a view offers. A field offers what it holds, then a word.
+(def program-events (fn (n)
+  (let ((kind (car n)) (args (cdr n)))
+    (if (member? kind '(row column card)) (flatten1 (map-list program-events args))
+    (if (= kind 'button) (list (list (second args) (third args)))
+    (if (= kind 'check) (list (list (third args) (second args)))
+    (if (= kind 'field) (list (list (second args) (text-of (or2 (third args) ""))) (list (second args) "a b 12"))
+        nil)))))))
+
+; ---- trying a version
+
+(def program-drawn (fn (name source state now what)
+  (let ((v (program-view name source state now)))
+    (if (= (car v) 'failed) (str (list what " does not draw: " (second v)))
+        (let ((p (program-node-problem (second v) 0))) (if p (str (list what ": " p)) nil))))))
+(def program-check (fn (source check)
+  (let ((r (program-run source (agel/print check))))
+    (if (= (car r) 'failed) (str (list "Check failed: " (agel/print check) " signalled: " (second r)))
+        (if (= (second r) #t) nil (str (list "Check failed: " (agel/print check) " answered " (clip (agel/print (second r)) 300) ", not #t.")))))))
+(def program-first (fn (f xs) (if (empty? xs) nil (let ((p (f (car xs)))) (if p p (program-first f (cdr xs)))))))
+(def program-press (fn (name source state ev now what)
+  (let ((next (program-next name source state (car ev) (second ev) now)))
+    (if (= (car next) 'failed) (str (list "Pressing " (agel/print (car ev)) " in " what " failed: " (second next)))
+        (program-drawn name source (list (second next)) now (str (list "After " (agel/print (car ev)) " in " what ", the view")))))))
+(def program-exercise (fn (name source state now what)
+  (let ((p (program-drawn name source state now what)))
+    (if p p (program-first (fn (ev) (program-press name source state ev now what))
+                           (take (dedupe (program-events (second (program-view name source state now)))) 40))))))
+; What stops this version from going live, or nil.
+(def program-trial (fn (name source checks now)
+  (let ((refusal (program-refusal name source)))
+    (if refusal refusal
+        (with-handler (* p) (cat "The checks do not read: " (get p 'message))
+          (let ((forms (agel/read checks)) (old (get-or *programs* name nil)))
+            (if (empty? forms) "Give at least one check: a form over the program's own functions that answers #t."
+                (let ((failed (program-first (fn (c) (program-check source c)) forms)))
+                  (if failed failed
+                      (let ((bad (program-exercise name source nil now "the first view")))
+                        (if bad bad
+                            (if (if old (get old 'started) #f)
+                                (let ((p (program-exercise name source (list (get old 'state)) now "the view of the state there is now")))
+                                  (if p (cat p " Keep reading states the last version wrote.") nil))
+                                nil))))))))))))
+
+; ---- the running ones
+
+(def program-source (fn (name) (car (car (get (get *programs* name) 'versions)))))
+(def program-state (fn (name) (let ((p (get *programs* name))) (if (get p 'started) (list (get p 'state)) nil))))
+(def program-node (fn (name)
+  (let ((p (get *programs* name)) (minute (/ (clock/epoch-ms) 60000)))
+    (let ((key (list (count (get p 'versions)) (program-state name) minute)) (hit (get-or *program-views* name nil)))
+      (if (if hit (= (car hit) key) #f) (second hit)
+          (let ((v (program-view name (program-source name) (program-state name) (clock/epoch-ms))))
+            (let ((node (if (= (car v) 'failed) (list 'note (cat "This program cannot draw: " (second v)))
+                            (let ((bad (program-node-problem (second v) 0))) (if bad (list 'note bad) (second v))))))
+              (def *program-views* (assoc *program-views* name (list key node)))
+              node)))))))
+
+; An event from a person or an agent: nil when it was taken, else why not.
+; The new state is kept only if the program can draw it.
+(def program-act! (fn (name event value)
+  (if (not (has-key? *programs* name)) (cat "There is no program " name)
+      (let ((now (clock/epoch-ms)) (source (program-source name)))
+        (let ((next (program-next name source (program-state name) event value now)))
+          (if (= (car next) 'failed) (second next)
+              (let ((bad (program-drawn name source (list (second next)) now "The state it leaves")))
+                (if bad bad (begin (commit (list 'program-state name (second next))) nil)))))))))
+
+; ---- the tool
+
+; Source and checks come as text or as the forms themselves.
+(def program-forms-text (fn (x)
+  (if (= (type-of x) 'string) x
+      (if (= (type-of x) 'list)
+          (if (= (car x) 'quote) (program-forms-text (second x)) (unlines (map-list agel/print x)))
+          (signal 'tool/arguments "program needs its source and checks as text or as a list of forms")))))
+
+(def program-text (fn (n)
+  (let ((kind (car n)) (args (cdr n)))
+    (if (= kind 'button) (str (list "[" (car args) " → " (agel/print (cdr args)) "]"))
+    (if (= kind 'field) (str (list "[______ " (car args) " → " (agel/print (second args)) "]"))
+    (if (= kind 'check) (str (list (if (car args) "[x] " "[ ] ") (second args) " → " (agel/print (third args))))
+    (if (= kind 'progress) (str (list (car args) "/" (second args)))
+    (if (= kind 'divider) "---"
+    (if (= kind 'table) (unlines (map-list (fn (r) (text/join (map-list text-of r) " | ")) args))
+    (if (= kind 'row) (text/join (map-list program-text args) "  ")
+    (if (member? kind '(column card)) (unlines (map-list program-text args))
+        (text-of (car args)))))))))))))
+
+(def program-summary (fn (name)
+  (let ((p (get *programs* name)))
+    (str (list name " · " (get p 'title) " · version " (count (get p 'versions)))))))
+
+(deftool "program" #f "- (program op name ...): grow a small application the user asked for, live on the Programs page. No restart, no files. Ops: (program \"make\" name title source checks) adds it or replaces it with a new version; (program \"list\"); (program \"show\" name) its source, checks and what it shows now; (program \"act\" name event value) presses something in it; (program \"undo\" name) back one version; (program \"remove\" name). source is only (def NAME/x ...) forms, as text or as a quoted list of forms, among them NAME/start (the first state, plain data), (def NAME/view (fn (state now) node)) and (def NAME/act (fn (state event value now) next-state)), both pure; now is epoch milliseconds. Nodes: (list 'title text) 'text 'big 'note, (list 'button label 'event value), (list 'field label 'event text) whose value is what was typed, (list 'check on? label 'event) whose value is the label, (list 'progress done total), (list 'table row ...), (list 'divider), and (list 'row|'column|'card node ...), or (cons 'column nodes). checks are forms, given the same way, that must each answer #t, such as (= (tally/act 1 'add nil 0) 2). It has the language and the prelude (map-list, filter, fold, assoc, get-or, append, sort-by, parse-number, day-of) and no files or network. A new version must still read the states the last one wrote."
+  (fn (ctx args)
+    (let ((op (text-of (car args))) (name (text-of (or2 (second args) ""))) (known (has-key? *programs* (text-of (or2 (second args) "")))))
+      (if (= op "list") (ok (if (empty? (map-keys *programs*)) "There are no programs." (unlines (map-list program-summary (sort-names (map-keys *programs*))))))
+      (if (= op "make")
+          (let ((title (arg-text args 2 "program")) (source (program-forms-text (nth args 3))) (checks (program-forms-text (nth args 4))))
+            (let ((problem (program-trial name source checks (clock/epoch-ms))))
+              (if problem (fail (cat "Not live. " problem))
+                  (begin
+                    (commit (list 'program name title source checks (get ctx 'conv) (clock/epoch-ms)))
+                    (ok (str (list (program-summary name) " is live on the Programs page. It shows:\n" (program-text (program-node name)))))))))
+      (if (not known) (fail (str (list "There is no program " name ".")))
+      (if (= op "show")
+          (let ((v (car (get (get *programs* name) 'versions))))
+            (ok (str (list (program-summary name) "\n\nSource:\n" (car v) "\n\nChecks:\n" (second v) "\n\nIt shows:\n" (program-text (program-node name))))))
+      (if (= op "act")
+          (let ((problem (program-act! name (let ((ev (third args))) (if (= (type-of ev) 'string) (car (agel/read ev)) ev)) (fourth args))))
+            (if problem (fail problem) (ok (cat "It shows:\n" (program-text (program-node name))))))
+      (if (= op "undo")
+          (if (= 1 (count (get (get *programs* name) 'versions))) (fail "This is its first version; remove it instead.")
+              (begin (commit (list 'program-undo name)) (ok (str (list (program-summary name) " is back. It shows:\n" (program-text (program-node name)))))))
+      (if (= op "remove") (begin (commit (list 'program-remove name)) (ok (str (list "Removed " name "."))))
+          (fail "program: the operations are make, list, show, act, undo and remove")))))))))))
+(grant "program" (list "ultimate" "coordinator"))
+
+(defprompt (fn (c)
+  (if (= c *standing*)
+      "When the user asks for a small tool of their own (a tracker, a list, a counter, a calculator), make it with `program`: it is live at once, checked, and can be undone. Changes to how Ultimate itself works go through its source.\n\n" "")))
+
+; ---- the page
+
+(def program-button-class "inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap outline-none rounded-md h-9 px-3 text-[13px] border border-border bg-background hover:bg-accent")
+(def program-post (fn (name event value)
+  (str (list " data-post=\"/api/program-act\"" (attr "data-arg-program" name) (attr "data-arg-event" (agel/print event)) (attr "data-arg-value" (agel/print (journal-encode value)))))))
+(def program-html (fn (name n)
+  (let ((kind (car n)) (args (cdr n)))
+    (if (= kind 'title) (str (list "<h3 class=\"text-[15px] font-semibold\">" (e (text-of (car args))) "</h3>"))
+    (if (= kind 'text) (str (list "<div class=\"text-[14px]\">" (e (text-of (car args))) "</div>"))
+    (if (= kind 'big) (str (list "<div class=\"font-mono text-[34px] leading-tight font-semibold\">" (e (text-of (car args))) "</div>"))
+    (if (= kind 'note) (str (list "<div class=\"text-[12.5px] text-muted-foreground\">" (e (text-of (car args))) "</div>"))
+    (if (= kind 'button) (str (list "<button type=\"button\" class=\"" program-button-class "\"" (program-post name (second args) (third args)) ">" (e (text-of (car args))) "</button>"))
+    (if (= kind 'field) (str (list "<form class=\"flex min-w-0 gap-2\" data-form=\"/api/program-act\"" (attr "data-arg-program" name) (attr "data-arg-event" (agel/print (second args))) ">"
+                                   "<input name=\"typed\" autocomplete=\"off\" class=\"h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 text-[14px]\"" (attr "placeholder" (text-of (car args))) (attr "aria-label" (text-of (car args))) (attr "value" (text-of (or2 (third args) ""))) ">"
+                                   "<button class=\"" program-button-class "\">OK</button></form>"))
+    (if (= kind 'check) (str (list "<button type=\"button\" role=\"checkbox\" aria-checked=\"" (if (car args) "true" "false") "\" class=\"flex min-h-9 items-center gap-2.5 text-left text-[14px]\"" (program-post name (third args) (second args)) ">"
+                                   "<span class=\"inline-flex size-[18px] shrink-0 items-center justify-center rounded border border-border text-[12px]\">" (if (car args) "✓" "") "</span><span" (if (car args) " class=\"text-muted-foreground line-through\"" "") ">" (e (text-of (second args))) "</span></button>"))
+    (if (= kind 'progress) (let ((total (max2 1 (second args))))
+                             (str (list "<div class=\"h-2 w-full overflow-hidden rounded bg-accent\" role=\"progressbar\" aria-valuenow=\"" (car args) "\" aria-valuemax=\"" (second args) "\"><div class=\"h-full bg-brand\" style=\"width:" (max2 0 (min2 100 (/ (* 100 (car args)) total))) "%\"></div></div>")))
+    (if (= kind 'divider) "<hr class=\"border-border\">"
+    (if (= kind 'table) (str (list "<div class=\"overflow-x-auto\"><table class=\"w-full text-[13px]\">" (str (map-list (fn (r) (str (list "<tr class=\"border-b border-border\">" (str (map-list (fn (c) (str (list "<td class=\"py-1.5 pr-3\">" (e (text-of c)) "</td>"))) r)) "</tr>"))) args)) "</table></div>"))
+        (str (list "<div class=\"" (if (= kind 'row) "flex flex-wrap items-center gap-2" (if (= kind 'card) "flex flex-col gap-2 rounded-lg border border-border p-3" "flex flex-col gap-2.5")) "\">"
+                   (str (map-list (fn (x) (program-html name x)) args)) "</div>")))))))))))))))
+
+(defaction "program-act" (fn (body page)
+  (let ((typed (arg body "typed")) (value (or2 (arg body "value") "nil")))
+    (let ((problem (with-handler (* p) (get p 'message)
+                     (program-act! (text-of (or2 (arg body "program") "")) (car (agel/read (text-of (or2 (arg body "event") "nil"))))
+                                   (if (some? typed) typed (journal-decode (car (agel/read value))))))))
+      (if problem (begin (toast! problem) (json-response 400 (dict "error" problem))) (json-response 200 (dict "ok" #t)))))))
+
+(defsurface "programs" (fn (page)
+  (let ((names (sort-names (map-keys *programs*))))
+    (str (list "<main class=\"main overflow-y-auto\" id=\"main\"><div class=\"mx-auto flex w-full max-w-3xl flex-col gap-4 p-4\" data-ui=\"programs\">"
+               (if (empty? names) "<div class=\"text-[14px] text-muted-foreground\">No programs yet. Ask @ultimate for one, such as “make me a counter for glasses of water”.</div>"
+                   (str (map-list (fn (name)
+                                    (let ((p (get *programs* name)))
+                                      (str (list "<section class=\"flex flex-col gap-3 rounded-lg border border-border bg-card p-4\"" (attr "data-program" name) "><header class=\"flex items-baseline gap-2\"><h2 class=\"text-[13px] font-semibold\">" (e (get p 'title)) "</h2><span class=\"font-mono text-[11px] text-muted-foreground\">" (e name) " · v" (count (get p 'versions)) "</span></header>"
+                                                 (program-html name (program-node name)) "</section>"))))
+                                  names)))
+               "</div></main>")))))

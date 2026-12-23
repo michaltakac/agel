@@ -87,6 +87,7 @@ extensions/summaries.agel
 extensions/row-menu.agel
 extensions/catchup.agel
 extensions/build-note.agel
+extensions/programs.agel
 extensions/reflect.agel
 extensions/reload.agel
 main.agel

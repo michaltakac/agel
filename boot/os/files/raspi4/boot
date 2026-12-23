@@ -1,0 +1,6 @@
+web
+--project
+/project
+--port
+4747
+--no-open

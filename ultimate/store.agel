@@ -15,7 +15,8 @@
 ;   memos       key -> value: decisions a rerun must repeat
 ;   subs        submission id -> submission map (the lander's queue)
 ;   queue       submission ids waiting for the lander, oldest first
-;   swap        #t once a core swap is requested (swap-by: who asked),
+;   swap        #t once a core swap is requested (swap-by: who asked,
+;               swapped-by: who asked for the last one that ran),
 ;               until the new core records swap-done
 
 (def *journal* nil)
@@ -56,7 +57,7 @@
     (if (= kind 'submit) (apply-submit args)
     (if (= kind 'landing) (apply-landing args)
     (if (= kind 'swap) (begin (set-st 'swap #t) (set-st 'swap-by (car args)))
-    (if (= kind 'swap-done) (begin (set-st 'swap #f) (set-st 'swap-by nil))
+    (if (= kind 'swap-done) (begin (set-st 'swap #f) (set-st 'swapped-by (st 'swap-by)) (set-st 'swap-by nil))
     (if (= kind 'compacted) (set-conv (car args) 'compacted (second args))
         (let ((applier (get *appliers* kind))) (if applier (applier args) nil))))))))))))))))))))
 

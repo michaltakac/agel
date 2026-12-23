@@ -59,7 +59,7 @@
     (if (option "--quiet") nil (def *on-commit* show-record))
     (ensure-forest)
     (fire 'opened (active-chapter))   ; a new chapter applies its seed here
-    (if (st 'swap) (swap-done) nil)
+    (if (st 'swap) (swap-done) (if (option "--swap-note") (late-swap-note!) nil))
     (settle-interrupted)
     (sweep-checkouts!))))
 
@@ -69,6 +69,13 @@
   (let ((by (st 'swap-by)))
     (commit (list 'swap-done))
     (if (some? by) (add-entry by 'system (list (or2 (option "--swap-note") "Build changed: the core restarted on its current source."))) nil))))
+
+; The swap had already been reported as done when the new core failed: the
+; conversation that asked may be idle by now, so the note wakes it.
+(def late-swap-note! (fn ()
+  (let ((c (or2 (st 'swapped-by) *standing*)))
+    (add-entry c 'system (list (option "--swap-note")))
+    (if (conv-field c 'ready) nil (commit (list 'ready c #t))))))
 
 ; ---- the core swap request
 
