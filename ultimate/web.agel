@@ -545,8 +545,8 @@
                      (let ((label (internal-label text)))
                        (if (starts-with? text "Review of `") (str (list "<details class=\"card review-card\" data-review-card><summary class=\"card-head\">Review · " (let ((at (text/find text " (" 0))) (e (first-line (text-slice text (+ (or2 at 9) 2) (- (size (first-line text)) 1))))) "</summary><div class=\"card-body md\">" (md text) "</div></details>"))
                        (if label (str (list "<div class=\"divider\">" (e label) "</div><details class=\"internal\"><summary>what @ultimate was told</summary><div class=\"bubble\">" (e text) "</div></details>"))
-                           (let ((q (or2 (quote-card (strip-brief text)) (list "" (strip-brief text))))) (str (list "<div class=\"bubble-wrap\"><div class=\"bubble\">" (car q) (project-refs (user-body-html (second q) (third p))) "</div>" (recall-chips c entry) "</div>" (quote-button c entry "user") (sl-input-usage c entry))))))
-                     "</div>")))))
+                           (let ((q (or2 (quote-card (strip-brief text)) (list "" (strip-brief text))))) (str (list "<div class=\"bubble-wrap\"><div class=\"bubble\">" (car q) (project-refs (user-body-html (second q) (third p))) "</div>" (recall-chips c entry) "</div>" (quote-button c entry "user") (sl-input-usage c entry)))))))
+                     "</div>"))))
     (if (if (= role 'note) (hidden-note? (text-of (second p))) #f) (str (list "<div hidden" (attr "id" id) "></div>"))
     (if (= role 'note)
         (str (list "<div class=\"card note entry\"" (attr "id" id) "><div class=\"card-head\">✎ Note from <a class=\"mention\"" (nav-attrs (car p)) ">#" (car p) "</a>"

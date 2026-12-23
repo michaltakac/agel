@@ -112,22 +112,15 @@ class Machine:
             line = ["-machine", "raspi4b",
                     "-serial", "tcp:127.0.0.1:%d,server=on,wait=off" % LINK,
                     "-chardev", "file,id=console,append=on,path=" + CONSOLE, "-serial", "chardev:console",
-                    "-kernel", self.stub(), "-device", "loader,force-raw=on,file=%s,addr=0x10000000" % image,
+                    "-global", "arm_gic.has-security-extensions=on",
+                    "-device", "loader,file=" + os.path.join(built, "firmware.elf"),
+                    "-device", "loader,force-raw=on,file=%s,addr=0x10000000" % image,
                     "-drive", "if=sd,format=raw,cache=unsafe,file=" + DISK]
         self.start(["qemu-system-aarch64", "-display", "none", "-monitor", "none", "-no-reboot"] + line)
         if MACHINE != "virt":
             self.start([sys.executable, os.path.join(ROOT, "scripts/agel-link.py"),
                         "--connect", "127.0.0.1:%d" % LINK, "--map", "4747=%d" % UI,
                         "--map", "%d=%d" % (MODEL, MODEL)])
-
-    @staticmethod
-    def stub():
-        """QEMU starts this board's kernels at 0x80000 and Microkit's loader is
-        linked for 0x10000000, where a board's firmware puts it: jump there."""
-        path = os.path.join(WORK, "stub")
-        with open(path, "wb") as out:
-            out.write(bytes.fromhex("0400a2d2" "80001fd6"))
-        return path
 
     def start(self, line):
         errors = open(os.path.join(WORK, "errors"), "a")

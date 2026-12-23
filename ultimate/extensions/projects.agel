@@ -23,6 +23,13 @@
 (on 'closing (fn (x) (fs/remove (registry-file))))
 (def read-json-dir (fn (dir) (filter some? (map-list (fn (f) (json-or-nil (or2 (fs/read (path-join dir f)) ""))) (filter (fn (f) (ends-with? f ".json")) (or2 (fs/list dir) nil))))))
 (def registered (fn () (read-json-dir (registry-dir))))
+; the registered ones that take a connection now
+(def live-instances (fn ()
+  (filter (fn (m)
+            (let ((port (text->int (or2 (last (text/split (get m "url") ":")) ""))))
+              (let ((conn (if port (net/connect "127.0.0.1" port) nil)))
+                (if (nil? conn) #f (begin (net/close conn) #t)))))
+          (registered))))
 
 ; a branch's checkout reads as its project's: "app #12"
 (def project-checkout-name (fn (root)

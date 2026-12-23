@@ -108,7 +108,7 @@ AGEL_HOST="$host" "$root/ultimate/ultimate" web --port "$port" --no-open --proje
   --provider scripted --script "$here/images/script.agel" > "$work/out.txt" 2>&1 &
 pid=$!
 n=0; until curl -s -o /dev/null "$url/"; do n=$((n+1)); [ $n -lt 1200 ] || fail "server did not start"; sleep 0.1; done
-n=0; until curl -s "$url/?conversation=2" | grep -q '>MCP 1/1<'; do n=$((n+1)); [ $n -lt 600 ] || fail "the MCP server did not connect"; sleep 0.2; done
+n=0; until curl -s "$url/?conversation=2" | grep -q 'mcp 1/1'; do n=$((n+1)); [ $n -lt 600 ] || fail "the MCP server did not connect"; sleep 0.2; done
 json() { curl -s --max-time 60 -H 'Content-Type: application/json' -d "$2" "$url$1"; }
 answer=$(json /api/attach "{\"name\": \"us/er\`.png\", \"type\": \"image/png\", \"data\": \"$(base64 < "$work/user.png" | tr -d '\n')\"}")
 line=$(printf '%s' "$answer" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["line"]))')

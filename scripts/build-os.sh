@@ -47,6 +47,16 @@ image="$build_dir/agel-os.img"
   --search-path "$build_dir/domains" --board "$board" --config "$config" \
   -o "$image" -r "$build_dir/report.txt" >&2
 
+# QEMU's Pi has no firmware; this stands in for the part a kernel relies on.
+if test "$machine" = raspi4; then
+  clang=${AGEL_CLANG:-clang}
+  if test -z "${AGEL_CLANG:-}" && test -x /opt/homebrew/opt/llvm/bin/clang; then
+    clang=/opt/homebrew/opt/llvm/bin/clang
+  fi
+  "$clang" --target=aarch64-none-elf -nostdlib -fuse-ld=lld -Wl,-Ttext=0 \
+    -o "$build_dir/firmware.elf" "$crate_dir/firmware/raspi4-stub.S" >&2
+fi
+
 # The disk: the core, and how this machine starts it.
 (cd "$project_dir" && cargo build --release --quiet -p agel-store >&2)
 files="$build_dir/files"
