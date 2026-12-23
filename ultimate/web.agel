@@ -1065,7 +1065,7 @@
 ;; The panel sits beside the conversation only, as in the original:
 ;; Inbox, System, Review and Memory use the full width.
 (def render-panel (fn (page)
-  (if (member? (or2 (get page 'surface) "agent") '("inbox" "system" "review" "memory")) "<aside id=\"panel\" hidden></aside>"
+  (if (member? (or2 (get page 'surface) "agent") '("inbox" "system" "review" "memory" "settings")) "<aside id=\"panel\" hidden></aside>"
       (render-panel-now page))))
 (def render-panel-now (fn (page)
   (let ((tab (or2 (get page 'panel) "todos")) (c (get page 'view)))

@@ -164,7 +164,7 @@
 (def *trust-key* nil)      ; (project key)
 (def trust-key (fn ()
   (if (if *trust-key* (= (car *trust-key*) *project*) #f) (second *trust-key*)
-      (let ((r (run-cli (list "git" "rev-parse" "--path-format=absolute" "--git-common-dir") *project* nil 5000)))
+      (let ((r (run-cli (list "git" "rev-parse" "--path-format=absolute" "--git-common-dir") *project* nil 30000)))
         (let ((common (text/trim (get r 'out))))
           (let ((key (if (if (= (get r 'code) 0) (ends-with? common "/.git") #f) (text-slice common 0 (- (size common) 5)) *project*)))
             (def *trust-key* (list *project* key))

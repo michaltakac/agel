@@ -105,14 +105,14 @@ for i in models agents secrets mcp automations shortcuts update setup; do expect
 for i in models agents secrets mcp automations shortcuts update setup tailscale; do post /api/settings-toggle "{\"id\": \"$i\"}"; done
 s=$(page '?surface=settings')
 expect "$s" 'Keyboard shortcuts' "shortcuts in Settings"
-expect "$s" 'data-setup-area="Project setup"' "setup in Settings" || true
+expect "$s" 'data-setup-area="Lander checks"' "setup in Settings"
 post /api/settings-toggle '{"id": "extensions"}'
 refuse "$(page '?surface=settings')" 'data-ext="mcp"' "a closed section still has its body"
 
 # ---- #open- links
 post /api/submit '{"text": "one", "mode": "steer"}'
 wait_for 'done-one' "$j"
-p=$(page)
+p=$(page '?conversation=2')
 expect "$p" 'data-open-place="shortcuts.open" data-run="post:/api/settings-open?id=shortcuts"' "a place's link"
 expect "$p" 'Keyboard shortcuts ↗' "the place's own title"
 expect "$p" 'data-unavailable' "an unknown place is muted"
