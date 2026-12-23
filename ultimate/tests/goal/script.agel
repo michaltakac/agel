@@ -6,4 +6,11 @@
   "Paused."
   "```call\n(goal resume)\n(goal finish \"met\" \"Done: hello.sh greets by name.\")\n```"
   "Finished."
-  "Noted.")
+  "```call\n(goal start \"Ship the greeting\" (\"greets\"))\n(branch \"Greet by name.\" \"Greeting\" #f)\n```"
+  "Off it goes." "Good." "Good.")
+(coordinator
+  "```call\n(goal start \"Greet by name\" (\"greets NAME\" \"README says so\"))\n(goal start \"Another\")\n(goal task title \"Write it\" description \"hello.sh\")\n(goal task title \"Review it\")\n(goal task n 1 status \"in_progress\")\n(goal task n 9 status \"done\")\n(goal task n 1 status \"nope\")\n(goal pause \"x\")\n(goal propose \"x\")\n(goal decide \"Which word?\" \"Hello\" \"the old output\")\n(subagent \"worker\" \"Write hello.sh.\")\n(goal task n 1 status \"done\" verdict \"greets Ada\" child 4)\n(goal met 1)\n```"
+  "One criterion is left."
+  "```call\n(goal met 2)\n(goal finish \"met\" \"It greets by name.\")\n(goal show)\n```"
+  "Done.")
+(worker "```call\n(goal show)\n(goal met 1)\n```" "Written.")

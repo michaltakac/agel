@@ -1,0 +1,9 @@
+("ultimate"
+ "```call\n(remember ((add \"deploy-release-pages\" fact \"How to deploy the release pages\" \"Push the tag; the pages build on their own.\") (add \"evening-note\" lesson \"What to write at the end of a day\" \"Say what is left, in one line.\")))\n```"
+ "Kept."
+ "Below the line."
+ "@saw:Project memories"
+ "Said again."
+ "Good night."
+ "```call\n(memory \"what to do in the evening\")\n```"
+ "Looked it up.")

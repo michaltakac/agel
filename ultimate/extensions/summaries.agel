@@ -20,7 +20,9 @@
 (defextension "summaries" "Model-written titles, summaries and activity lines for the sidebar." #t)
 
 (def sum-keys (dict "title" 'title "summary" 'sum-summary "feature" 'sum-feature "activity" 'sum-activity "abstract" 'sum-abstract))
-(defrecord 'summary (fn (args) (set-conv (car args) (get sum-keys (second args)) (third args))))
+(defrecord 'summary (fn (args)
+  (if (= (second args) "summary") (update-conv (car args) 'sum-history (fn (h) (append (or2 h nil) (list (list (last-time (car args)) (third args)))))) nil)
+  (set-conv (car args) (get sum-keys (second args)) (third args))))
 (def sum-field (fn (c f) (conv-field c (get sum-keys f))))
 
 (def summary-model (fn ()
@@ -84,7 +86,7 @@
 
 ; ---- the hidden conversation the calls go through
 (def summary-conv (fn ()
-  (let ((have (find-first (fn (c) (= (conv-field c 'kind) 'internal)) (conv-ids))))
+  (let ((have (find-first (fn (c) (if (= (conv-field c 'kind) 'internal) (= (conv-field c 'agent) "summary") #f)) (conv-ids))))
     (if have have (new-conv 'internal "summary" "Summaries" *root* nil nil nil)))))
 
 (def squash (fn (t n) (let ((s (text/trim (text/join (filter (fn (w) (not (= w ""))) (text/split (text/join (text/split (text/join (text/split t "\n") " ") "\t") " ") " ")) " ")))) (cut s n))))

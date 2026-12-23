@@ -63,4 +63,26 @@ post /api/submit '{"text": "Raw output please.", "mode": "steer"}'
 wait_for 'Ran it in bash.' "$j"
 grep -q 'test-override (2 "ultimate"\|test-override (2 nil' "$j" || fail "no override kept"
 grep -q 'checking the raw output' "$j" || fail "the override lacks the reason"
+
+# ---- 4. the override through the action; a checkout's own command
+post /api/submit '{"text": "Which overrides?", "mode": "steer"}'
+wait_for 'Read them.' "$j"
+grep -q 'tool "[^"]*" "action" .*checking the raw output' "$j" || fail "the overrides action"
+
+# ---- 5. tester.select: a pass on an earlier tree, no affected tests since
+mkdir -p "$work/project/.ultimate"
+printf '#!/bin/sh\nsleep 3\n[ -f only-docs ] && echo "{\\"whole\\": {\\"suites\\": []}, \\"files\\": {\\"unit\\": []}}" && exit 0\necho nonsense\n' > "$work/select.sh"
+printf '{"tester.select": "sh %s"}\n' "$work/select.sh" > "$work/user/settings.json"
+kill "$pid"; wait "$pid" 2>/dev/null || true
+AGEL_HOST="$host" "$root/ultimate/ultimate" web --port "$port" --no-open --project "$work/project" \
+  --home "$work/home" --user-dir "$work/user" --provider scripted --script "$here/tester/script.agel" >> "$work/out" 2>&1 &
+pid=$!
+n=0; until curl -s -o /dev/null "$url/"; do n=$((n + 1)); [ $n -lt 300 ] || fail "server did not restart"; sleep 0.1; done
+touch "$work/project/only-docs"
+post /api/submit '{"text": "Docs changed.", "mode": "steer"}'
+wait_for 'Reused: no affected tests since [0-9a-f]* (run 1)' "$j"
+wait_for 'Docs noted.' "$j"
+rm "$work/project/only-docs"; echo x > "$work/project/code.txt"
+post /api/submit '{"text": "Code changed.", "mode": "steer"}'
+wait_for 'Not reused: the selector `sh .*` failed: it printed nonsense' "$j"
 echo "tester: ok"

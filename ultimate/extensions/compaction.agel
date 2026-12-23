@@ -16,8 +16,8 @@
              "the current state, and the open next steps. Keep exact names, paths, ids and numbers. Plain Markdown, at most 1500 words. "
              "Do not call tools."))))
 
-(def start-compaction (fn (c)
-  (let ((upto (entry-id (car (conv-field c 'entries)))) (start (clock/us)))
+(def start-compaction (fn (c trigger)
+  (let ((before (let ((u (conv-field c 'usage))) (if u (nth u 5) 0))) (upto (entry-id (car (conv-field c 'entries)))) (start (clock/us)))
     (let ((started (provider-start c (compaction-system) (cat (transcript c) "\n\n[task]\nSummarize the transcript above.") start)))
       (let ((finish (fn (result)
                       (if (= (car result) 'failed)
@@ -25,16 +25,30 @@
                           (let ((summary (strip-calls (text-of (second result)))))
                             (commit (list 'compaction c upto summary))
                             (record-usage c)
-                            (add-entry c 'system (list (say (list "Compacted: the entries up to " upto " are summarized for the model; the journal keeps them all.")))))))))
+                            (add-entry c 'compacted (list (say (list "Compacted: the entries up to " upto " are summarized for the model; the journal keeps them all.")) (dict "trigger" trigger "before" before "summary" summary "upto" upto))))))))
         (if (pending? started)
-            (assoc (second started) 'done finish)
+            (fields (second started) (list 'done finish 'card (compaction-pending trigger before)))
             ; a provider that answers at once
-            (dict 'handle nil 'poll (fn () (second started)) 'done finish)))))))
+            (dict 'handle nil 'poll (fn () (second started)) 'done finish 'card (compaction-pending trigger before))))))))
 
-(defbefore (fn (c) (if (needs-compaction? c) (start-compaction c) nil)))
+(defbefore (fn (c) (if (needs-compaction? c) (start-compaction c "automatic: the transcript passed its budget") nil)))
 
 (defaction "compact" (fn (body page)
   (let ((c (page-conv body page)))
     (if (busy? c) (toast! "It is working; compact when it is idle.")
-        (def *inflight* (assoc *inflight* c (fields (start-compaction c) (list 'kind 'ext 'started (clock/ms) 'us (clock/us)))))))))
+        (def *inflight* (assoc *inflight* c (fields (start-compaction c "asked for by you") (list 'kind 'ext 'started (clock/ms) 'us (clock/us)))))))))
 (defcommand "Work" "Compact this conversation now" "post:/api/compact" "")
+
+; ---- the card where the context starts fresh, and one while it runs
+
+(def compaction-pending (fn (trigger before) (fn (secs)
+  (str (list "<section class=\"card compaction\" data-compacting><div class=\"card-head\"><span class=\"pulse\"></span>Compacting · " (e trigger) "<span class=\"ml-auto\">" secs "s</span></div><div class=\"card-body muted\">" (if (< 0 before) (cat (kilo before) " tokens in context; ") "") "the model writes a summary of the work so far.</div></section>")))))
+(def compaction-size (fn (c tokens) (if (< 0 tokens) (say (list (kilo tokens) " (" (percent tokens (context-window (conv-model c))) "%)")) "?")))
+(defrole 'compacted (fn (c entry)
+  (let ((x (second (entry-payload entry))) (id (entry-id entry)))
+    (let ((after (sl-step-after c id)))
+      (str (list "<details class=\"entry card compaction\"" (attr "id" (say (list "b" id))) " data-compaction=\"" id "\"><summary class=\"card-head\">⟲ Compacted · " (e (get x "trigger")) "<span class=\"ml-auto\">" (compaction-size c (get x "before")) " → "
+                 (if after (compaction-size c (sl-prompt after)) (say (list "≈ " (kilo (+ (ctx-tokens (get x "summary")) (sum (map-list (fn (i) (ctx-tokens (third i))) (or2 (with-handler (* p) nil (ctx-items c)) nil)))))))) "</span></summary>"
+                 "<div class=\"card-body\"><p class=\"muted\">The context starts fresh here: the model reads this summary in place of everything above, which the journal keeps. The system prompt and tools are rebuilt as they are now.</p>"
+                 "<p><button type=\"button\" class=\"btn\" data-post=\"/api/dialog\" data-arg-name=\"breakdown\">What the model sees now</button></p><div class=\"markdown\">" (md (get x "summary")) "</div></div></details>"))))))
+(defcss "details.compaction>summary{list-style:none;cursor:pointer;border-bottom:0}details.compaction[open]>summary{border-bottom:1px solid var(--border)}.compaction .pulse{width:7px;height:7px;border-radius:50%;background:var(--brand);animation:pulse-dot 1.2s infinite}")

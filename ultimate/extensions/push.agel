@@ -105,7 +105,7 @@
                             (dict "conversation" (car parts) "call" call "reply" #t
                                   "approve" (if (empty? qs) #f (all? (fn (q) (some? (get q 'pick))) qs)))))
               nil))
-        (if (if parts (if (= (second parts) 'system) (= (car parts) *standing*) #f) #f)
+        (if (if parts (if (member? (second parts) '(system goal-report)) (= (car parts) *standing*) #f) #f)
             (let ((t (text-of (car (third parts))))) (if (starts-with? t "The model failed") (push! "@ultimate's run failed" (clip t 180) "failed" "/") nil))
             nil)))))
 

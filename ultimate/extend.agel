@@ -89,7 +89,7 @@
 
 (def *ext-commands* nil)
 (def defcommand (fn (group label run keys)
-  (def *ext-commands* (append *ext-commands* (list (list group label run keys))))
+  (def *ext-commands* (append *ext-commands* (list (list group label run keys *current-ext*))))
   (def *palette-html* nil)))
 
 (def *ext-keys* (dict))
@@ -176,7 +176,15 @@
       (each (fn (id) (let ((page (get *pages* id)))
                        (if page (net/send (get page 'conn) (patch "event" name (text-of data))) nil)))
             (map-keys *pages*)))))
-(def toast! (fn (text) (if (nil? *pages*) nil (each (fn (id) (net/send (get (get *pages* id) 'conn) (patch "toast" "" text))) (map-keys *pages*)))))
+; A toast answers the action of the page that asked (5 s, a warning 9 s, an
+; error 15 s). What the server notices on its own is no toast but a notice.
+(def toast! (fn (text) (toast-level! (toast-level text) text)))
+(def toast-level (fn (text) (let ((t (lower-ascii text))) (if (any? (fn (w) (contains? t w)) (list "failed" "error" "could not")) "error" (if (any? (fn (w) (contains? t w)) (list "must be" " first" "no such" "gave no" "no longer" "still working" "cannot" "is not")) "warning" "info")))))
+(def *acting-page* nil)      ; the page whose action runs
+(def toast-level! (fn (level text)
+  (if (nil? *pages*) nil
+      (if (if *acting-page* (has-key? *pages* *acting-page*) #f) (net/send (get (get *pages* *acting-page*) 'conn) (patch "toast" level text))
+          (if *request* nil (notice! (if (= level "error") 'error (if (= level "warning") 'warning 'info)) text))))))
 
 ; A dialog's frame: a form posting to action, with a close button.
 (def dialog-frame (fn (action title subtitle body button)
@@ -245,7 +253,7 @@
 (def *jobs* nil)
 (def start-job (fn (argv cwd stdin done)
   (let ((h (proc/spawn argv cwd stdin)))
-    (def *jobs* (cons (dict 'h h 'out "" 'err "" 'done done) *jobs*))
+    (def *jobs* (cons (dict 'argv argv 'at (clock/ms) 'h h 'out "" 'err "" 'done done) *jobs*))
     h)))
 ; A done callback may start the next job (a backup's commit after its
 ; upload): jobs started while polling join the ones still running.
@@ -263,7 +271,7 @@
 ; it (a Claude Code process answering control requests).
 (def start-open-job (fn (argv cwd watch done)
   (let ((h (proc/open argv cwd)))
-    (def *jobs* (cons (dict 'h h 'out "" 'err "" 'done done 'watch watch) *jobs*))
+    (def *jobs* (cons (dict 'argv argv 'at (clock/ms) 'h h 'out "" 'err "" 'done done 'watch watch) *jobs*))
     h)))
 (def poll-job (fn (j)
   (let ((chunk (proc/read (get j 'h))))
@@ -339,6 +347,15 @@
 (def definbox (fn (items) (def *inbox-providers* (append *inbox-providers* (list (owned items))))))
 (def provided-inbox-items (fn () (fold (fn (acc f) (append acc (or2 (with-handler (* p) nil (f)) nil))) nil (live-fns *inbox-providers*))))
 
+; (defheadend (fn (c) html)): at the right of the conversation's header.
+; (defcomposertop (fn (c page) html)): above the composer.
+; (defcomposernote (fn (c page) html)): a line under it.
+(def *head-ends* nil)
+(def defheadend (fn (render) (def *head-ends* (append *head-ends* (list (owned render))))))
+(def *composer-tops* nil)
+(def defcomposertop (fn (render) (def *composer-tops* (append *composer-tops* (list (owned render))))))
+(def *composer-notes* nil)
+(def defcomposernote (fn (render) (def *composer-notes* (append *composer-notes* (list (owned render))))))
 (def *conv-headers* nil)
 (def defheader (fn (render) (def *conv-headers* (append *conv-headers* (list (owned render))))))
 

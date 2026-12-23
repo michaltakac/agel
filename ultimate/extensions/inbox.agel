@@ -1,0 +1,281 @@
+; inbox: everything that waits on the user, oldest first, answered in place
+; (the original's). Questions stay with the conversation that asked; to-dos,
+; notices (a hook or cleanup that failed) and failed runs are items in one
+; list on the journal; other extensions add theirs with definbox. A filter
+; shows what waits on you, the questions or the to-dos; a field adds a
+; to-do for you or @ultimate; below the open work, answered questions,
+; completed to-dos and dismissed items fold away, read-only.
+;
+; "card 125" in any transcript links to the question entry 125 asked; an
+; installed app shows the count on its icon. Picks and notes on a card are
+; kept as drafts, so another window or a reload shows them; a dismissed card
+; can still be answered later. @ultimate settles a question for the user
+; from what they said with the `settle` tool.
+(defextension "inbox" "Everything that waits on you: questions, to-dos, notices and failed runs, with their history." #t)
+
+; ---- items: to-dos (ext.agel) and, with a kind, notices and failures
+
+(def inbox-items (fn (kind) (filter (fn (t) (= (get-or t 'kind "todo") kind)) (all-items))))
+(def add-item! (fn (kind owner text c)
+  (let ((t (item-text text)))
+    (if (any? (fn (x) (if (not (get x 'done)) (= (get x 'text) t) #f)) (inbox-items kind)) nil
+        (commit (list 'todo (next-item-id) owner t kind c (clock/epoch-ms)))))))
+(on 'commit (fn (r) (if (if (= (car r) 'feed) (= (third r) 'notice) #f) (add-item! "notice" 'user (text-of (nth r 5)) (fourth r)) nil)))
+(def inbox-failure! (fn (c text) (add-item! "failure" (if (= c *standing*) 'user 'ultimate) text c)))
+
+(def item-tags (dict "todo" "to-do" "notice" "notice" "failure" "failure"))
+(def item-button (fn (post attrs label cls) (str (list "<button type=\"button\" data-post=\"/api/" post "\"" attrs " class=\"btn " cls "\">" label "</button>"))))
+(def item-pane (fn (t)
+  (let ((kind (get-or t 'kind "todo")) (id (get t 'id)))
+    (if (get t 'done) ""
+        (str (list "<div class=\"flex flex-wrap gap-2\">" (item-button "todo-done" (say (list " data-arg-id=\"" id "\" data-arg-done=\"yes\"")) (if (= kind "todo") "✓ Done" "Dismiss") "primary")
+                   (if (= kind "todo") (item-button "todo-work" (say (list " data-arg-id=\"" id "\"")) (if (= (get t 'owner) 'user) "▶ Ask @ultimate to help" "▶ Have @ultimate work on it") "") "") "</div>"))))))
+(def item-entry (fn (t)
+  (let ((kind (get-or t 'kind "todo")))
+    (dict 'key (say (list kind ":" (get t 'id))) 'at (or2 (get-or t 'at nil) 0) 'conv (let ((c (get-or t 'conv nil))) (if (if c (conv-exists? c) #f) c nil)) 'tag (get item-tags kind) 'title (get t 'text)
+          'gist (if (= kind "todo") (if (= (get t 'owner) 'user) "yours" "@ultimate's") "") 'pane (item-pane t) 'item t))))
+
+; ---- what the Inbox lists
+
+(def question-entries (fn () (map-list (fn (q) (let ((at (asked-at (car q) (second q)))) (dict 'key (cat "q:" (second q)) 'at at 'conv (car q) 'tag (if (preview-link (asking-text (car q) (second q))) "preview" "question") 'question q))) (open-questions))))
+(def by-age (fn (xs) (sort-by (fn (x) (or2 (get x 'at) 0)) xs)))
+(def open-items (fn (keep) (map-list item-entry (filter (fn (t) (if (get t 'done) #f (keep t))) (all-items)))))
+;; what waits on the user: the count on the tab, the sidebar and the app icon
+(def inbox-entries (fn ()
+  (by-age (append (question-entries) (append (provided-inbox-items) (if (ext-on? "inbox") (open-items (fn (t) (= (get t 'owner) 'user))) nil))))))
+(def inbox-filters (list (list "you" "For you") (list "questions" "Questions") (list "todos" "To-dos")))
+(def inbox-filter (fn () (let ((f (choice "inbox-filter" "you"))) (if (member? f '("you" "questions" "todos")) f "you"))))
+(def inbox-shown (fn (f)
+  (if (= f "questions") (by-age (question-entries))
+      (if (= f "todos") (by-age (open-items (fn (t) (= (get-or t 'kind "todo") "todo")))) (inbox-entries)))))
+
+;; the first local preview a text links, or nil
+(def preview-link (fn (text)
+  (find-first some? (map-list (fn (lead) (let ((at (text/find text lead 0))) (if (nil? at) nil (link-at text at at)))) (list "http://127.0.0.1:" "http://localhost:")))))
+(def link-at (fn (t from i)
+  (if (if (< i (size t)) (not (member? (text-byte t i) (list 32 10 9 41 62 34 39 96 93 42 44))) #f) (link-at t from (+ i 1))
+      (text-slice t from i))))
+
+; ---- history: what was answered, completed or dismissed, newest first
+
+(def dismissed-text "The user dismissed the card without answering.")
+(def settled? (fn (call) (has-key? (map-of 'settled) call)))
+(def *history-cache* (list nil nil))
+(def question-history (fn ()
+  (if (= (car *history-cache*) *seq*) (second *history-cache*)
+      (let ((v (sort-by (fn (x) (- 0 (get x 'closed)))
+                        (flatten1 (map-list (fn (c) (filter some? (map-list (fn (k) (let ((a (if (= (get k 'name) "ask") (answer-of (get k 'callid)) nil)))
+                                                                                      (if a (dict 'key (cat "a:" (get k 'callid)) 'call (get k 'callid) 'conv c 'closed (get k 'end) 'at (get k 'at) 'answer a 'dismissed (contains? a dismissed-text)) nil)))
+                                                                            (take (if (= (conv-field c 'kind) 'root) nil (sys-calls c)) 300))))
+                                            (conv-ids))))))
+        (def *history-cache* (list *seq* v)) v))))
+(def closed-items (fn (keep) (sort-by (fn (x) (- 0 (get x 'closed)))
+  (map-list (fn (t) (fields (item-entry t) (list 'key (say (list "i:" (get t 'id))) 'closed (or2 (get-or t 'done-at nil) 0)))) (filter (fn (t) (if (get t 'done) (keep t) #f)) (all-items))))))
+(def history-sections (fn (f)
+  (let ((qs (question-history)))
+    (filter (fn (s) (not (empty? (third s))))
+            (list (list "answered" "Answered questions" (if (= f "todos") nil (filter (fn (x) (not (get x 'dismissed))) qs)))
+                  (list "completed" "Completed to-dos" (if (= f "questions") nil (closed-items (fn (t) (if (= (get-or t 'kind "todo") "todo") (if (= (get t 'owner) 'user) #t (= f "todos")) #f)))))
+                  (list "dismissed" "Dismissed items" (append (if (= f "todos") nil (filter (fn (x) (get x 'dismissed)) qs))
+                                                              (if (= f "you") (closed-items (fn (t) (if (= (get-or t 'kind "todo") "todo") #f (= (get t 'owner) 'user)))) nil))))))))
+(def history-item (fn (key) (find-first (fn (x) (= (get x 'key) key)) (append (question-history) (closed-items (fn (t) #t))))))
+
+; ---- the surface
+
+;; The selected entry: the one named, else the next one by age, so a newer
+;; arrival never takes the place of one that left.
+(def key-time (fn (key)
+  (if (nil? key) nil
+      (if (starts-with? key "q:")
+          (let ((id (text-slice key 2 (size key)))) (find-first some? (map-list (fn (c) (asked-at c id)) (conv-ids))))
+          (let ((t (get (map-of 'todos) (text->int (or2 (second (text/split key ":")) ""))))) (if t (get-or t 'at nil) nil))))))
+(def inbox-selected (fn (xs key)
+  (let ((hit (find-first (fn (x) (= (get x 'key) key)) xs)))
+    (if hit hit
+        (let ((t (key-time key))) (if (nil? t) (car xs) (or2 (find-first (fn (x) (<= t (or2 (get x 'at) 0))) xs) (last xs))))))))
+(def answer-gist (fn (text) (tk-gist (strip-sender text))))
+(def inbox-row (fn (x current page)
+  (let ((c (get x 'conv)) (t (get x 'at)) (closed (get-or x 'closed nil)) (txt (if (get-or x 'answer nil) (list (or2 (car (split-title (asking-text (get x 'conv) (get x 'call)))) "") (answer-gist (get x 'answer))) (inbox-row-text x))))
+    (str (list "<a href=\"?surface=inbox&item=" (e (get x 'key)) "\" data-nav class=\"" (if closed "inbox-past" "inbox-item") " flex w-full flex-col items-stretch gap-1 rounded-md px-3 py-2.5 text-left text-sm whitespace-nowrap outline-none hover:bg-accent/60 focus-visible:ring-1 focus-visible:ring-ring" (if current " bg-accent current" "") "\"" (attr "data-inbox-row" (get x 'key)) ">"
+               "<span class=\"flex min-w-0 items-center gap-2\"><span class=\"min-w-0 truncate font-mono text-[10.5px] text-muted-foreground/70\">" (if c (ref-chip c) "") "</span>"
+               "<span class=\"ml-auto flex shrink-0 items-center gap-2\">" (if (get-or x 'tag nil) (kind-tag (get x 'tag)) "")
+               (if (if (or2 closed t) (< 0 (or2 closed t)) #f) (str (list "<time class=\"shrink-0 font-mono text-[11px] tabular-nums " (if (if (nil? closed) (< 3600000 (- (clock/epoch-ms) t)) #f) "text-amber-700 dark:text-amber-300" "text-muted-foreground") "\">" (ago (or2 closed t)) "</time>")) "") "</span></span>"
+               "<span class=\"truncate text-[13px] font-medium text-foreground\">" (e (cut (first-line (or2 (first-text (car txt) (second txt)) "")) 80)) "</span>"
+               "<span class=\"truncate text-[12px] font-normal text-muted-foreground\">" (e (second txt)) "</span></a>")))))
+(def first-text (fn (a b) (if (= (or2 a "") "") b a)))
+(def inbox-history-html (fn (f sel page)
+  (let ((open (or2 (get page 'inbox-open) nil)))
+    (str (map-list (fn (s) (let ((on (member? (car s) open)))
+                             (str (list "<section data-inbox-history=\"" (car s) "\"><button type=\"button\" data-post=\"/api/inbox-fold\" data-arg-key=\"" (car s) "\" aria-expanded=\"" (if on "true" "false") "\" class=\"flex w-full items-center gap-1.5 px-3 pt-4 pb-1 section-label hover:text-foreground\">" (icon "chevron-right" (cat "size-3 transition-transform" (if on " rotate-90" ""))) (second s) " <span class=\"text-muted-foreground/60\">" (count (third s)) "</span></button>"
+                                        (if on (str (map-list (fn (x) (inbox-row x (= (get x 'key) sel) page)) (take (third s) 50))) "") "</section>"))))
+                   (history-sections f))))))
+(def render-inbox (fn (page)
+  (let ((f (inbox-filter)) (waiting (count (inbox-entries))))
+    (let ((xs (inbox-shown f)) (past (if (get page 'item) (history-item (get page 'item)) nil)))
+      (let ((sel (if past past (if (empty? xs) nil (inbox-selected xs (get page 'item))))))
+        (str (list "<main id=\"main\" class=\"flex min-w-0 flex-1 flex-col\"><header class=\"conv-head flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-2\" id=\"conv-head\" data-ui=\"conversation-header\">"
+                   "<button type=\"button\" data-action=\"sidebar\" aria-label=\"Toggle sidebar\" title=\"Toggle the sidebar (⌘B)\" class=\"" icon-button-class "\">" (icon "panel-left" "size-4") "</button>"
+                   "<span class=\"flex shrink-0 items-center gap-2 text-[13px] font-medium\">" (icon "inbox" "size-4 text-muted-foreground") "Inbox" (if (= waiting 0) "" (say (list "<span class=\"font-mono text-[11px] text-amber-700 dark:text-amber-300\">" waiting "</span>"))) "</span></header>"
+                   "<div class=\"inbox flex min-h-0 flex-1" (if (if sel (= (get page 'item) (get sel 'key)) #f) " inbox-reading" "") "\"><div class=\"inbox-side flex w-[24rem] shrink-0 flex-col border-r border-border/70\">"
+                   "<div role=\"radiogroup\" aria-label=\"Inbox filter\" class=\"flex items-center gap-1 px-3 pt-3\">"
+                   (str (map-list (fn (o) (let ((n (count (inbox-shown (car o))))) (str (list "<button type=\"button\" role=\"radio\" aria-checked=\"" (if (= (car o) f) "true" "false") "\" data-post=\"/api/inbox-filter\" data-arg-value=\"" (car o) "\" class=\"rounded-md px-2 py-1 font-mono text-[11px] " (if (= (car o) f) "bg-accent text-foreground" "text-muted-foreground hover:text-foreground") "\">" (second o) (if (= n 0) "" (say (list " <span class=\"text-muted-foreground/70\">" n "</span>"))) "</button>")))) inbox-filters)) "</div>"
+                   "<form data-form=\"/api/todo-add\" data-clear class=\"mx-3 mt-2 flex items-center gap-1 rounded-md border border-border bg-background px-2\"><input id=\"inbox-add\" name=\"text\" maxlength=\"300\" autocomplete=\"off\" aria-label=\"Add a to-do\" placeholder=\"Add a to-do…\" class=\"min-w-0 flex-1 border-0 bg-transparent py-1.5 text-[13px] outline-none\">"
+                   "<select name=\"owner\" aria-label=\"Whose to-do\" class=\"border-0 bg-transparent font-mono text-[11px] text-muted-foreground outline-none\"><option value=\"user\">you</option><option value=\"ultimate\">@ultimate</option></select></form>"
+                   "<div id=\"inbox-list\" data-inbox-list class=\"min-h-0 flex-1 overflow-y-auto px-2 pb-4\">"
+                   (if (empty? xs) (str (list "<p class=\"px-3 pt-6 text-[13px] text-muted-foreground\">" (if (= f "you") "Nothing waits on you." (if (= f "questions") "No open questions." "No open to-dos.")) "</p>"))
+                       (str (list "<div class=\"flex items-center justify-between px-3 pt-4 pb-2\"><span class=\"section-label\">" (if (= f "you") "Waiting on you" (if (= f "questions") "Questions" "To-dos")) " · <span class=\"text-amber-700 dark:text-amber-300\">" (count xs) "</span></span><span class=\"section-label\">oldest first</span></div>"
+                                  (str (map-list (fn (x) (inbox-row x (= (get x 'key) (get sel 'key)) page)) xs)))))
+                   (inbox-history-html f (if sel (get sel 'key) nil) page)
+                   "</div><div class=\"flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/70 px-5 py-2 font-mono text-[11px] text-muted-foreground max-md:hidden\">"
+                   "<span class=\"flex items-center gap-1\">" (kbd "j") (kbd "k") "next</span><span class=\"flex items-center gap-1\">" (kbd "⇧↵") "accept picks</span><span class=\"flex items-center gap-1\">" (kbd "⇧O") "open branch</span></div></div>"
+                   (if sel (render-inbox-item sel) (str (list "<div class=\"inbox-pane flex min-h-0 flex-1 flex-col items-center justify-center gap-3\"><p class=\"text-[13px] text-muted-foreground\">Nothing waits on you</p><a" (nav-attrs *standing*) " class=\"btn\">Back to @ultimate</a></div>")))
+                   "</div></main>")))))))
+(def render-inbox-item (fn (x)
+  (let ((c (get x 'conv)) (t (get x 'at)) (q (get-or x 'question nil)) (past (get-or x 'answer nil)) (link-class " class=\"btn inline-flex items-center gap-1.5\""))
+    (let ((call (if q (second q) (get-or x 'call nil))))
+      (let ((parts (if call (split-title (asking-text c call)) (list (or2 (get x 'title) "") ""))) (preview (if call (preview-link (asking-text c call)) nil)))
+        (str (list "<div class=\"inbox-pane flex min-h-0 min-w-0 flex-1 flex-col\" data-inbox-item" (attr "data-key" (get x 'key)) "><div id=\"inbox-detail\" class=\"relative min-h-0 flex-1 overflow-y-auto\"><div class=\"mx-auto w-full max-w-(--reading-width,46rem) px-3 sm:px-6 pt-8 pb-12\">"
+                   "<a href=\"?surface=inbox\" data-nav class=\"inbox-back mb-3 font-mono text-[11px] text-muted-foreground\">← Inbox</a>"
+                   "<header class=\"flex min-w-0 flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground\">" (if c (ref-chip c) "") (if (get-or x 'tag nil) (kind-tag (get x 'tag)) "") (if call (let ((n (card-entry c call))) (if n (say (list "<span>card " n "</span>")) "")) "")
+                   (if (if t (< 0 t) #f) (str (list "<span class=\"ml-auto flex items-center gap-1\">" (if (get-or x 'closed nil) "closed" "waited") " <time class=\"shrink-0 tabular-nums\">" (ago (or2 (get-or x 'closed nil) t)) "</time></span>")) "") "</header>"
+                   (if past (str (list "<div data-inbox-answer class=\"markdown mt-3 rounded-md border border-border/70 bg-secondary/60 px-3 py-2 text-[13px]\">" (if (settled? call) "<p class=\"muted\">@ultimate answered for you</p>" "") (md (strip-sender past)) "</div>")) "")
+                   (if (= (car parts) "") "" (str (list "<h2 class=\"mt-3 text-[17px] leading-7 font-semibold tracking-[-0.01em]\"><div class=\"markdown min-w-0\">" (md (car parts)) "</div></h2>")))
+                   (if (= (second parts) "") "" (str (list "<div data-message-body class=\"min-w-0 mt-1 px-0 py-0 text-[15px] leading-6\"><div class=\"markdown min-w-0\">" (md (second parts)) "</div></div>")))
+                   (if (if c #t preview) (str (list "<div class=\"mt-4 flex flex-wrap items-center gap-2\">" (if preview (str (list "<a" (attr "href" preview) " target=\"_blank\" rel=\"noopener\" data-open-preview" link-class ">Open preview</a>")) "")
+                                                    (if c (str (list "<a" (nav-attrs c) " data-open-branch" link-class ">" (icon "git-branch" "size-3.5") "Open in branch #" c "</a>")) "") "</div>")) "")
+                   (if q (str (list "<div class=\"mt-6\">" (question-card c (find-call c call) nil) "</div>" (talk-thread call)))
+                       (if (if past (get x 'dismissed) #f) (str (list "<div class=\"mt-6\">" (late-card c call) "</div>"))
+                           (str (list "<div class=\"mt-6\">" (or2 (get-or x 'pane nil) "") "</div>"))))
+                   "</div></div></div>")))))))
+(defaction "inbox-filter" (fn (body page) (choose! "inbox-filter" (text-of (arg body "value"))) (set-page page 'item nil)))
+(defaction "inbox-fold" (fn (body page) (let ((k (text-of (arg body "key"))) (open (or2 (get page 'inbox-open) nil))) (set-page page 'inbox-open (if (member? k open) (remove-value k open) (cons k open))))))
+(defagentaction "inbox" "add" "text \"…\" [owner user|ultimate] [key \"…\"]: file a to-do; the same key files once" (fn (ctx args)
+  (let ((key (if (get args "key") (text-of (get args "key")) nil)))
+    (if (if key (if (= key "") #t (< 200 (js-length key))) #f) (signal 'tool/arguments "key must be 1 to 200 characters")
+        (let ((known (if key (get (map-of 'todo-keys) key) nil)))
+          (let ((id (if known known (todo-add! (if (= (text-of (or2 (get args "owner") "user")) "user") 'user *standing*) (item-text (or2 (get args "text") ""))))))
+            (if (if key (nil? known) #f) (commit (list 'todo-key key id)) nil)
+            (dict "id" id "new" (nil? known))))))))
+(defrecord 'todo-key (fn (args) (put-in 'todo-keys (car args) (second args))))
+
+; ---- cards: drafts, a later answer, settling, and links to them
+
+(def ask-args (fn (c call) (with-handler (* p) nil (ask-questions (cdr (second (find-call c call)))))))
+;; what the user picked and typed so far, by question; no pick clears it
+(defaction "card-draft" (fn (body page)
+  (let ((c (arg-int body "conversation")) (call (text-of (arg body "call"))))
+    (if (if c (nil? (answer-of call)) #f)
+        (let ((qs (ask-args c call)))
+          (let ((d (list (fold (fn (m i) (let ((a (card-answer body i (nth qs i)))) (if (nil? a) m (assoc m i a)))) (dict) (range 0 (count qs))) (text-of (or2 (arg body "note") "")))))
+            (if (= d (draft-of call)) nil (commit (list 'draft call (car d) (second d))))))
+        nil))))
+(def late-card (fn (c call)
+  (let ((qs (or2 (ask-args c call) nil)))
+    (str (list "<form class=\"question late rounded-lg border border-border/70 bg-card/60 p-3\" data-form=\"/api/answer-late\"" (attr "data-arg-conversation" c) (attr "data-arg-call" call) "><p class=\"muted mb-2\" style=\"font-size:12.5px\">You dismissed this card. You can still send an answer to the same conversation.</p>"
+               (str (map-list (fn (i) (question-body call i (nth qs i) nil)) (range 0 (count qs))))
+               "<textarea name=\"note\" rows=\"1\" placeholder=\"Anything else?\" class=\"mt-2 w-full resize-none rounded-md border border-border bg-background/40 px-3 py-1.5 text-[13px]\"></textarea><div class=\"mt-2 flex justify-end\"><button class=\"btn primary\">Send answer</button></div></form>")))))
+(def answer-lines (fn (qs answers note)
+  (text/join (append (filter some? (map-list (fn (i) (let ((a (nth answers i))) (if (nil? a) nil (answer-line (+ i 1) (nth qs i) a)))) (range 0 (count qs))))
+                     (if (= (or2 note "") "") nil (list (cat "Note: " note)))) "\n\n")))
+(defaction "answer-late" (fn (body page)
+  (let ((c (arg-int body "conversation")) (call (text-of (arg body "call"))))
+    (let ((qs (ask-args c call)))
+      (let ((text (answer-lines qs (map-list (fn (i) (card-answer body i (nth qs i))) (range 0 (count qs))) (text/trim (text-of (or2 (arg body "note") ""))))))
+        (if (= text "") (toast! "Pick or write an answer first.")
+            (begin (submit! c (str (list "My later answer to card " (or2 (card-entry c call) "") ", which I had dismissed:\n\n" text)) "followUp")
+                   (commit (list 'answer call text))
+                   (toast! (say (list "Sent to #" c))))))))))
+
+;; the entry that asked is the card's number
+(def card-entry (fn (c call) (let ((x (find-first (fn (en) (if (= (entry-role en) 'assistant) (any? (fn (k) (= (car k) call)) (second (entry-payload en))) #f)) (conv-field c 'entries)))) (if x (entry-id x) nil))))
+(defrecord 'settled (fn (args) (put-in 'settled (car args) (second args))))
+(deftool "settle" #f "- (settle card ((question answer) ...) [note]): answer an open question for the user from what they said in your chat (@ultimate only). card is its number (\"card 125\") or call id; question by number or text, answer by letter, label or their words. Only what they actually said; never guess."
+  (fn (ctx args)
+    (if (not (= (get ctx 'conv) *standing*)) (fail "only @ultimate settles a question for the user")
+        (let ((key (text-of (car args))) (pairs (if (= (type-of (second args)) 'list) (second args) nil)) (note (if (third args) (text-of (third args)) "")))
+          (let ((q (find-first (fn (q) (if (= (second q) key) #t (= (say (list (or2 (card-entry (car q) (second q)) ""))) (text/trim (text/replace-all (text/replace-all key "card" "") "#" ""))))) (open-questions))))
+            (if (nil? q) (fail (str (list "No open card " key ". Open: " (text/join (map-list (fn (q) (say (list "card " (card-entry (car q) (second q)) " (#" (car q) ")"))) (open-questions)) ", "))))
+                (let ((picked (fold (fn (acc p) (let ((i (question-index (third q) (car p)))) (assoc acc i (resolve-answer (nth (third q) i) (second p))))) (dict) pairs)))
+                  (let ((text (answer-lines (third q) (map-list (fn (i) (get-or picked i nil)) (range 0 (count (third q)))) note)))
+                    (if (= text "") (fail "settle needs an answer or a note")
+                        (begin (commit (list 'settled (second q) (clock/epoch-ms)))
+                               (commit (list 'answer (second q) (cat "[@ultimate answered for the user, from what they said]\n" text)))
+                               (ok (say (list "Answered card " key " of #" (car q) " for the user.")))))))))))))
+(grant "settle" '("ultimate"))
+
+;; ((entry conversation call state title) ...) of the last cards, for links
+(def cards-json (fn ()
+  (let ((open (map-list (fn (q) (list (car q) (second q) "waits")) (open-questions))) (closed (map-list (fn (x) (list (get x 'conv) (get x 'call) "settled")) (take (question-history) 200))))
+    (json-emit (pairs->map (filter some? (map-list (fn (x) (let ((n (card-entry (car x) (second x))))
+                                                             (if n (list (int->text n) (dict "conversation" (car x) "call" (second x) "state" (third x) "title" (cut (first-line (first-text (car (split-title (asking-text (car x) (second x)))) "a question")) 80))) nil)))
+                                                   (append open closed))))))))
+(def *cards-cache* (list nil ""))
+(deftitlebar (fn (page)
+  (let ((key (list *seq* (count (open-questions)))))
+    (if (= (car *cards-cache*) key) nil (def *cards-cache* (list key (cards-json))))
+    (str (list "<span id=\"inbox-count\" hidden data-count=\"" (count (inbox-entries)) "\"" (attr "data-cards" (second *cards-cache*)) "></span>")))))
+
+(defcommand "Work" "Open the inbox" "nav:?surface=inbox" "")
+(defcss ".inbox-back{display:none}.q-hold{position:absolute;inset:0;transform-origin:left;transform:scaleX(0);background:color-mix(in oklab,var(--brand) 45%,transparent);pointer-events:none}
+.send-btn.holding .q-hold{transform:scaleX(1);transition:transform 1s linear}@media (prefers-reduced-motion:reduce){.send-btn.holding .q-hold{transition-timing-function:steps(4)}}
+a.card-link{color:inherit;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px}a.card-link::after{content:' ✓';color:var(--success);font-size:.85em}a.card-link[data-state=waits]::after{content:' ●';color:var(--warning);font-size:.7em}
+@media (max-width:767px){.inbox-side{width:100%;border-right:0}.inbox:not(.inbox-reading)>.inbox-pane{display:none}.inbox-reading>.inbox-side{display:none}.inbox-back{display:inline-block}}")
+(defclient "(() => {
+  // the count on the installed app's icon, and links to cards
+  let badge = null;
+  function count() {
+    const el = document.getElementById('inbox-count'); if (!el || !navigator.setAppBadge) return;
+    const n = Number(el.dataset.count); if (n === badge) return; badge = n;
+    (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+  }
+  const words = /\\b(?:card|message) #?(\\d+)\\b/gi;
+  function links() {
+    let cards; try { cards = JSON.parse(document.getElementById('inbox-count')?.dataset.cards || '{}'); } catch (_) { return; }
+    document.querySelectorAll('a.card-link').forEach((a) => { const c = cards[a.dataset.card]; if (c && a.dataset.state !== c.state) place(a, c); });
+    if (!Object.keys(cards).length) return;
+    document.querySelectorAll('#transcript .markdown, #transcript .bubble').forEach((box) => {
+      if (!/\\b(?:card|message) #?\\d/i.test(box.textContent)) return;
+      const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), nodes = [];
+      while (walk.nextNode()) if (!walk.currentNode.parentElement.closest('a, code, pre')) nodes.push(walk.currentNode);
+      nodes.forEach((node) => {
+        const text = node.data; let at = 0; const out = [];
+        for (const m of text.matchAll(words)) { const c = cards[m[1]]; if (!c) continue;
+          const a = document.createElement('a'); a.className = 'card-link'; a.dataset.card = m[1]; a.dataset.nav = ''; a.textContent = m[0]; place(a, c);
+          out.push(text.slice(at, m.index), a); at = m.index + m[0].length; }
+        if (out.length) node.replaceWith(...out, text.slice(at));
+      });
+    });
+  }
+  function place(a, c) { a.dataset.state = c.state; a.title = '#' + c.conversation + ' · ' + (c.state === 'waits' ? 'waits on you' : 'settled') + ' · ' + c.title;
+    a.href = c.state === 'waits' ? '?surface=inbox&item=' + encodeURIComponent('q:' + c.call) : '?conversation=' + c.conversation; }
+  // Send says what it sends; picks are kept as they are made
+  const cardsOpen = () => [...document.querySelectorAll('form.question[data-undo]')];
+  function label(f) {
+    const b = f.querySelector('.send-btn [data-send-label]'); if (!b) return;
+    const qs = [...f.querySelectorAll('[data-question]')], done = qs.filter((q) => q.querySelector('input:checked') || [...q.querySelectorAll('input[type=text]')].some((i) => i.value.trim())).length;
+    const note = f.querySelector('[name=note]')?.value.trim();
+    b.textContent = done === qs.length ? 'Send' : done ? 'Send ' + done + ' of ' + qs.length : note ? 'Send note' : 'Send';
+  }
+  const timers = new Map();
+  const forget = (f) => { clearTimeout(timers.get(f.dataset.argCall)); timers.delete(f.dataset.argCall); };
+  function keep(f) {
+    forget(f);
+    timers.set(f.dataset.argCall, setTimeout(() => { timers.delete(f.dataset.argCall); if (!f.isConnected || f.classList.contains('undo')) return;
+      Ultimate.post('/api/card-draft', Object.assign({ conversation: f.dataset.argConversation, call: f.dataset.argCall }, Object.fromEntries(new FormData(f)))); }, 600));
+  }
+  for (const ev of ['input', 'change']) document.addEventListener(ev, (e) => { const f = e.target.closest?.('form.question[data-undo]'); if (f) { label(f); keep(f); } });
+  document.addEventListener('submit', (e) => { const f = e.target.closest('form.question[data-undo]'); if (f) forget(f); }, true);
+  // holding Send for a second sends at once
+  let hold = null;
+  const release = () => { if (hold) { clearTimeout(hold.t); hold.b.classList.remove('holding'); hold = null; } };
+  document.addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('.question[data-undo] .send-btn'); if (!b || e.button) return;
+    b.classList.add('holding');
+    hold = { b, t: setTimeout(() => { const f = b.form; release(); f.requestSubmit(); f.requestSubmit(); f.dataset.sent = '1'; }, 1000) };
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) document.addEventListener(ev, release, true);
+  document.addEventListener('click', (e) => { const b = e.target.closest('.send-btn'); if (b?.form?.dataset.sent) { e.preventDefault(); delete b.form.dataset.sent; } }, true);
+  document.addEventListener('keydown', (e) => { if (e.key !== 'Enter' || !e.shiftKey || e.target.closest('textarea')) return; const f = e.target.closest('form.question[data-undo]'); if (f) { e.preventDefault(); f.requestSubmit(); f.requestSubmit(); } });
+  const all = () => { count(); links(); cardsOpen().forEach(label); };
+  Ultimate.onPatch(all); all();
+})();")

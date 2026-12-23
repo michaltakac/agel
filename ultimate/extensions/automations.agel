@@ -27,11 +27,13 @@
 
 (defrecord 'auto (fn (args) (put-in 'autos (car args) (second args))))
 (defrecord 'auto-drop (fn (args) (set-st 'autos (dissoc (map-of 'autos) (car args)))))
-(def autos (fn () (sort-by (fn (a) (text->int (text-slice (get a "id") 1 (size (get a "id"))))) (map-vals (map-of 'autos)))))
+;; A<n> for one an agent or the user made, a name for a built-in (0 here)
+(def auto-number (fn (a) (if (starts-with? (get a "id") "A") (or2 (text->int (text-slice (get a "id") 1 (size (get a "id")))) 0) 0)))
+(def autos (fn () (sort-by auto-number (map-vals (map-of 'autos)))))
 (def auto-of (fn (id) (get (map-of 'autos) id)))
 (def put-auto! (fn (a) (commit (list 'auto (get a "id") a)) a))
 (def set-auto! (fn (id key value) (let ((a (auto-of id))) (if a (put-auto! (assoc a key value)) nil))))
-(def next-auto-id (fn () (say (list "A" (+ 1 (fold (fn (m a) (max2 m (text->int (text-slice (get a "id") 1 (size (get a "id")))))) 0 (autos)))))))
+(def next-auto-id (fn () (say (list "A" (+ 1 (fold (fn (m a) (max2 m (auto-number a))) 0 (autos)))))))
 
 ; ---- time: the civil calendar, zones, ISO text
 
@@ -257,11 +259,62 @@
                      (stop-script! id)
                      (escalate! (auto-of id) "Fired more than 6 times in an hour; paused"))
               (let ((a2 (assoc a "fires" (cons now fires))))
-                (put-auto! (assoc a2 "lastFire" now))
+                (put-auto! (fields a2 (list "lastFire" now "history" (take (cons (dict "at" now "text" (or2 text "") "to" (get-or a "subscribers" nil)) (get-or a "history" nil)) 10))))
                 (fire 'automation-fired (list id text))
+                (if (get-or a "bar" nil) (show-bars! a)
                 (if (get a "prompt") (start-auto-run! (auto-of id) text)
-                    (wake-subscribers! a (say (list "[automations.fired] " (json-emit (dict "id" id "name" (get a "name") "text" (or2 text "")))))))
+                    (wake-subscribers! a (say (list "[automations.fired] " (json-emit (dict "id" id "name" (get a "name") "text" (or2 text ""))))))))
                 (domain-event! "automations.fired" (dict "id" id "name" (get a "name"))))))))))
+
+;; A bar above each subscriber's composer instead of a wake-up: a title, a
+;; body and buttons that send text; one per automation, × clears it. It
+;; writes no transcript entry.
+(defrecord 'auto-bar (fn (args) (update-conv (car args) 'bars (fn (bs) (append (filter (fn (b) (not (= (get b "id") (get (second args) "id")))) (or2 bs nil)) (list (second args)))))))
+(defrecord 'auto-bar-clear (fn (args) (if (conv-exists? (car args)) (update-conv (car args) 'bars (fn (bs) (filter (fn (b) (not (= (get b "id") (second args)))) (or2 bs nil)))) nil)))
+(def bar-of (fn (v)
+  (if (not (= (type-of v) 'list)) nil
+      (let ((actions (third v)))
+        (if (if (= (type-of actions) 'list) (if (empty? actions) #t (any? (fn (x) (not (if (= (type-of x) 'list) (= (count x) 2) #f))) actions)) #t)
+            (signal 'tool/arguments "a prompt bar is (\"title\" \"body\" ((\"button\" \"text it sends\") ...))")
+            (dict "title" (text-of (car v)) "body" (text-of (or2 (second v) "")) "actions" (map-list (fn (x) (list (text-of (car x)) (text-of (second x)))) actions)))))))
+(def bar-now (fn (a) (if (= (get a "id") "compaction-nudge") (nudge-bar) (get a "bar"))))
+(def show-bars! (fn (a)
+  (each (fn (s) (let ((c (subscriber-conv s))) (if (if c (conv-exists? c) #f) (commit (list 'auto-bar c (fields (bar-now a) (list "id" (get a "id") "at" (clock/epoch-ms))))) nil)))
+        (get-or a "subscribers" nil))))
+(def clear-bars! (fn (id) (each (fn (c) (if (any? (fn (b) (= (get b "id") id)) (or2 (conv-field c 'bars) nil)) (commit (list 'auto-bar-clear c id)) nil)) (conv-ids))))
+(defcomposertop (fn (c page)
+  (str (map-list (fn (b) (str (list "<section class=\"auto-bar\" data-auto-bar=\"" (e (get b "id")) "\"><div class=\"min-w-0 flex-1\"><b>" (e (get b "title")) "</b>" (if (= (get b "body") "") "" (str (list "<p>" (e (get b "body")) "</p>")))
+                                    "<div class=\"flex flex-wrap gap-2\">" (str (map-list (fn (i) (str (list "<button type=\"button\" class=\"btn\" data-post=\"/api/auto-bar\" data-arg-conversation=\"" c "\"" (attr "data-arg-id" (get b "id")) " data-arg-n=\"" i "\">" (e (car (nth (get b "actions") i))) "</button>"))) (range 0 (count (get b "actions"))))) "</div></div>"
+                                    "<button type=\"button\" class=\"auto-bar-x\" aria-label=\"Clear\" data-post=\"/api/auto-bar\" data-arg-conversation=\"" c "\"" (attr "data-arg-id" (get b "id")) ">×</button></section>")))
+                 (or2 (conv-field c 'bars) nil)))))
+(defaction "auto-bar" (fn (body page)
+  (let ((c (arg-int body "conversation")) (id (text-of (arg body "id"))) (n (arg-int body "n")))
+    (let ((b (if (if c (conv-exists? c) #f) (find-first (fn (b) (= (get b "id") id)) (or2 (conv-field c 'bars) nil)) nil)))
+      (if (nil? b) nil
+          (begin (commit (list 'auto-bar-clear c id))
+                 (if (nil? n) nil (let ((x (nth (get b "actions") n))) (if x (submit! c (second x) "followUp") nil)))))))))
+(defcss ".auto-bar{display:flex;gap:10px;margin-bottom:8px;padding:10px 12px;border:1px solid color-mix(in oklab,var(--brand) 35%,var(--border));border-radius:8px;background:var(--card);font-size:13px}.auto-bar p{margin:2px 0 8px;color:var(--muted-foreground);font-size:12.5px}.auto-bar b{font-weight:500}.auto-bar-x{align-self:flex-start;color:var(--muted-foreground);width:20px}")
+
+;; Built-ins, kept in place by name at open. Without the user touching them:
+;; the nudge at 40% of @ultimate's context, a cleanup offer every 14 days,
+;; and a night watch, paused until @ultimate turns it on. The nudge is made
+;; once; a deleted one stays deleted. An existing record keeps its pause.
+(def nudge-bar (fn ()
+  (let ((budget (get-or *settings* "transcriptBytes" 400000)) (used (live-bytes *standing*)))
+    (dict "title" (say (list "Context at " (context-percent *standing*) "% · " (kilo (/ (* 2 used) 7)) " of " (kilo (/ (* 2 budget) 7))))
+          "body" (say (list "Compacting is normal and nothing breaks: memories stay forever, older detail is summarized, and anything forgotten can always be looked up in old conversations. It compacts by itself at about " (kilo (/ (* 2 budget) 7)) "; you shouldn't even notice."))
+          "actions" (list (list "Self-improve, then compact" "Run a self-improvement pass, then compact.") (list "Compact now" "Compact now."))))))
+(def ensure-auto! (fn (id name extra)
+  (if (auto-of id) nil
+      (put-auto! (merge-maps (dict "id" id "key" id "name" name "schedule" nil "scheduleText" nil "next" nil "event" nil "where" nil "condition" nil "armed" #t "ask" nil "once" #t "prompt" nil "agent" nil
+                                   "subscribers" (list "@ultimate") "owner" nil "enabled" #t "created" (clock/epoch-ms)) extra)))))
+(def every-extra (fn (text) (let ((sch (parse-schedule text (clock/epoch-ms)))) (dict "schedule" sch "scheduleText" text "next" (schedule-next sch (clock/epoch-ms))))))
+(on 'boot (fn (url)
+  (begin (ensure-auto! "cleanup" "Cleanup" (every-extra "every 14d"))
+         (ensure-auto! "night-watch" "Night watch" (assoc (every-extra "every 30m") "enabled" #f))
+         (if (choice "nudge-made" #f) nil
+             (begin (choose! "nudge-made" #t)
+                    (ensure-auto! "compaction-nudge" "Compaction nudge" (dict "condition" "context @ultimate above 40" "bar" (nudge-bar))))))))
 
 ;; a prompt run: a fresh conversation per fire, labelled automation
 (def run-time-label (fn (now)
@@ -326,7 +379,7 @@
                                 (begin (put-auto! (assoc (assoc a "armed" #f) "crossed" now))
                                        (fire-auto! (auto-of (get a "id")) (say (list "context " pct "%"))))
                                 nil)
-                            (if (< pct (- (second parts) 10)) (set-auto! (get a "id") "armed" #t) nil)))))
+                            (if (< pct (- (second parts) 10)) (begin (set-auto! (get a "id") "armed" #t) (clear-bars! (get a "id"))) nil)))))
                 nil))))))
 
 (def *scripts-revived* #f)
@@ -437,7 +490,7 @@
   (say (list (get a "id") " · " (get a "name") " · " (trigger-words a) " · " (auto-state a)
              (if (get a "next") (say (list " · next: " (iso-utc (get a "next")) ", " (from-now (get a "next") now))) "")
              (if (get a "prompt") " · starts a prompt run" "")
-             (if (empty? (get-or a "subscribers" nil)) "" (cat " · wakes " (text/join (get a "subscribers") ", ")))))))
+             (if (empty? (get-or a "subscribers" nil)) "" (cat (if (get-or a "bar" nil) " · shows a bar to " " · wakes ") (text/join (get a "subscribers") ", ")))))))
 (def auto-state (fn (a)
   (if (= (get a "state") "failed") "failed"
       (if (= (get a "state") "done") "done"
@@ -458,7 +511,7 @@
                               (fail (cat "unknown event; (automation events) lists them: " (text/join (map-list car auto-events) ", ")))
                               (if (if (has-key? kv "agent") (nil? (get *agents* (text-of (get kv "agent")))) #f)
                                   (fail (cat "no agent definition named " (text-of (get kv "agent"))))
-                                  (let ((subs (as-list (get kv "subscribers"))) (prompt (if (has-key? kv "prompt") (text-of (get kv "prompt")) nil)))
+                                  (let ((subs (as-list (get kv "subscribers"))) (bar (bar-of (get kv "prompt"))) (prompt (if (if (has-key? kv "prompt") (nil? (bar-of (get kv "prompt"))) #f) (text-of (get kv "prompt")) nil)))
                                     (let ((a (dict "id" (next-auto-id) "name" (text-of (get-or kv "name" (cut (or2 prompt (text-of (get-or kv "ask" "automation"))) 80)))
                                                    "schedule" sch "scheduleText" (if sch (text/trim (text-of (get kv "schedule"))) nil)
                                                    "next" (if sch (schedule-next sch now) nil)
@@ -467,7 +520,7 @@
                                                    "condition" (if (has-key? kv "condition") (text-of (get kv "condition")) nil) "armed" #t
                                                    "ask" (if (has-key? kv "ask") (text-of (get kv "ask")) nil)
                                                    "once" (if (has-key? kv "once") (get kv "once") #t)
-                                                   "prompt" prompt "agent" (if (has-key? kv "agent") (text-of (get kv "agent")) nil)
+                                                   "prompt" prompt "bar" bar "agent" (if (has-key? kv "agent") (text-of (get kv "agent")) nil)
                                                    "subscribers" (if (if (nil? prompt) (empty? subs) #f) (list (if (= caller *standing*) "@ultimate" (say (list "#" caller)))) subs)
                                                    "key" (if key (text-of key) nil) "owner" caller "enabled" #t "created" now)))
                                       (if (get a "ask") (begin (put-auto! (assoc (assoc a "state" "writing") "enabled" #t)) (start-watcher! (auto-of (get a "id"))))
@@ -533,7 +586,7 @@
     (if (if (get a "ask") (any? (fn (k) (has-key? kv k)) '("schedule" "event" "condition")) #f) (fail "a script stays a script")
         (let ((sch (if (has-key? kv "schedule") (parse-schedule (get kv "schedule") now) nil)))
           (if (= (type-of sch) 'string) (fail sch)
-              (let ((a2 (fold (fn (acc k) (if (has-key? kv k) (assoc acc k (text-of (get kv k))) acc)) a '("name" "prompt" "agent" "where" "condition" "event"))))
+              (let ((a2 (fold (fn (acc k) (if (has-key? kv k) (assoc acc k (text-of (get kv k))) acc)) (if (bar-of (get kv "prompt")) (assoc a "bar" (bar-of (get kv "prompt"))) a) (if (bar-of (get kv "prompt")) '("name" "where" "condition" "event") '("name" "prompt" "agent" "where" "condition" "event")))))
                 (let ((a3 (if sch (assoc (assoc (assoc (assoc (assoc (assoc a2 "schedule" sch) "scheduleText" (text/trim (text-of (get kv "schedule")))) "next" (schedule-next sch now)) "event" nil) "condition" nil) "enabled" #t)
                               (if (has-key? kv "event") (assoc (assoc a2 "schedule" nil) "next" nil)
                                   (if (has-key? kv "condition") (assoc (assoc (assoc a2 "schedule" nil) "next" nil) "armed" #t) a2)))))
@@ -546,7 +599,7 @@
                                (ok (cat "Updated " (receipt (auto-of id) now))))
                         (begin (put-auto! a4) (ok (cat "Updated " (receipt (auto-of id) now))))))))))))))
 
-(deftool "automation" #f "- (automation op key value ...): durable automations. Ops: events, list, create, update, pause, resume, run, runs, log, abort, escalate, subscribe, unsubscribe, delete; keys after the op, e.g. (automation create name \"Standup\" schedule \"cron 0 9 * * 1-5 Europe/Vienna\" prompt \"Summarize yesterday.\"). Triggers, exactly one: schedule (cron M H DoM Mon DoW [Zone] · at <ISO> · in 30m · every 15m), event (see events) with where \"conversation=@ultimate\", condition \"context @ultimate above 80\", or ask \"…\" for a script a watcher writes. prompt starts a fresh run per fire; subscribers (\"@ultimate\" \"#12\") are woken; without either you subscribe. Others take id: (automation pause id \"A1\"), (automation log id \"A2\" lines 100), (automation abort id \"A1\" runId 14)."
+(deftool "automation" #f "- (automation op key value ...): durable automations. Ops: events, list, create, update, pause, resume, run, runs, log, abort, escalate, subscribe, unsubscribe, delete; keys after the op, e.g. (automation create name \"Standup\" schedule \"cron 0 9 * * 1-5 Europe/Vienna\" prompt \"Summarize yesterday.\"). A prompt given as (\"title\" \"body\" ((\"button\" \"text it sends\") ...)) shows a bar above each subscriber's composer instead of a run or a wake-up. Triggers, exactly one: schedule (cron M H DoM Mon DoW [Zone] · at <ISO> · in 30m · every 15m), event (see events) with where \"conversation=@ultimate\", condition \"context @ultimate above 80\", or ask \"…\" for a script a watcher writes. prompt starts a fresh run per fire; subscribers (\"@ultimate\" \"#12\") are woken; without either you subscribe. Others take id: (automation pause id \"A1\"), (automation log id \"A2\" lines 100), (automation abort id \"A1\" runId 14)."
   (fn (ctx args)
     (automation-op (get ctx 'conv) (text-of (car args)) (kv-args (cdr args) (dict)) (clock/epoch-ms))))
 
@@ -556,3 +609,40 @@
       (let ((on (filter (fn (a) (get a "enabled")) (autos))))
         (if (empty? on) ""
             (str (list "<automations>\n" (unlines (map-list (fn (a) (cat "- " (receipt a (clock/epoch-ms)))) on)) "\n</automations>")))))))
+
+; ---- the tab's rows, the dialog and the header's timer
+
+(def auto-wakes (fn (c) (filter (fn (a) (if (get a "enabled") (if (get-or a "bar" nil) #f (any? (fn (s) (= (subscriber-conv s) c)) (get-or a "subscribers" nil))) #f)) (autos))))
+(def auto-author (fn (a) (if (get a "owner") (say (list "#" (get a "owner"))) (if (starts-with? (get a "id") "A") "the user" "Ultimate (built-in)"))))
+(def auto-next-text (fn (a now) (if (if (get a "enabled") (some? (get a "next")) #f) (cat "next in " (fmt-duration (max2 0 (- (get a "next") now)))) "")))
+(def auto-row (fn (a now)
+  (str (list "<div class=\"auto\" data-automation=\"" (e (get a "id")) "\"><div class=\"h\"><button type=\"button\" data-post=\"/api/auto-open\"" (attr "data-arg-id" (get a "id")) " class=\"min-w-0 flex-1 truncate text-left\"><b>" (e (get a "name")) "</b></button>"
+             "<button type=\"button\" role=\"switch\" aria-checked=\"" (if (get a "enabled") "true" "false") "\" aria-label=\"On\" data-post=\"/api/auto-op\" data-arg-op=\"" (if (get a "enabled") "pause" "resume") "\"" (attr "data-arg-id" (get a "id")) " class=\"mono " (if (get a "enabled") "ok" "muted") "\" style=\"font-size:11px\">" (if (get a "enabled") "on" "off") "</button></div>"
+             "<div class=\"when\">" (e (text/join (filter (fn (t) (not (= t ""))) (list (trigger-words a) (auto-next-text a now) (if (get-or a "lastFire" nil) (cat "last " (fmt-ago (get a "lastFire") now #t)) ""))) " · ")) "</div></div>"))))
+(def render-autos (fn () (let ((now (clock/epoch-ms))) (str (map-list (fn (a) (auto-row a now)) (autos))))))
+(def auto-sends (fn (a) (if (get-or a "bar" nil) (let ((b (bar-now a))) (str (list "<p>A bar above the composer: <b>" (e (get b "title")) "</b></p><p class=\"muted\">" (e (get b "body")) "</p><p>" (text/join (map-list (fn (x) (e (car x))) (get b "actions")) " · ") "</p>")))
+  (str (list "<pre class=\"out\">" (e (if (get a "prompt") (get a "prompt") (say (list "Automation " (get a "id") " \"" (get a "name") "\" fired (" (trigger-words a) ")")))) "</pre>")))))
+(defdialog "automation" (fn (page)
+  (let ((a (auto-of (or2 (get page 'auto) ""))) (now (clock/epoch-ms)))
+    (if (nil? a) ""
+        (dialog-frame "dialog?name=" (get a "name") (cat (get a "id") (cat " · set up by " (auto-author a)))
+                      (str (list "<dl class=\"kv mt-3\"><dt>trigger</dt><dd>" (e (trigger-words a)) (if (get a "condition") (say (list " · now " (let ((p (condition-parts (get a "condition")))) (if p (context-percent (car p)) 0)) "%")) "") "</dd>"
+                                 (if (= (auto-next-text a now) "") "" (str (list "<dt>next</dt><dd>" (e (iso-utc (get a "next"))) " · " (e (auto-next-text a now)) "</dd>")))
+                                 "<dt>goes to</dt><dd>" (if (empty? (get-or a "subscribers" nil)) "nobody" (e (text/join (get a "subscribers") ", "))) "</dd></dl><h3 class=\"section-label mt-3\">What a fire sends</h3>" (auto-sends a)
+                                 "<h3 class=\"section-label mt-3\">Last fires</h3>"
+                                 (if (empty? (get-or a "history" nil)) "<p class=\"muted\">None yet.</p>"
+                                     (str (list "<ul data-auto-history class=\"mono\" style=\"font-size:11.5px\">" (str (map-list (fn (h) (str (list "<li>" (e (iso-utc (get h "at"))) (if (= (get h "text") "") "" (cat " · " (e (cut (get h "text") 120)))) " → " (e (text/join (or2 (get h "to") nil) ", ")) "</li>"))) (get a "history"))) "</ul>")))
+                                 "<div class=\"mt-4 flex flex-wrap gap-2\">"
+                                 (str (map-list (fn (o) (str (list "<button type=\"button\" class=\"btn\" data-post=\"/api/auto-op\" data-arg-op=\"" (car o) "\"" (attr "data-arg-id" (get a "id")) ">" (second o) "</button>"))) (list (if (get a "enabled") (list "pause" "Turn off") (list "resume" "Turn on")) (list "run" "Run now") (list "delete" "Delete")))) "</div>"))
+                      "")))))
+(defaction "auto-open" (fn (body page) (set-page page 'auto (text-of (arg body "id"))) (set-page page 'dialog "automation")))
+(defaction "auto-op" (fn (body page)
+  (let ((op (text-of (arg body "op"))))
+    (if (not (member? op '("pause" "resume" "run" "delete"))) nil
+        (let ((r (automation-op *standing* op (dict "id" (text-of (arg body "id"))) (clock/epoch-ms))))
+          (if (second r) (toast-level! "error" (car r)) (if (= op "delete") (set-page page 'dialog "") nil)))))))
+(defheadend (fn (c)
+  (let ((as (auto-wakes c)))
+    (if (empty? as) ""
+        (str (list "<button type=\"button\" data-armed=\"" (count as) "\" data-popover-trigger=\"armed\" data-post=\"/api/dialog\" data-arg-name=\"armed\" title=\"What wakes this conversation\" class=\"flex h-7 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground\">" (icon "rotate-ccw-clock" "size-3.5") (count as) "</button>"))))))
+(defdialog "armed" (fn (page) (let ((now (clock/epoch-ms))) (popover-box "armed" "w-80 max-w-[calc(100vw-1rem)] p-2" (str (map-list (fn (a) (auto-row a now)) (auto-wakes (or2 (get page 'view) *standing*))))))))

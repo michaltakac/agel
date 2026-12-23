@@ -146,26 +146,62 @@
 
 ; ---- to-dos
 
-(defrecord 'todo (fn (args) (put-in 'todos (car args) (dict 'id (car args) 'owner (second args) 'text (third args) 'done #f))))
+; Each item is (todo id owner text kind conversation at): a to-do, or a notice
+; or a failed run the Inbox lists beside them (extensions/inbox.agel). The
+; newest 50 done ones are kept; open ones are never dropped.
+(defrecord 'todo (fn (args)
+  (set-st 'todo-last (max2 (or2 (st 'todo-last) 0) (car args)))
+  (put-in 'todos (car args) (dict 'id (car args) 'owner (second args) 'text (third args) 'done #f 'kind (or2 (fourth args) "todo") 'conv (nth args 4) 'at (nth args 5)))))
+(defrecord 'todo-text (fn (args)
+  (let ((t (get (map-of 'todos) (car args)))) (if t (put-in 'todos (car args) (assoc t 'text (second args))) nil))))
 (defrecord 'todo-done (fn (args)
-  (let ((t (get (map-of 'todos) (car args)))) (if t (put-in 'todos (car args) (assoc t 'done (second args))) nil))))
+  (let ((t (get (map-of 'todos) (car args))))
+    (if t (begin (put-in 'todos (car args) (fields t (list 'done (second args) 'done-at (third args))))
+                 (let ((done (filter (fn (x) (get x 'done)) (all-items))))
+                   (each (fn (x) (set-st 'todos (dissoc (map-of 'todos) (get x 'id))))
+                         (drop (sort-by (fn (x) (- 0 (or2 (get x 'done-at) 0))) done) 50))))
+        nil))))
 
+(def next-item-id (fn () (+ 1 (or2 (st 'todo-last) 0))))
 (def todo-add! (fn (owner text)
-  (let ((id (+ 1 (count (map-keys (map-of 'todos))))))
-    (commit (list 'todo id owner text))
+  (let ((id (next-item-id)))
+    (commit (list 'todo id owner text "todo" nil (clock/epoch-ms)))
     id)))
-(def todos (fn () (map-list (fn (k) (get (map-of 'todos) k)) (sort-by (fn (x) x) (map-keys (map-of 'todos))))))
+(def all-items (fn () (map-list (fn (k) (get (map-of 'todos) k)) (sort-by (fn (x) x) (map-keys (map-of 'todos))))))
+(def todos (fn () (filter (fn (t) (= (get-or t 'kind "todo") "todo")) (all-items))))
+(def item-text (fn (text)
+  (let ((t (text/trim (text-of text))))
+    (if (= t "") (signal 'tool/arguments "a to-do needs its text")
+        (if (< 300 (js-length t)) (signal 'tool/arguments (say (list "a to-do is at most 300 characters; this one has " (js-length t)))) t)))))
+(def todo-line (fn (t) (say (list "#" (get t 'id) " [" (if (get t 'done) "x" " ") "] " (get t 'text) (if (= (get t 'owner) 'user) " (the user's)" "")))))
 
-(deftool "todo" #f "- (todo add text) / (todo done id) / (todo list): the shared to-do list the user sees in the To-dos panel."
+(deftool "todo" #f "- (todo add text [owner]) / (todo done id) / (todo update id text) / (todo list): the project's open loops, the user's (owner \"user\") and yours (\"ultimate\", the default), in the Inbox (@ultimate only; a branch that wants one added asks @ultimate). Text is at most 300 characters."
   (fn (ctx args)
-    (let ((verb (text-of (car args))))
-      (if (= verb "add") (ok (say (list "Added to-do #" (todo-add! (get ctx 'conv) (arg-text args 1 "todo")))))
-      (if (= verb "done") (begin (commit (list 'todo-done (second args) #t)) (ok (say (list "To-do #" (second args) " done"))))
-          (ok (let ((ts (todos)))
-                (if (empty? ts) "(no to-dos)"
-                    (unlines (map-list (fn (t) (say (list "#" (get t 'id) " [" (if (get t 'done) "x" " ") "] " (get t 'text)
-                                                          (if (= (get t 'owner) 'user) " (the user's)" ""))))
-                                       ts))))))))))
+    (let ((verb (text-of (or2 (car args) "list"))) (id (if (= (type-of (second args)) 'int) (second args) (text->int (text-of (or2 (second args) ""))))))
+      (let ((t (if id (find-first (fn (x) (= (get x 'id) id)) (todos)) nil)))
+        (if (not (= (get ctx 'conv) *standing*)) (fail "only @ultimate keeps the to-do list; ask @ultimate to add one")
+        (if (= verb "add") (let ((owner (text-of (or2 (third args) "ultimate"))))
+                             (if (not (member? owner '("user" "ultimate" "@ultimate"))) (fail "owner is user or ultimate")
+                                 (ok (say (list "Added to-do #" (todo-add! (if (= owner "user") 'user *standing*) (item-text (arg-text args 1 "todo"))))))))
+        (if (if (member? verb '("done" "update")) (nil? t) #f) (fail (say (list "no to-do #" (or2 (second args) "?"))))
+        (if (= verb "done") (begin (commit (list 'todo-done id #t (clock/epoch-ms))) (ok (say (list "To-do #" id " done"))))
+        (if (= verb "update") (if (get t 'done) (fail (say (list "to-do #" id " is done; its text stays")))
+                                  (begin (commit (list 'todo-text id (item-text (arg-text args 2 "todo")))) (ok (say (list "To-do #" id " updated")))))
+            (ok (let ((ts (todos)))
+                  (if (empty? ts) "(no to-dos)"
+                      (unlines (map-list todo-line ts))))))))))))))
+
+; @ultimate hears the open list with its next run's input when it changed.
+(defrecord 'todos-noted (fn (args) (set-st 'todos-noted (car args))))
+(def todos-note-text (fn ()
+  (let ((open (filter (fn (t) (not (get t 'done))) (todos))))
+    (if (empty? open) "No to-dos are open." (cat "Open to-dos:\n" (unlines (map-list todo-line open)))))))
+(on 'input (fn (c)
+  (if (= c *standing*)
+      (let ((text (todos-note-text)))
+        (if (= text (or2 (st 'todos-noted) "No to-dos are open.")) nil
+            (begin (commit (list 'todos-noted text)) (add-entry c 'note (list 0 (cat "<todos>\n" (cat text "\n</todos>")))))))
+      nil)))
 
 ; ---- plans
 

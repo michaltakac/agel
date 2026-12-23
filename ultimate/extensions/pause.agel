@@ -73,7 +73,13 @@
   (let ((limit (list (conv-provider c) (conv-model c) (text-of (get problem 'message)) (clock/epoch-ms) c)))
     (let ((first (nil? (pause-limit))))
       (pause! limit)
-      (if first (add-entry *standing* 'pause (list "limit" limit)) nil)))))
+      (if first (add-entry *standing* 'pause (list "limit" limit)) nil)
+      ; a subagent's parent waits on it mid-turn: it hears which child hit the limit
+      (let ((o (conv-field c 'owner)))
+        (if (if o (if (conv-exists? o) (busy? o) #f) #f)
+            (if (any? (fn (en) (if (= (entry-role en) 'pause) (= (nth (entry-payload en) 1) c) #f)) (take (conv-field o 'entries) 20)) nil
+                (add-entry o 'pause (list "held" c (car limit))))
+            nil))))))
 
 ;; Only the web server holds a run: the line modes have nobody to press Play.
 (defmodelfailure (fn (c problem)
@@ -110,7 +116,7 @@
         (if (paused?)
             (str (list "<button type=\"button\" data-popover-trigger=\"pause\" data-post=\"/api/dialog\" data-arg-name=\"pause\" data-pause=\"" (if (< 0 n) "pausing" "paused") "\" aria-label=\"Pause or continue all work\" title=\"Pause or continue all work\" class=\"" pause-chip-class " text-amber-700 dark:text-amber-300\">"
                        (if (< 0 n) (str (list (icon "hourglass" "size-3") "Pausing…<span class=\"max-md:hidden\"> " (task-count n) " running</span>"))
-                           (if limit (str (list (icon "pause" "size-3") "Rate limited<span class=\"max-md:hidden\"> · " (e (car limit)) "</span>"))
+                           (if limit (str (list (icon "pause" "size-3") "Rate limited<span class=\"max-md:hidden\"> · " (e (text/join (filter (fn (x) (not (= x ""))) (list (car limit) (second limit) (say (list "#" (fifth limit))))) " · ")) "</span>"))
                                (str (list (icon "pause" "size-3") "Paused<span class=\"max-md:hidden\"> · safe</span>"))))
                        "</button>" play-link (icon "play" "size-3") "Play</a>"))
             (str (list "<button type=\"button\" data-popover-trigger=\"pause\" data-post=\"/api/dialog\" data-arg-name=\"pause\" data-pause=\"running\" aria-label=\"Pause or continue all work\" title=\"Pause or continue all work\" class=\"" pause-chip-class "\">" (icon "pause" "size-3") "<span class=\"max-md:hidden\">Pause</span></button>")))))))
@@ -149,6 +155,7 @@
 ;; The rate-limit card in @ultimate's transcript, as the original's.
 (defrole 'pause (fn (c entry)
   (let ((p (entry-payload entry)))
+    (if (= (car p) "held") (str (list "<div class=\"divider entry text-amber-700 dark:text-amber-300\" data-pause-held=\"" (second p) "\"" (attr "id" (say (list "b" (entry-id entry)))) "><a" (nav-attrs (second p)) " class=\"hover:underline\">#" (second p) "</a> hit " (e (third p)) "’s rate limit · Ultimate paused until Play</div>"))
     (if (not (= (car p) "limit")) ""
         (let ((limit (second p)))
           (let ((holding (if (pause-limit) (= (fourth (pause-limit)) (fourth limit)) #f)))
@@ -160,8 +167,9 @@
                            (str (list "<span>" (if (autoplay-at) (say (list "Plays by itself " (autoplay-minutes) " min after the limit, or press Play")) "Nothing retries until Play") "</span>"
                                       "<button type=\"button\" data-post=\"/api/pause\" aria-label=\"Play after rate limit\" class=\"ml-auto inline-flex h-6 items-center gap-1 rounded-md border border-border px-2 font-sans text-[12px] hover:bg-accent\">" (icon "play" "size-3") "Play</button>"))
                            "<span>played</span>")
-                       "</div></section></div>"))))))))
+                       "</div></section></div>")))))))))
 
 (defcommand "Ultimate" "Pause or play everything" "post:/api/pause" "⌘ ⇧ P")
 (defkey "mod+shift+p" "post:/api/pause")
 (defhold paused?)
+(defcomposernote (fn (c page) (if (paused?) "<p data-paused-note class=\"pt-1.5 font-mono text-[11px] text-amber-700 dark:text-amber-300\">Paused — your message runs on Play</p>" "")))

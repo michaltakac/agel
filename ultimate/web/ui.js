@@ -36,7 +36,7 @@
     const mode = sp < 0 ? head : head.slice(0, sp), sel = sp < 0 ? "" : head.slice(sp + 1);
     if (mode === "title") { document.title = html; return; }
     if (mode === "url") { if (location.search !== html) history.pushState(null, "", html || location.pathname); return; }
-    if (mode === "toast") { toast(html); return; }
+    if (mode === "toast") { toast(html, sel); return; }
     if (mode === "focus") { const f = $(sel); if (f) f.focus(); return; }
     if (mode === "event") { (handlers[sel] || []).forEach((f) => { try { f(html); } catch (err) { console.error(err); } }); return; }
     const el = sel ? document.getElementById(sel) : null;
@@ -71,10 +71,17 @@
     el.focus();
     try { el.setSelectionRange(k.start, k.end); } catch (_) {}
   }
-  function toast(text) {
+  // Info goes after 5 s, a warning after 9, an error after 15; hovering keeps
+  // it, × closes it, and the last four show.
+  function toast(text, level) {
     const box = $("#toasts"); if (!box) return;
-    const t = document.createElement("div"); t.className = "toast"; t.textContent = text;
-    box.appendChild(t); setTimeout(() => t.remove(), 5000);
+    const t = document.createElement("div"), x = document.createElement("button");
+    t.className = "toast"; t.dataset.level = level || "info"; t.setAttribute("role", level === "error" ? "alert" : "status"); t.textContent = text;
+    x.type = "button"; x.className = "toast-close"; x.setAttribute("aria-label", "Dismiss"); x.textContent = "×"; x.onclick = () => t.remove(); t.append(x);
+    const wait = { warning: 9000, error: 15000 }[level] || 5000; let timer;
+    const go = () => { timer = setTimeout(() => t.remove(), wait); };
+    t.onpointerenter = () => clearTimeout(timer); t.onpointerleave = go; go();
+    box.appendChild(t); while (box.children.length > 4) box.firstChild.remove();
   }
 
   // ---- the event stream
@@ -98,7 +105,7 @@
   // Extensions' browser parts (/ext.js) add actions and listen to
   // server events through this one object.
   window.Ultimate = {
-    actions, post: (u, b) => post(u, b), run: (c) => run(c),
+    actions, toast, keyName: (e) => keyName(e), post: (u, b) => post(u, b), run: (c) => run(c),
     on(name, f) { (handlers[name] = handlers[name] || []).push(f); },
     onPatch(f) { patched.push(f); },
     // f(region) before a patch replaces it; a function it returns runs after

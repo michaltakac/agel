@@ -1,25 +1,127 @@
 ; recall: brings a project memory back to @ultimate when a message calls for
-; it, deep in a long context where the memory index sits far up. Matching is
-; by shared words between the message and each entry's slug and title.
+; it, deep in a long context where the memory index sits far up (the
+; original's). Before the first request after a new input, and only once the
+; context is at least 20% full, one question asks which memory the message
+; calls for: TypeSafe's Jev with `classify` on and its key set (memories at
+; probability 0.25 and above, within 3 seconds), else the words the message
+; shares with each memory's slug and line. At most three memories come back;
+; one recalled within the last 30% of the window is skipped.
+;
+; They go in as one hidden note right after the input, so the cached prompt
+; before it holds and the system prompt never changes. While a message is
+; checked a band of light runs around its bubble; the recalled memories show
+; under it as chips that open Memory. The `memory` tool's query asks Jev too.
 (defextension "recall" "Brings matching project memory entries next to a message that calls for them." #t)
+
+(def recall-from-percent 20)
+(def recall-top 3)
+(def recall-question-text "@ultimate, a coding agent, just received `message` from `from`. Judge what the sender intends and what @ultimate must do next, not which words or topics appear; messages are often casual or indirect. Which project memory tells @ultimate how to handle exactly this situation, so that without recalling it @ultimate would likely act differently? When a branch reports to @ultimate, the memories about how @ultimate handles such reports (what to relay, what to do after a landing) are triggered by what the report contains; a memory about the feature the branch built usually is not. Standing habits that hold for every message are not triggered by an ordinary message. Pick NONE when nothing is specifically triggered.")
+(def query-question-text "A coding agent searches its project memory with `query`: a topic, a question or the situation it is in. Which memory is about what the query asks, so the agent would act differently with it? Pick NONE when no memory is about it.")
+(def recall-memories (fn () (or2 (conv-field *root* 'memory) (dict))))
+(def memory-choice (fn (instructions none)
+  (dict "memory" (dict "type" "choice" "instructions" instructions
+                       "criteria" (fold (fn (m slug) (assoc m slug (text-of (second (get (recall-memories) slug))))) (dict "NONE" none) (map-keys (recall-memories)))))))
+; ((slug micro-probability) ...) of at least `least`, most likely first
+(def likely-memories (fn (answer least n)
+  (let ((ps (let ((a (get-or (get-or answer "answers" (dict)) "memory" (dict)))) (get-or a "probabilities" (dict)))))
+    (take (sort-by (fn (x) (- 0 (second x)))
+                   (filter (fn (x) (if (has-key? (recall-memories) (car x)) (<= least (second x)) #f))
+                           (map-list (fn (k) (list k (decimal->micro (get ps k)))) (map-keys ps))))
+          n))))
+
+; ---- without Jev: shared words
 
 (def words-of (fn (t)
   (filter (fn (w) (< 3 (size w))) (text/split (lower-ascii (text/replace-all (text/replace-all (text/replace-all t "-" " ") "\n" " ") "," " ")) " "))))
-(def recall-for (fn (text)
-  (let ((ws (words-of text)) (mem (or2 (conv-field *root* 'memory) (dict))))
-    (take (sort-by (fn (x) (- 0 (car x)))
-                   (filter (fn (x) (< 1 (car x)))
-                           (map-list (fn (slug) (let ((m (get mem slug)))
-                                                  (list (count (filter (fn (w) (member? w ws)) (words-of (cat slug (cat " " (text-of (second m)))))))
-                                                        slug m)))
-                                     (map-keys mem))))
-          3))))
-(defprompt (fn (c)
-  (if (not (= c *standing*)) ""
-      (let ((last-user (find-first (fn (e) (= (entry-role e) 'user)) (conv-field c 'entries))))
-        (if (nil? last-user) ""
-            (let ((hits (recall-for (text-of (car (entry-payload last-user))))))
-              (if (empty? hits) ""
-                  (str (list "<recall>\nMemory entries that may bear on the latest message:\n"
-                             (unlines (map-list (fn (h) (str (list "- " (second h) ": " (text-of (second (third h))) "\n  " (clip (text-of (third (third h))) 400)))) hits))
-                             "\n</recall>\n\n")))))))))
+(def recall-by-words (fn (text)
+  (let ((ws (words-of text)))
+    (map-list (fn (x) (list (second x) nil))
+              (take (sort-by (fn (x) (- 0 (car x)))
+                             (filter (fn (x) (< 1 (car x)))
+                                     (map-list (fn (slug) (list (count (filter (fn (w) (member? w ws)) (words-of (cat slug (cat " " (text-of (second (get (recall-memories) slug)))))))) slug))
+                                               (map-keys (recall-memories)))))
+                    recall-top)))))
+
+; ---- the check, before the run's first request
+
+; 'recall on @ultimate: last (input checked), marks ({slug tokens}), by-input ({input (slug ...)})
+(defrecord 'recalled (fn (args)
+  (let ((c (car args)) (r (or2 (conv-field (car args) 'recall) (dict 'marks (dict) 'by-input (dict)))))
+    (set-conv c 'recall (fields r (list 'last (second args)
+                                        'marks (fold (fn (m slug) (assoc m slug (fourth args))) (get r 'marks) (third args))
+                                        'by-input (if (empty? (third args)) (get r 'by-input) (assoc (get r 'by-input) (second args) (third args)))))))))
+(def recall-of (fn (c key default) (get-or (or2 (conv-field c 'recall) (dict)) key default)))
+(def *recall-checking* (dict))   ; conversation -> the input being checked
+(def context-tokens (fn (c) (let ((u (conv-field c 'usage))) (if u (nth u 5) 0))))
+(def recall-input (fn (c)
+  (let ((x (find-first (fn (en) (member? (entry-role en) '(user report))) (conv-field c 'entries))))
+    (if (if x (< (recall-of c 'last 0) (entry-id x)) #f) x nil))))
+(def recall-fresh? (fn (c slug)
+  (let ((at (get-or (recall-of c 'marks (dict)) slug nil)) (now (context-tokens c)))
+    (if (nil? at) #f (if (<= at now) (< (* 10 (- now at)) (* 3 (context-window (conv-model c)))) #f)))))
+(def recall-note (fn (slugs)
+  (str (list "<recall>\nProject memories that may bear on the message above:\n"
+             (text/join (map-list (fn (slug) (memory-read *root* slug)) slugs) "\n\n") "\n</recall>"))))
+(def recall-place! (fn (c input-id picked)
+  (def *recall-checking* (dissoc *recall-checking* c))
+  (let ((slugs (map-list car (filter (fn (x) (not (recall-fresh? c (car x)))) picked))))
+    (commit (list 'recalled c input-id slugs (context-tokens c)))
+    (if (empty? slugs) nil (add-entry c 'note (list 0 (recall-note slugs)))))))
+(def recall-start (fn (c)
+  (let ((x (recall-input c)))
+    (if (nil? x) nil
+        (let ((id (entry-id x)) (text (strip-sender (text-of (car (entry-payload x))))))
+          (if (if (empty? (map-keys (recall-memories))) #t (< (* 100 (context-tokens c)) (* recall-from-percent (context-window (conv-model c)))))
+              (begin (commit (list 'recalled c id nil 0)) nil)
+              (if (not (classify-ready?)) (begin (recall-place! c id (recall-by-words text)) nil)
+                  (begin
+                    (def *recall-checking* (assoc *recall-checking* c id))
+                    (recall-op (dict "from" (if (= (entry-role x) 'user) "the user" "a branch") "message" (cut text 4000))
+                               (memory-choice recall-question-text "No memory is specifically triggered by this message.")
+                               (fn (answer) (recall-place! c id (likely-memories answer 250000 recall-top))))))))))))
+; Asks Jev for at most three seconds; (finish answer), {} when it failed or was late.
+(def *recall-answers* (dict))
+(def *recall-next* 0)
+(def recall-op (fn (state questions finish)
+  (def *recall-next* (+ *recall-next* 1))
+  (let ((key *recall-next*) (deadline (+ (clock/ms) (or2 (text->int (or2 (env/get "ULTIMATE_RECALL_TIMEOUT_MS") "")) 3000))))
+    (classify-async state questions (fn (answer problem) (def *recall-answers* (assoc *recall-answers* key (or2 answer (dict))))))
+    (dict 'handle nil 'poll (fn () (let ((hit (get-or *recall-answers* key nil))) (if hit (list hit) (if (< deadline (clock/ms)) (list (dict)) nil))))
+          'done (fn (result) (def *recall-answers* (dissoc *recall-answers* key)) (finish (if (= (car result) 'done) (car (second result)) (dict))))))))
+(defbefore (fn (c) (if (= c *standing*) (recall-start c) nil)))
+
+; ---- on the bubble
+
+(def recall-chips (fn (c entry)
+  (let ((slugs (get-or (recall-of c 'by-input (dict)) (entry-id entry) nil)))
+    (if (= (get-or *recall-checking* c nil) (entry-id entry)) "<span aria-hidden=\"true\" class=\"recall-sweep\" data-recall-checking></span>"
+        (if (empty? slugs) ""
+            (str (list "<div class=\"recall-chips\" data-recall=\"" (entry-id entry) "\">"
+                       (str (map-list (fn (slug) (let ((m (get (recall-memories) slug)))
+                                                   (str (list "<a href=\"?surface=memory&item=" (e slug) "\" data-nav data-recall-memory=\"" (e slug) "\"" (attr "title" (cat "Recalled from memory: " (if m (text-of (second m)) slug))) ">" (icon "brain" "size-3") "<span class=\"truncate\">" (e slug) "</span></a>"))))
+                                      slugs))
+                       "</div>")))))))
+(defcss ".bubble-wrap{position:relative}.recall-chips{display:flex;flex-wrap:wrap;gap:4px;margin:-8px 12px 0;position:relative}
+.recall-chips a{display:inline-flex;max-width:100%;align-items:center;gap:4px;border:1px solid var(--border);border-radius:9999px;background:var(--card);padding:1px 8px;font:10.5px var(--font-mono);color:var(--brand);animation:recall-in .45s cubic-bezier(.22,1,.36,1) backwards}
+.recall-chips a:nth-child(2){animation-delay:.08s}.recall-chips a:nth-child(3){animation-delay:.16s}.recall-chips a:hover{background:var(--accent)}
+.recall-sweep{pointer-events:none;position:absolute;inset:0;border-radius:var(--radius);padding:1px;background:linear-gradient(90deg,transparent 30%,var(--brand) 50%,transparent 70%) 0 0/300% 100%;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);animation:recall-sweep 1.2s linear infinite}
+@keyframes recall-sweep{from{background-position:100% 0}to{background-position:-50% 0}}@keyframes recall-in{from{opacity:0;transform:translateY(-8px) scale(.9)}}
+@media (prefers-reduced-motion:reduce){.recall-chips a,.recall-sweep{animation:none}}
+.memory-item[data-shown]{outline:1px solid color-mix(in oklab,var(--brand) 60%,transparent);outline-offset:4px;border-radius:4px}")
+(defclient "(() => { let last = ''; const show = () => { const m = document.querySelector('.memory-item[data-shown]'); if (!m) { last = ''; return; } if (m.id !== last) { last = m.id; m.scrollIntoView({ block: 'center' }); } }; Ultimate.onPatch(show); show(); })();")
+
+; ---- the memory tool's query
+
+(def *memory-run* (get (get *tools* "memory") 'run))
+(deftool "memory" #t "- (memory [slug-or-query]): the memory index, one memory, or what a query finds: with Jev set up, up to five memories about it (one topic per query), else the index lines that contain the text."
+  (fn (ctx args)
+    (let ((q (if (nil? (car args)) nil (text-of (car args)))))
+      (if (if (nil? q) #t (if (has-key? (recall-memories) q) #t (if (empty? (map-keys (recall-memories))) #t (not (classify-ready?))))) (*memory-run* ctx args)
+          (let ((op (recall-op (dict "query" q) (memory-choice query-question-text "No memory is about this query.")
+                               (fn (answer) nil))))
+            (pending (dict 'handle nil 'poll (fn () (let ((r ((get op 'poll))))
+                                                      (if (nil? r) nil
+                                                          (let ((found (likely-memories (car r) 150000 5)))
+                                                            ((get op 'done) (list 'done r))
+                                                            (if (empty? (map-keys (car r))) (*memory-run* ctx args)
+                                                                (ok (if (empty? found) "(no memory is about that)" (text/join (map-list (fn (x) (memory-read *root* (car x))) found) "\n\n")))))))))))))))

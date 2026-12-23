@@ -1,0 +1,96 @@
+; compact-transcript: tool calls fold in every conversation, as the
+; original's. A fold says what is going on now (the phase and the active
+; call) and opens to the steps; answers and cards stay in the transcript.
+; Under a run that works, a short line from the summary model tells what it
+; is doing, asked only while someone has the conversation on screen, at most
+; every 4.5 seconds and only when the work moved on. What it is sent is
+; scrubbed of credentials it can recognise (common patterns, no guarantee);
+; the lines stay in memory, never in the journal. Both parts have a switch.
+(defextension "compact-transcript" "Folds tool calls in every conversation, with a live line about the work." #t)
+
+(def compact-on? (fn () (if (ext-on? "compact-transcript") (choice "compact-transcript" #t) #f)))
+(def narrator-on? (fn () (if (compact-on?) (choice "live-work-summary" #t) #f)))
+(defaction "compact-transcript" (fn (body page)
+  (choose! "compact-transcript" (not (choice "compact-transcript" #t)))
+  (def *block-cache* (dict)) (set-page page 'mainkey nil)))
+(defaction "live-work-summary" (fn (body page) (choose! "live-work-summary" (not (choice "live-work-summary" #t))) (toast! (if (narrator-on?) "Live work summary is on" "Live work summary is off"))))
+(defcommand "Ultimate" "Toggle compact transcript" "post:/api/compact-transcript" "")
+(defcommand "Ultimate" "Toggle live work summary" "post:/api/live-work-summary" "")
+
+; (steps-fold c calls results cards): the fold around a reply's tool cards
+(def steps-fold (fn (c calls results cards)
+  (let ((n (count calls)) (open (filter (fn (k) (not (has-key? results (car k)))) calls)))
+    (let ((failed (count (filter (fn (k) (let ((r (get results (car k)))) (if r (= (fourth r) #t) #f))) calls))) (now (if (empty? open) nil (car open))))
+      (str (list "<details class=\"steps\" data-steps=\"" n "\"><summary class=\"flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground hover:text-foreground\">" (icon "chevron-right" "size-3 shrink-0 transition-transform")
+                 (if now "working" "worked") " · " n " step" (if (= n 1) "" "s") (if (< 0 failed) (say (list " · <span class=\"text-error\">" failed " failed</span>")) "")
+                 "<span class=\"min-w-0 truncate opacity-70\"" (if now " data-active-step" "") ">" (e (if now (str (list (call-name now) " " (tool-lead (call-name now) (cdr (second now))))) (text/join (dedupe (map-list call-name calls)) ", "))) "</span></summary>" cards "</details>"))))))
+
+; ---- scrubbing
+
+(def secret-prefixes (list "sk-" "ghp_" "gho_" "ghr_" "ghs_" "ghu_" "github_pat_" "xoxa-" "xoxb-" "xoxp-" "xoxs-" "AKIA" "eyJ"))
+(def secret-names (list "secret" "token" "password" "passwd" "pwd" "apikey" "api_key" "api-key" "auth" "cookie" "credential" "session"))
+(def opaque? (fn (w) (if (< (size w) 20) #f (if (any? (fn (b) (not (if (alnum-byte? b) #t (member? b '(43 47 61 45 95))))) (byte-list w)) #f
+  (if (< 31 (size w)) #t (if (any? digit? (byte-list w)) (any? (fn (b) (if (< 96 b) (< b 123) #f)) (byte-list w)) #f))))))
+(def bare-word (fn (w) (text/trim (text/replace-all (text/replace-all (text/replace-all w "\"" " ") "'" " ") "," " "))))
+(def scrub-word (fn (w after)
+  (let ((bare (bare-word w)) (low (lower-ascii w)) (eq (text/find w "=" 0)))
+    (if (if after #t (if (any? (fn (p) (starts-with? bare p)) secret-prefixes) #t (opaque? bare))) "[redacted]"
+        (if (if (if eq #t (ends-with? low ":")) (any? (fn (n) (contains? (if eq (text-slice low 0 eq) low) n)) secret-names) #f) (if eq (cat (text-slice w 0 (+ eq 1)) "[redacted]") w)
+            (let ((at (text/find w "@" 0)) (sl (text/find w "://" 0))) (if (if at (if sl (< sl at) #f) #f) (cat (text-slice w 0 (+ sl 3)) (text-slice w (+ at 1) (size w))) w)))))))
+; Whether the word after w is a secret: "Bearer x", "password: x", "-u x".
+(def secret-lead? (fn (w)
+  (let ((low (lower-ascii w)))
+    (if (member? low (list "bearer" "basic" "--user" "-u")) #t
+        (if (ends-with? low ":") (any? (fn (n) (contains? low n)) secret-names) #f)))))
+(def scrub-line (fn (line)
+  (let ((out (fold (fn (acc w) (list (secret-lead? w) (cons (scrub-word w (car acc)) (second acc)))) (list #f nil) (text/split line " "))))
+    (text/join (reverse (second out)) " "))))
+(def scrub-text (fn (t) (if (contains? t "PRIVATE KEY-----") "[redacted]" (text/join (map-list scrub-line (text/split t "\n")) "\n"))))
+
+; ---- the narrator
+
+(def narrator-instructions "Say in one line of at most 12 words, present tense, what this coding agent is doing right now for its user. No names of tools, no quotes, no period, no Markdown. Do not repeat the previous line. Answer with the line only.")
+(def *narration* (dict))      ; conversation -> (lines work-key asked-ms)
+(def *narrating* #f)
+(def narrator-model (fn () (if (= *provider* "scripted") (if (has-key? *script* "narrator") "scripted" nil) (summary-model))))
+(def narrator-conv (fn ()
+  (let ((have (find-first (fn (c) (if (= (conv-field c 'kind) 'internal) (= (conv-field c 'agent) "narrator") #f)) (conv-ids))))
+    (if have have (new-conv 'internal "narrator" "Narrator" *root* nil nil nil)))))
+(def shown-to-someone? (fn (c) (any? (fn (id) (let ((p (get *pages* id))) (if (= (get p 'surface) "agent") (= (get p 'view) c) #f))) (map-keys *pages*))))
+(def work-digest (fn (c)
+  (let ((calls (reverse (take (sys-calls c) 5))) (op (get *inflight* c)) (asked (find-first (fn (en) (member? (entry-role en) '(user report))) (conv-field c 'entries))))
+    (scrub-text (str (list "The user asked: " (if asked (cut (tk-gist (car (entry-payload asked))) 300) "") "\nRecent steps:\n"
+                           (unlines (map-list (fn (k) (say (list "- " (get k 'name) " " (cut (get k 'summary) 140) (if (get k 'ok) "" " (failed)")))) calls))
+                           (if op (say (list "\nNow: " (op-label op) " " (tk-op-detail op))) "")
+                           (let ((n (get *narration* c))) (if (if n (not (empty? (car n))) #f) (cat "\nPrevious line: " (car (car n))) ""))))))))
+(def narrate! (fn (c key)
+  (let ((side (narrator-conv)) (model (narrator-model)))
+    (def *narrating* #t)
+    (def *narration* (assoc *narration* c (list (let ((n (get *narration* c))) (if n (car n) nil)) key (clock/ms))))
+    (if (= (choice (cat "model:" (int->text side)) nil) model) nil (commit (list 'choose (cat "model:" (int->text side)) model)))
+    (let ((started (with-handler (* p) (list 'failed p) (provider-start side narrator-instructions (work-digest c) (clock/us))))
+          (finish (fn (result)
+                    (def *narrating* #f)
+                    (if (= (car result) 'failed) nil
+                        (let ((line (scrub-text (squash (strip-calls (text-of (second result))) 100))) (n (get *narration* c)))
+                          (record-usage side)
+                          (if (= line "") nil
+                              (begin (def *narration* (assoc *narration* c (list (take (cons line (car n)) 5) key (third n))))
+                                     (repaint!))))))))
+      (if (= (car started) 'failed) (finish (list 'failed nil))
+          (def *inflight* (assoc *inflight* side (fields (if (pending? started) (assoc (second started) 'done finish) (dict 'handle nil 'poll (fn () (second started)) 'done finish))
+                                                         (list 'kind 'ext 'started (clock/ms) 'us (clock/us))))))))))
+(on 'tick (fn (now)
+  (if (if *narrating* #t (if (narrator-on?) (nil? (narrator-model)) #t)) nil
+      (let ((c (find-first (fn (c) (if (busy? c) (if (shown-to-someone? c) (let ((n (get *narration* c)) (key (narration-key c))) (if (= key 0) #f (if (nil? n) #t (if (= (second n) key) #f (< 4500 (- (clock/ms) (third n))))))) #f) #f))
+                           (map-keys *inflight*))))
+        (if c (narrate! c (narration-key c)) nil)))))
+; The work moved on when another call finished; nothing is told before the first.
+(def narration-key (fn (c) (let ((ks (sys-calls c))) (if (empty? ks) 0 (if (sys-run-open? c) (get (car ks) 'entry) 0)))))
+(def sys-run-open? (fn (c) (let ((s (get *sys-calls* c))) (if s (get s 'open) #f))))
+(def narration-html (fn (c)
+  (let ((n (get *narration* c)))
+    (if (if (narrator-on?) (if n (empty? (car n)) #t) #t) ""
+        (str (list "<div class=\"narration\" data-narration aria-live=\"polite\">" (str (reverse (map-list (fn (i) (str (list "<p style=\"opacity:" (nth (list "1" ".7" ".5" ".35" ".2") i) "\">" (e (nth (car n) i)) "</p>"))) (range 0 (count (car n)))))) "</div>"))))))
+(on 'input (fn (c) (if (has-key? *narration* c) (def *narration* (dissoc *narration* c)) nil)))
+(defcss ".narration{margin:4px 0 10px 15px;font-size:12.5px;color:var(--muted-foreground)}.narration p{margin:1px 0}.narration p:last-child{animation:narrate-in .4s ease-out}@keyframes narrate-in{from{opacity:0;transform:translateY(6px)}}@media (prefers-reduced-motion:reduce){.narration p:last-child{animation:none}}.steps>summary{min-width:0}")
