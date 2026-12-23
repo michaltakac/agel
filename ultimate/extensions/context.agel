@@ -266,3 +266,21 @@
 (defcss ".cache-rebuilt{display:flex;align-items:center;gap:12px;font-family:var(--font-mono,monospace);font-size:11px;color:color-mix(in oklab,var(--color-warning,#d97706) 80%,transparent)}
 .cache-rebuilt::before,.cache-rebuilt::after{content:'';height:1px;flex:1;background:color-mix(in oklab,var(--color-warning,#d97706) 25%,transparent)}
 .cache-rebuilt>span{max-width:85%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}")
+
+;; The agent in the conversation header, always in view: its family, model
+;; and thinking. It opens the breakdown: the exact token count and a row per
+;; section, skill and tool, each expanding to its full text.
+(defheadend (fn (c)
+  (let ((family (with-handler (* p) nil (conv-family c))) (effort (conv-effort c)))
+    (str (list "<button type=\"button\" data-context-agent data-popover-trigger=\"breakdown\" data-post=\"/api/dialog\" data-arg-name=\"breakdown\" title=\"What the model sees\" class=\"flex h-7 min-w-0 max-w-[18rem] items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground\">"
+               (if family (family-dot family) "") "<span class=\"truncate\">" (if family (cat (e (family-title family)) " · ") "") (e (window-id (or-default (conv-model c)))) (if (= (or2 effort "") "") "" (cat " · " (e effort))) "</span></button>")))))
+(def or-default (fn (m) (if (= m "") "default model" m)))
+(def ctx-skill-items (fn () (map-list (fn (k) (let ((s (get *skills* k))) (list 'skill k (str (list (text-of (get s "description")) "\n" (text-of (or2 (get-or s "path" nil) ""))))))) (map-keys *skills*))))
+(defdialog "breakdown" (fn (page)
+  (let ((c (or2 (get page 'view) *standing*)))
+    (let ((items (ctx-items c)) (used (let ((u (conv-field c 'usage))) (if u (nth u 5) 0))) (skills (ctx-skill-items)))
+      (popover-box "breakdown" "w-[34rem] max-w-[calc(100vw-1rem)] max-h-[70vh] overflow-y-auto p-0 font-mono text-[11.5px]"
+                   (str (list "<div class=\"border-b border-border px-3 py-2\" data-context-breakdown><div class=\"text-foreground\">" (e (cat (conv-provider c) (cat "/" (or-default (conv-model c))))) "</div><div class=\"text-muted-foreground\">" (if (< 0 used) (say (list (sl-digits used) " of " (sl-digits (context-window (conv-model c))) " tokens in context")) "Context size is known after the next response") "</div></div>"
+                              (if (nil? items) "" (ctx-body-html c items)) (ctx-part "Skills" "injected" skills (max2 1 (sum (map-list (fn (x) (ctx-tokens (third x))) skills))))
+                              (if (= (ctx-pin-extra c) "") "" (ctx-pin-changes c)))))))))
+(def ctx-pin-changes (fn (c) (str (list "<div class=\"ctx-pinned\"><div class=\"section-label\">Changed since you last looked</div>" (ctx-diff-html (ctx-pin-diff c)) "<button class=\"btn ghost\" data-post=\"/api/context-dismiss\" data-arg-conversation=\"" c "\">Dismiss</button></div>"))))

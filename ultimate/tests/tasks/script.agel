@@ -1,0 +1,11 @@
+("ultimate"
+ "```call\n(automation create name \"Nightly\" schedule \"every 2h\")\n(branch \"Add a greeting.\" \"Greeting\" #f)\n(bash \"sleep 1\")\n(message 3 \"And add a farewell.\" #f)\n```"
+ "It runs."
+ "The branch reported." "The branch reported." "The branch reported.")
+("coordinator"
+ "```call\n(bash \"true\")\n(bash \"true\")\n(subagent \"scout\" \"Look around.\")\n```"
+ "Greeting added."
+ "Farewell added.")
+("scout"
+ "```call\n(bash \"touch started; while [ ! -f go ]; do sleep 0.1; done\")\n```"
+ "Found it.")

@@ -1,0 +1,8 @@
+(ultimate
+  "```call\n(branch \"Rewrite the list.\" \"List\" #t)\n```" "Started." "Noted." "Noted.")
+(coordinator
+  "```call\n(bash \"printf 'one\\n2\\nthree\\n' > list.txt; mkdir -p tests; echo t > tests/list.test.js; echo '# Notes' > notes.md; printf x >> dot.png\")\n(bash \"PASSWORD=hunter2; while [ ! -f go ]; do sleep 0.1; done; rm go\")\n```"
+  "Changed it."
+  "```call\n(bash \"git add -A && git commit -qm list\")\n(workspace \"submit\" \"None\")\n```"
+  "Landed it.")
+(narrator "Rewriting the list with password=hunter2" "Rewriting the list with password=hunter2" "Rewriting the list with password=hunter2")

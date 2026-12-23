@@ -85,7 +85,7 @@
 (defrecord 'compact-asked (fn (args) (set-conv (car args) 'compact-asked (second args))))
 (defbefore (fn (c)
   (if (not (conv-field c 'compact-asked)) nil
-      (let ((op (start-compaction c)))
+      (let ((op (start-compaction c "asked for by the agent")))
         (commit (list 'compact-asked c #f))
         (let ((done (get op 'done)))
           (assoc op 'done (fn (result)
@@ -103,8 +103,8 @@
   (if (empty? (map-keys m)) ""
       (str (list "<div class=\"flex items-center gap-3 py-2\"><input data-filter=\"#memory-list\" aria-label=\"Filter memories\" placeholder=\"Filter memories\" autocomplete=\"off\" class=\"min-w-0 flex-1 rounded-md border border-border bg-transparent px-2 py-1 text-[12.5px]\">"
                  "<span data-memory-count class=\"font-mono text-[11px] text-muted-foreground\">" (count (map-keys m)) (if (= 1 (count (map-keys m))) " memory" " memories") " · " (kilo (ctx-tokens (memory-index *root*))) " tokens in the index</span></div>")))))
-(def memory-row (fn (slug entry)
-  (str (list "<details class=\"item memory-item border-b border-border/50 py-2.5\" data-memory=\"" (e slug) "\"><summary class=\"flex items-baseline gap-2\"><span class=\"slug font-mono text-[11px] text-muted-foreground\">" (e slug) "</span>"
+(def memory-row (fn (slug entry shown)
+  (str (list "<details class=\"item memory-item border-b border-border/50 py-2.5\" data-memory=\"" (e slug) "\"" (attr "id" (cat "memory-" slug)) (if shown " data-shown open" "") "><summary class=\"flex items-baseline gap-2\"><span class=\"slug font-mono text-[11px] text-muted-foreground\">" (e slug) "</span>"
              "<span class=\"text-[13px] font-medium text-foreground\">" (e (second entry)) "</span>"
              "<span class=\"ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground/70\">" (e (fourth entry)) "</span>"
              "<button type=\"button\" title=\"Forget this memory\" aria-label=\"Forget " (e slug) "\" data-post=\"/api/forget\"" (attr "data-arg-slug" slug) " class=\"shrink-0 text-muted-foreground hover:text-error\">" (icon "trash-2" "size-3") "</button></summary>"

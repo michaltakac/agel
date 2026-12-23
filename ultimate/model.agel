@@ -89,7 +89,7 @@
     (if (= role 'tool) (say (list "[result " (car p) " " (second p) (if (fourth p) " error" "") "]\n" (with-image-markers (third p) (fifth p))))
     (if (= role 'note) (say (list "[note]\nNote from #" (car p) ": " (second p)))
     (if (= role 'report) (cat "[report]\n" (car p))
-    (if (= role 'system) (cat "[system]\n" (car p))
+    (if (member? role '(system goal-report compacted)) (cat "[system]\n" (car p))
     (if (= role 'tally) (cat "[tally]\n" (car p))
     (if (= role 'history) (say (list "[history]\nYou were forked from #" (car p) "; its conversation up to then:\n" (second p) "\n[end of history]"))
         (let ((f (get-or *role-texts* role nil))) (if f (f p) "")))))))))))))
@@ -480,12 +480,13 @@
 
 ; A conversation's usage: (input output cache-read cache-write micro-dollars context)
 ; where context is the last call's prompt size in tokens. Each call is also
-; kept as a step (entry time model input cache-read cache-write prompt-versions)
-; for the cache-rebuilt line (extensions/context.agel).
+; kept as a step (entry time model input cache-read cache-write prompt-versions
+; output micro-dollars model-now) for the cache-rebuilt line
+; (extensions/context.agel) and the usage details (extensions/status-line.agel).
 (defrecord 'usage (fn (args)
   (let ((c (car args)) (n (cdr args)))
     (let ((e (- (st 'next-entry) 1)))
-      (update-conv c 'usage-steps (fn (s) (append s (list (list e (entry-time e) (choice (cat "model:" (int->text c)) nil) (car n) (third n) (fourth n) (count (ctx-versions c))))))))
+      (update-conv c 'usage-steps (fn (s) (append s (list (list e (entry-time e) (choice (cat "model:" (int->text c)) nil) (car n) (third n) (fourth n) (count (ctx-versions c)) (second n) (fifth n) (conv-model-full c)))))))
     (update-conv c 'usage
                  (fn (u) (let ((u (or2 u (list 0 0 0 0 0 0))))
                            (list (+ (car u) (car n)) (+ (second u) (second n)) (+ (third u) (third n))

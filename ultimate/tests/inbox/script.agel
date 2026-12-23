@@ -1,0 +1,14 @@
+("ultimate"
+ "```call\n(todo add \"Check the README\")\n(todo add \"Buy milk\" \"user\")\n(todo update 1 \"Check the README twice\")\n(todo add \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\")\n(todo done 9)\n(branch \"Pick a colour.\" \"Colours\" #f)\n```"
+ "Asked."
+ "```call\n(settle \"card CARD\" ((\"1\" \"green\")) \"keep it light\")\n```"
+ "Settled it."
+ "@saw:#1 [ ] Check the README twice"
+ "@saw:#1 [ ] Check the README twice"
+ "@saw:#1 [ ] Check the README twice"
+ "@saw:#1 [ ] Check the README twice")
+("coordinator"
+ "**The colour.** The demo runs at http://127.0.0.1:4321/demo (try it).\n\n```call\n(todo add \"Not mine to add\")\n(ask \"Which colour?\" (\"Blue\" \"Green\"))\n```"
+ "Second card.\n\n```call\n(ask \"Which size?\")\n```"
+ "Dismissed, moving on."
+ "Twelve it is.")

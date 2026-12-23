@@ -1,0 +1,16 @@
+("ultimate"
+ "I start a branch and look around.\n\n```call\n(branch \"Add a greeting.\" \"Greeting\" #f)\n(bash \"exit 3\")\n(message 3 \"Greet by name too.\")\n```"
+ "The branch works."
+ "The branch reported."
+ "```call\n(action \"system\" \"stream\" limit 3)\n(action \"system\" \"stream\" errors #t)\n(action \"system\" \"stream\" kinds (\"tool\") conversation 3)\n(action \"system\" \"lanes\")\n(action \"system\" \"tree\" trace \"TRACE3\")\n(action \"system\" \"stream\" limit 900)\n(action \"system\" \"polls\")\n(action list)\n```"
+ "Stream read.")
+("coordinator"
+ "```call\n(subagent (\"scout\" \"scout\" \"scout\" \"scout\") \"Find the greeting.\")\n```"
+ "Greeting added."
+ "Greeting by name added.")
+("scout"
+ "```call\n(bash \"echo looking\")\n```"
+ "```call\n(bash \"echo looking\")\n```"
+ "```call\n(bash \"echo looking\")\n```"
+ "```call\n(bash \"echo looking\")\n```"
+ "Found it." "Found it." "Found it." "Found it.")

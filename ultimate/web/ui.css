@@ -102,6 +102,7 @@ details.internal[open] > summary { margin-bottom: 8px; }
 .card.error { border-color: color-mix(in oklch, var(--error) 50%, transparent); }
 .card.error .card-head { color: var(--error); }
 .steps > summary { list-style: none; cursor: pointer; font: 11.5px var(--font-mono); color: var(--muted-foreground); margin: 6px 0; }
+.steps > summary:has(svg)::before { content: none !important; }
 .steps > summary::before { content: "› "; } .steps[open] > summary::before { content: "⌄ "; }
 .tool { border: 1px solid var(--border); border-radius: 6px; background: color-mix(in oklch, var(--card) 50%, transparent); font: 12px var(--font-mono); margin: 6px 0; }
 .tool > summary { list-style: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; cursor: pointer; }
@@ -188,6 +189,10 @@ details.internal[open] > summary { margin-bottom: 8px; }
 .steps-box .row .t { flex: 1; } .steps-box .row .t small { display: block; color: var(--muted-foreground); font-size: 12px; }
 .steps-box select { border: 1px solid var(--border); border-radius: 6px; background: var(--background); padding: 4px 8px; }
 .toasts { position: fixed; top: 46px; left: 50%; transform: translateX(-50%); z-index: 30; display: flex; flex-direction: column; gap: 6px; }
+.toast { position: relative; max-width: min(28rem, 90vw); overflow-wrap: anywhere; padding-right: 32px !important; }
+.toast[data-level=warning] { border-color: color-mix(in oklab, var(--warning) 60%, transparent); }
+.toast[data-level=error] { border-color: color-mix(in oklab, var(--error) 60%, transparent); }
+.toast-close { position: absolute; top: 6px; right: 8px; width: 20px; color: var(--muted-foreground); }
 .toast { background: var(--popover); border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; font-size: 13px; box-shadow: 0 8px 24px rgb(0 0 0 / .3); }
 
 @keyframes pulse-dot { 50% { opacity: .35; } }
@@ -263,3 +268,10 @@ details[open] > summary > .lucide-chevron-right { rotate: 90deg; }
 .dark .tag-hue-2 { color: oklch(84% .12 155); } .dark .tag-hue-3 { color: oklch(87% .12 85); }
 .dark .tag-hue-4 { color: oklch(83% .12 55); } .dark .tag-hue-5 { color: oklch(81% .12 15); }
 .dark .tag-hue-6 { color: oklch(80% .13 295); } .dark .tag-hue-7 { color: oklch(79% .12 275); }
+/* On a phone the surfaces take the whole width; the header's button opens
+   the sidebar over them, and picking something in it closes it (ui.js). */
+@media (max-width: 720px) {
+  .shell, .shell.no-sidebar, .shell:has(> #panel[hidden]) { grid-template-columns: 0 1fr 0 !important; }
+  #sidebar { display: none; }
+  .shell.no-sidebar #sidebar { display: flex; position: fixed; inset: 36px 0 28px; z-index: 15; }
+}

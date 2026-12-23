@@ -54,7 +54,7 @@
   "mcp" '(("server" "string" #f "a configured server; omit to list them") ("tool" "string" #f "the tool to call; omit to list the server's tools") ("args" "string" #f "the tool's arguments, a JSON object as text") ("match" "string" #f "without tool: only the tools whose names match this regex"))
   "video" '(("source" "string" #t "a URL or a path") ("question" "string" #t "what to answer"))
   "antigravity" '(("task" "string" #t "the task"))
-  "todo" '(("verb" "string" #t "add, done or list") ("text_or_id" "string" #f "the text for add, the id for done"))
+  "todo" '(("verb" "string" #t "add, done, update or list") ("text_or_id" "string" #f "the text for add, the id for done and update") ("owner_or_text" "string" #f "for add: user or ultimate; for update: the new text"))
   "plan" '(("title" "string" #t "the plan's title") ("tasks" "array" #t "[[key, task, status], ...], status todo, doing or done"))
   "ask" '(("question" "string" #t "the question") ("options" "array" #f "short choices") ("pick" "integer" #f "the index you recommend"))
   "message" '(("to" "string" #t "#123, @name or project:<name>") ("text" "string" #t "the message") ("args" "array" #f "instead: [to, text, \"wake\", false] or with \"steer\" or \"machine\""))

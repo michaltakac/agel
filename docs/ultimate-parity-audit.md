@@ -160,7 +160,7 @@ Large gaps first:
 
 ## goal
 
-- **partial**: Most of the goal model is missing: criteria with met/failed (blocked after 3 failed tries), structured decide (question, picked, reason, conversation, images), propose with a 'Start this goal' card, pause/resume ('Waiting on you'), the 30-minute Goal reminder automation, and the goal.report card listing every decision. Now extensions/goal.agel has the goal tool (criteria, decide with question/picked/reason/conversation, met, failed with blocked after 3, finish met|blocked, pause/resume, propose), a Start this goal card, goal N numbering, a goal note with @ultimate's input only when it changed or a reminder fired, a "Goal reminder · goal N" automation every 30m that pauses, resumes and is deleted with the goal, a report entry on finish or End hands-off, and the Hands-off status mark and popover (`tests/goal.sh`). Still missing: decision images, the report card's per-decision screenshots, the lineage.rewound note restore.
+- **partial**: Most of the goal model is missing: criteria with met/failed (blocked after 3 failed tries), structured decide (question, picked, reason, conversation, images), propose with a 'Start this goal' card, pause/resume ('Waiting on you'), the 30-minute Goal reminder automation, and the goal.report card listing every decision. Now extensions/goal.agel has the goal tool (criteria, decide with question/picked/reason/conversation, met, failed with blocked after 3, finish met|blocked, pause/resume, propose), a Start this goal card, goal N numbering, a goal note with @ultimate's input only when it changed or a reminder fired, a "Goal reminder · goal N" automation every 30m that pauses, resumes and is deleted with the goal, a report entry on finish or End hands-off, and the Hands-off status mark and popover (`tests/goal.sh`). The report is a card listing every decision with its time, conversation and reason. Still missing: decision images and their screenshots on the report card. A rewind may set the last goal note aside; it comes back only when the goal changes.
   - README: "`criteria {criteria}` writes what done means ... `met {n}` and `failed {n}`: a criterion is blocked after 3 failed tries"
   - Port: extensions/goal.agel: only (decide text) and (goal-done summary), plus a text dialog and status chip. Decisions are plain strings. A search for criteria/propose/reminder/report/pause in goal.agel finds nothing. Ended goals go into st 'goals, which nothing renders.
 
@@ -175,7 +175,7 @@ Large gaps first:
 
 ## inbox
 
-- **small**: Missing: card links ("card 125" / "message 125" in transcripts linking to the card), the app icon badge (setAppBadge), the `preview` tag with Open preview, and the zero state's list of questions answered today.
+- **closed** (small): Missing: card links ("card 125" / "message 125" in transcripts linking to the card), the app icon badge (setAppBadge), the `preview` tag with Open preview, and the zero state's list of questions answered today. Now "card 125", "card #125" and "message 125" in a transcript link to the card with its state and title; the count goes to `navigator.setAppBadge`; a question that links a local preview is tagged `preview` with Open preview; and answered questions, completed to-dos and dismissed items fold below the open work, also at zero (`tests/inbox.sh`; the links and the badge are browser code fed by data the test checks).
   - README: ""card 125", "card #125" or "message 125" in any transcript ... links to that message when it went to the user"
   - Port: rg -i for setAppBadge, 'card #', 'answered today' and 'Open preview' across *.agel and web/*.js finds nothing. web.agel:634 zero state shows only 'Nothing waits on you.' and Back to @ultimate. inbox-entries tags every question 'question'.
 
@@ -256,7 +256,7 @@ Large gaps first:
 
 ## notices
 
-- **small**: Toasts have no levels (info 5 s, warn 9 s, error 15 s), no hover-to-keep, no dismiss button and no four-at-once cap. Server-originated notices are broadcast as toasts to every page instead of going to Activity.
+- **closed** (small): Toasts have no levels (info 5 s, warn 9 s, error 15 s), no hover-to-keep, no dismiss button and no four-at-once cap. Server-originated notices are broadcast as toasts to every page instead of going to Activity. Now a toast is info (5 s), a warning (9 s) or an error (15 s), hovering keeps it, × closes it, four show at once, and it goes only to the page whose action it answers; what the server notices on its own is a notice in Activity and the Inbox (`tests/inbox.sh` checks the level and the page; the timing is browser code).
   - README: "Info fades after 5 s, warnings after 9 s, errors after 15 s; hovering keeps them, and each can be dismissed."
   - Port: web/ui.js:72-76 toast() appends text and removes it after a fixed 5000 ms. extend.agel:160 toast! sends to every page in *pages*.
 
@@ -277,7 +277,7 @@ Large gaps first:
 
 ## pause
 
-- **small**: When a subagent hits the rate limit, its mid-turn parent gets no 'pause.held' entry naming the child. There is also no note under the composer while paused ('Paused — your message runs on Play').
+- **closed** (small): When a subagent hits the rate limit, its mid-turn parent gets no 'pause.held' entry naming the child. There is also no note under the composer while paused ('Paused — your message runs on Play'). Now the waiting parent gets one line naming the child that hit the limit ("#4 hit scripted's rate limit · Ultimate paused until Play"), and "Paused — your message runs on Play" shows under the composer (`tests/pause-held.sh`, `tests/sidebar.sh`).
   - README: "the parent gets one `pause.held` entry naming the child ("#468 hit anthropic’s rate limit · Ultimate paused until Play")"
   - Port: extensions/pause.agel pause-for-limit! adds only the @ultimate 'pause' card. rg -i 'paused until Play|runs on Play' over *.agel: none (only the popover's explanatory line).
 
@@ -289,7 +289,7 @@ Large gaps first:
 - **closed**: No plan.note listing open epics/tasks before a run's input; branches don't start with an empty plan; children can't read their coordinator's ledger; no task index that retitles child conversations. Now a plan note (a hidden note entry) lists open epics and tasks with deps and child ids when it changed, before the run; linking a child retitles it "E1.1 · title"; children read the coordinator's ledger. Not in: the empty plan for lineage branches (the port has no history forks).
   - README: "a `plan.note` entry (hidden in the transcript) lists non-done epics and their tasks, including dependencies and linked child conversation numbers"
   - Port: rg for plan.note, coordinator ledger or task-to-child index found nothing. The plan is a per-conversation field set by the 'plan record (ext.agel:172) and only rendered by plan-pill in web.agel.
-- **partial**: The plan panel is reduced to a pill with a task list. Missing: the expanding card with epic bodies split into sections, an acceptance-criteria checklist with confirmed/estimated marks, task details (role, dependencies, linked child, notes, branch/landed state), copy-link, and per-epic criteria progress on landing cards and the sidebar. Now the pill shows the newest open epic (`E2 · 1/4 done`, `+N`, or criteria `3✓ 3/8`), a linked worker's task and `↑ #coordinator`, and the card shows body sections, the criteria checklist, tasks with role, deps, child link, verdict and notes, done epics folded. Not in: criteria estimates, copy-link, landing-card criteria counts, worktree state per task.
+- **moot**: The plan panel is reduced to a pill with a task list. Missing: the expanding card with epic bodies split into sections, an acceptance-criteria checklist with confirmed/estimated marks, task details (role, dependencies, linked child, notes, branch/landed state), copy-link, and per-epic criteria progress on landing cards and the sidebar. Now the pill shows the newest open epic (`E2 · 1/4 done`, `+N`, or criteria `3✓ 3/8`), a linked worker's task and `↑ #coordinator`, and the card shows body sections, the criteria checklist, tasks with role, deps, child link, verdict and notes, done epics folded. Not in: criteria estimates, copy-link, landing-card criteria counts, worktree state per task. The original merged plan into goal (v2026.12); the port's plan pill and tool stay as they were.
   - README: "the landing card shows it as `Criteria 6/8 confirmed · 2 estimated`"
   - Port: web.agel:510-520 plan-pill renders a <details> with 'title · n/m done' and rows of key/task/status only. There is no criteria progress document or landed-note criteria count.
 
@@ -322,7 +322,7 @@ Large gaps first:
 
 ## questions
 
-- **small**: Card picks and notes aren't kept across reloads or devices. @ultimate can't settle a question for the user ('answered for you'). There is no partial 'Send N of M' or 'Send note', and no hold-to-send.
+- **closed** (small): Card picks and notes aren't kept across reloads or devices. @ultimate can't settle a question for the user ('answered for you'). There is no partial 'Send N of M' or 'Send note', and no hold-to-send. Now picks and notes are kept as a draft in the journal as they are made and shown again after a reload, a restart or in another window; Send reads "Send N of M" or "Send note"; holding it a second, or ⇧Enter, sends at once; @ultimate settles a card from the user's words with `settle` and the card reads "@ultimate answered for you" (`tests/inbox.sh`; the button's wording and the hold are browser code, without an automatic check).
   - README: "What the user picked and typed on a card lives in durable UI state, by message (`ext.questions.cards`)"
   - Port: web/ui.js persists only the composer draft in localStorage. The card form state is DOM-only. rg found no 'answered for you', 'Send note' or settle action. The card's buttons are Dismiss, Undo and Send (web.agel:269-283) with a 3 s undo window.
 
@@ -334,13 +334,13 @@ Large gaps first:
 
 ## recall
 
-- **medium**: Recall shows nothing to the user: no band animation on the checked bubble and no memory chips under it that open the Memory surface. It is not stored as an entry at the message's position (it is re-added to the system prompt every request). It ignores the 20%-context threshold and the skip for recently recalled memories, and does not cover branch messages. The memory tool's query is substring matching, not classify-based search.
+- **closed** (medium): Recall shows nothing to the user: no band animation on the checked bubble and no memory chips under it that open the Memory surface. It is not stored as an entry at the message's position (it is re-added to the system prompt every request). It ignores the 20%-context threshold and the skip for recently recalled memories, and does not cover branch messages. The memory tool's query is substring matching, not classify-based search. Now recall runs before the first request after an input to @ultimate, from 20% of the window on, asks Jev through classify when it is set up (probability 0.25, three memories, 3 s) and matches words when it is not, skips a memory recalled within the last 30% of the window, and places one hidden note at the message, so the system prompt never changes. A band of light runs around the bubble while it is checked; recalled memories show as chips under it that open Memory on them. Reports from branches are checked too. The `memory` tool's query asks Jev with its own question (0.15, five memories) (`tests/recall.sh`, against a local stand-in for TypeSafe; the band of light has no automatic check).
   - README: "Recalled memories fly in under the bubble as chips; a chip opens the Memory surface on that memory."
   - Port: extensions/recall.agel (21 lines): a defprompt adds a <recall> block to @ultimate's system prompt from word overlap with the last user entry. No UI, no entry, no state. forest.agel:236 memory tool does index-line text matching. The classify extension exists but recall does not use it.
 
 ## review
 
-- **medium**: Review offers only uncommitted changes or a workspace branch. It has no commit (`<sha>`) or `<a>...<b>` landing-range specs, no typed spec, no recent commits/landings in the picker, no `?review=<spec>&file&line` deep links, no DiffsHub link, and no recipient taken from the commit trailer.
+- **moot** (medium): Review offers only uncommitted changes or a workspace branch. It has no commit (`<sha>`) or `<a>...<b>` landing-range specs, no typed spec, no recent commits/landings in the picker, no `?review=<spec>&file&line` deep links, no DiffsHub link, and no recipient taken from the commit trailer. The original removed this (v2026.12): Review and its pickers gave way to the Diff tab, which is in; see "v2: web surfaces" at the end. The port's Review surface stays as it was.
   - README: "`<sha>` (or any ref naming a commit): that commit against its first parent ... `<a>...<b>`: what `b` changed since it forked"
   - Port: diffs.agel:758-766 builds the spec only as 'uncommitted' or '<workspace base>...HEAD' for the viewed workspace conversation. rg for 'review=', 'diffshub' and rev-parse --verify finds nothing. diffs.agel:841 recipient is the picked target, else the workspace conversation, else @ultimate.
 
@@ -376,7 +376,7 @@ Large gaps first:
 
 ## shortcuts
 
-- **small**: The shortcuts editor is a plain text-input dialog with Reset all. Missing: - key recording - per-row Turn off/Reset - search and filters (bound/all/changed/problems) - grouping by extension - conflict and browser-reserved-key 'problems' - the read-only 'other keys' list - reading the `shortcuts` map from settings.json, with live apply (it needs a page reload)
+- **closed** (small): The shortcuts editor is a plain text-input dialog with Reset all. Missing: - key recording - per-row Turn off/Reset - search and filters (bound/all/changed/problems) - grouping by extension - conflict and browser-reserved-key 'problems' - the read-only 'other keys' list - reading the `shortcuts` map from settings.json, with live apply (it needs a page reload) Now the System surface's Shortcuts tab lists commands by extension with search and the filters bound, all, changed and problems; pressing a command's keys records new ones; Turn off and Reset sit on each row; conflicts and keys the browser keeps or gives up are named; the other keys are listed read-only. The map lives under `shortcuts` in the user's settings.json, spliced in so the rest of the file stays as written, and a hand edit reaches open pages within a second (`tests/shortcuts.sh`; recording is browser code). Command ids are what a command runs ("action:sidebar"), not the original's names.
   - README: "**Problems:** keys two commands share when one of them was changed (only one of them runs), keys the browser keeps"
   - Port: extensions/shortcuts.agel stores overrides as a choice, not settings.json "shortcuts". The dialog renders <input> per command. Save toasts 'reload the page'. No conflict detection.
 
@@ -400,7 +400,7 @@ Large gaps first:
 - **closed** (medium): In-flight rows are much reduced. Subagents are not nested under their parent (ChildRow / Sub-agents group), worktree branches show no `N commits` / `+ N edits` counts linking to Review, and there is no unread mark (seen tracking). Now subagents sit under the branch that started them at any depth (mark, role, `#id`, state); a branch with a checkout shows `N commits` not yet on its target and `+ N edits`, each opening Review, read again only when the journal moves; and a row with entries since the person last had it on screen carries an unread dot (seen counts kept per conversation when a page navigates). `tests/row-menu.sh` on both seeds; checked in the browser.
   - README: "A branch with a worktree also shows `N commits` not yet on its target and `+ N edits`, each opening Review"
   - Port: web.agel:131 branches() returns kind 'branch only. In flight (188) maps side-item over the branches, so subagent conversations never appear in the sidebar. rg for 'seen', 'commits' or 'edits' in the sidebar code finds nothing.
-- **small**: The Landed section is not grouped by feature (tag, ×N, summed commits), does not open the range in Review, and has no `+N more`. There is no Earlier section, and the hover summary history is missing (only a title attribute with the current summary).
+- **partial** (small): The Landed section is not grouped by feature (tag, ×N, summed commits), does not open the range in Review, and has no `+N more`. There is no Earlier section, and the hover summary history is missing (only a title attribute with the current summary). Now Landed shows the latest 50 landings, one row per feature with its tag, ×N, the commits summed and the age, five rows and "+N more"; Earlier holds branches that landed and Concluded the rest, 50 at a time; hovering a branch's row opens its summary history (`tests/sidebar.sh`). Not in: nesting under the source branch in Earlier and Concluded, the ↗ link to a GitHub compare page. The Review link on the count went from the original too.
   - README: "one row per feature: its tag, `×N`, the commits summed and the age. The count opens the range in Review"
   - Port: web.agel:196-198 lists take-last 20 landed subs with a 7-character tip, linking to the conversation. Sections are only In flight, Active automations, Landed and Concluded. web.agel:148 sets attr title to the current summary; there is no summaries history action.
 
@@ -418,7 +418,7 @@ Large gaps first:
 
 ## splash
 
-- **small**: There is no boot screen: no wordmark with loading rows, no prompt that takes typing before the app is ready and moves it into the composer, and no 'still loading/failed' notice after 8 s.
+- **moot** (small): There is no boot screen: no wordmark with loading rows, no prompt that takes typing before the app is ready and moves it into the composer, and no 'still loading/failed' notice after 8 s. The original removed this (v2026.12).
   - README: "a prompt line you can type into before the app is ready"
   - Port: The port doc marks splash 'not needed' (server answers in 70 ms). No splash code exists. rg 'Loading Ultimate' finds nothing.
 
@@ -430,7 +430,7 @@ Large gaps first:
 
 ## status-line
 
-- **small**: The composer status line lacks the git branch, the 70%/90% warning and error colours on the context meter, and the hover breakdown per model and tool. Stored messages have no hover details (context share of the window, cost, turn duration and turn cost).
+- **closed** (small): The composer status line lacks the git branch, the 70%/90% warning and error colours on the context meter, and the hover breakdown per model and tool. Stored messages have no hover details (context share of the window, cost, turn duration and turn cost). Now `extensions/status-line.agel`: the git branch with an amber * while the checkout has changes, the context meter amber above 70% and red above 90%, usage per model and tool on hover, and on each message its context share and cost, with the model, the turn's duration and cost on the last response of a turn (`tests/tasks.sh`).
   - README: "Hovering a stored message shows its context and cost on its action row (`messageDetails`)"
   - Port: web.agel:484-494 render-status-line shows cwd, ↑↓RW, CH%, cost with an always-on '(sub)', and a plain context bar with no thresholds or tooltip. A search for git branch/abbrev-ref/messageDetails/text-warning in web.agel finds nothing.
 
@@ -457,10 +457,10 @@ Large gaps first:
 
 ## system
 
-- **medium**: The Agent Lanes timeline is flat. Missing: parent/child lane hierarchy, spawn lines, message links between lanes, call ticks (failed ones red), and blocks that open their calls and trace tree. The event stream has no per-row trace tree, no conversation filter and no paging past the newest 300.
+- **closed** (medium): The Agent Lanes timeline is flat. Missing: parent/child lane hierarchy, spawn lines, message links between lanes, call ticks (failed ones red), and blocks that open their calls and trace tree. The event stream has no per-row trace tree, no conversation filter and no paging past the newest 300. Now `extensions/system.agel`: lanes form a tree under the conversation that started them with a dotted guide, a dotted line from the spawning call to the child's first block (fainter when inferred), message links on hover, a fold past three finished children remembered in the browser, runs split at 20 s of quiet with a tick per call (failed ones red); a run opens its calls and a call its trace tree. The stream filters by conversation, opens a row's tree and pages back through the whole journal (`tests/system.sh`; lines, hover and zoom looked at in a browser). A call's start is the entry before it in its conversation, since the port has no separate call trace; UI actions and services are records, not timed calls.
   - README: "Lanes form a tree: children indented under the lane that started them, with a dotted guide"
   - Port: In web.agel:797-820, render-timeline always emits data-depth="0" and run spans only, with no calls or links. render-agent-activity takes the newest 300 events. There is no tree/trace view.
-- **small**: Agents can't read the stream through an action (stream/lanes/tree with filters and cursors), and the polls counter is missing.
+- **closed** (small): Agents can't read the stream through an action (stream/lanes/tree with filters and cursors), and the polls counter is missing. Now the `action` tool (`extensions/actions.agel`) calls `system/stream` (filters, before/after cursors, limit 1–500), `lanes`, `tree` and `polls`; `polls` counts requests repeated within a minute since the server started (`tests/system.sh`).
   - README: "agents can call it with `tools.action({extension: 'system', action: 'stream', args: …})`"
   - Port: There is no stream/lanes/tree action in server.agel or the extensions. The System surface is server-rendered HTML only (web.agel render-agent-activity).
 
@@ -475,7 +475,7 @@ Large gaps first:
 
 ## tasks
 
-- **medium**: The Tasks tab lacks the meaning-based groups: Messages (Delivering to, Waiting on, Delivered), Landing, Scheduled (automations and retries with wake times), the Background fold, and Recent (the last 20 finished calls with durations and ×N folding). Rows have no raw-kind hover, and the composer has no open-messages count.
+- **closed** (medium): The Tasks tab lacks the meaning-based groups: Messages (Delivering to, Waiting on, Delivered), Landing, Scheduled (automations and retries with wake times), the Background fold, and Recent (the last 20 finished calls with durations and ×N folding). Rows have no raw-kind hover, and the composer has no open-messages count. Now the tab groups Running (a tree: conversation, turn or tool, the subagents it owns), Messages (Delivering to, Waiting on, Waiting on subagent, Delivered to), Landing, Scheduled (automations and watchdog retries with when they wake), Background (folded; past ten minutes it stays out) and Recent (the last 20 finished calls, successes of a name folded ×N); rows show the raw kind on hover, and the composer line counts what the conversation waits for, owes and is still delivering, with a list (`tests/tasks.sh`). Background rows are named by their program, as the port's jobs carry no kind.
   - README: "grouped by what the work means rather than who owns it"
   - Port: extensions/tasks.agel (23 lines) lists only in-flight conversations with the current op and each conversation's plan. A search for Delivering/'Waiting on'/recent calls finds nothing. The landing queue shows only as a 'N landing' status chip (web.agel:1020).
 
@@ -484,16 +484,16 @@ Large gaps first:
 - **closed** (large): The test tool does not refuse non-test commands. It has no wait option, its runs do not survive a restart, and it writes no log file under <home>/tester/. Results do not pick out failing test lines (up to 20), and there is no 10-minute idle timeout (tester.idleTimeout). Now extensions/tester.agel refuses non-test and compound commands with what to do instead, keeps runs in the journal with a log at <home>/tester/run-N.log, reruns unfinished runs after a web restart, delivers the result once per waiting conversation (steering a busy one) with up to 20 failing lines, supports (test cmd #t) waiting until the end or a steer, and stops a run silent for tester.idleTimeout (600 s) (`tests/tester.sh`).
   - README: "A restart reruns the command; each waiting conversation still gets the result exactly once."
   - Port: extensions/tester.agel (21 lines): one deftool "test" that start-jobs any /bin/sh -c command and keeps runs in an in-memory *test-runs* dict. The result is the tail of the output (6000 characters) and the exit code. No 'wait', no log path, no idle timeout. rg 'idleTimeout|tester\.': none.
-- **partial** (medium): Identical requests are not joined. Passing results are not reused by working-tree snapshot, command and Node version (no tester.cache, no tester.select affected-tests reuse). bash does not refuse test commands without testReason, and there is no overrides log or action. Now identical requests join the running one, passes are reused by working-tree snapshot, command and Node version (and only cached when the tree did not change during the run), and bash refuses test commands without a "testReason: ..." argument, keeping each override (last 200) (`tests/tester.sh`). Not in: tester.select affected-test reuse, the overrides action.
+- **closed**: Identical requests are not joined. Passing results are not reused by working-tree snapshot, command and Node version (no tester.cache, no tester.select affected-tests reuse). bash does not refuse test commands without testReason, and there is no overrides log or action. Now identical requests join the running one, passes are reused by working-tree snapshot, command and Node version (and only cached when the tree did not change during the run), and bash refuses test commands without a "testReason: ..." argument, keeping each override (last 200) (`tests/tester.sh`). `tester.select` now reuses a pass on an earlier tree when the selector names no whole suite and no test files, says why when it cannot, and the `tester/overrides` action lists the overrides, newest first (`tests/tester.sh`).
   - README: "The tester wraps `bash`: a command that runs tests is refused unless the call passes `testReason`."
   - Port: rg -i 'testReason|tester.select|tester.cache|overrides' over *.agel: no hits. tester.agel has no cache, no key and no bash wrapper.
 
 ## todos
 
-- **small**: @ultimate isn't told when the open to-do list changes: no todos.note before its next run. The todo tool lacks 'update' and an 'owner' argument, isn't restricted to @ultimate, and has no 300-character limit or keep-50-done retention.
+- **closed** (small): @ultimate isn't told when the open to-do list changes: no todos.note before its next run. The todo tool lacks 'update' and an 'owner' argument, isn't restricted to @ultimate, and has no 300-character limit or keep-50-done retention. Now the tool takes an owner and `update`, answers only @ultimate, refuses text over 300 characters and keeps the newest 50 done; a hidden to-do note goes in with @ultimate's next input when the open list changed (`tests/inbox.sh`).
   - README: "Whenever the open list changed since @ultimate last heard it, the input that starts its next run goes in after a `todos.note` entry"
   - Port: ext.agel:159-168 todo supports add/done/list only, owner = calling conversation. It is deftool #f with no grant. rg for todos.note or similar injection found nothing; (todos) is only read by the tool, the panel and dream.
-- **small**: The To-dos panel has no 'Inbox · N' row for waiting questions, and done to-dos aren't folded away.
+- **closed** (small): The To-dos panel has no 'Inbox · N' row for waiting questions, and done to-dos aren't folded away. Now the panel leads with an amber `Inbox · N` row while questions wait, and done to-dos fold (`tests/inbox.sh`).
   - README: "one amber `Inbox · N` row while questions wait on the user ... and the done ones folded away"
   - Port: web.agel:928-938 render-todos shows an add field, 'Yours' and '@ultimate's' lists with done items inline. The Inbox · N row exists only in the sidebar (web.agel:180).
 
@@ -598,3 +598,27 @@ What the original added after the audited version (its HEAD a67c6034), in this a
 - **closed** (small): **models**: Opus 5.6 and Sonnet 5.6 are listed with the original's prices and are what `opus` and `sonnet` mean for prices, context and the Claude API; GPT-6.3 Astra and GPT-6.2 Sol join the ChatGPT list. The `chat` family stays while the side chat does.
 - **closed** (small): **fast**: a model family can be fast (its editor's Fast mode), for the agents on it only (`tests/models.sh`).
 - **partial** (small): **keep-warm**: pings go 54 minutes after an answer and each is a line in Activity, a failed one an error line (`tests/keep-warm.sh` covers the ping itself). Not in: Pi's cost formula, whose source was not at hand, so a ping is sent at any context size; the chip, its popover and the pings for every waiting conversation stay, since the port has them on purpose.
+## v2: web surfaces
+
+The original at a67c6034 against the port. The numbers above do not count these.
+
+- **closed** (large): one goal ledger for every conversation. `goal` takes start, criteria, task, decide, met, failed, finish and show for any agent (pause, resume and propose for @ultimate's hands-off goal); a goal holds criteria, tasks with state, verdict and linked child, and decisions; a child reads its coordinator's with show and cannot edit it; the note goes in with an input when it would read differently or after a compaction. The coordinator's and @ultimate's definitions use it. `tests/goal.sh`. The `plan` tool stays beside it, on purpose. Not in: decision images.
+- **closed** (small): one goal pill above the composer, "Goal N · met/total · text" or "Hands-off", opening criteria, tasks and the latest decisions. `tests/goal.sh`. The plan pill still shows beside it when a conversation has a plan.
+- **closed** (medium): to-dos, notices and failed runs are Inbox items beside questions, with the filter For you, Questions, To-dos, an add field with an owner, and Done or Dismiss in the reading pane. A watchdog report files a failure. `tests/inbox.sh` covers to-dos and the filter, `tests/pause-held.sh` a failed run; a notice shares that code and has no check of its own. The To-dos tab stays, on purpose.
+- **closed** (medium): history under the open work: answered questions with their answers, completed to-dos, dismissed items, read-only. `tests/inbox.sh`.
+- **partial** (small): `inbox/add` takes an idempotency key (`tests/pause-held.sh`). Not in: a to-do that starts a thread, as threads are another area.
+- **closed** (small, messages): a dismissed card opens again from the history and its later answer goes to the same asker. `tests/inbox.sh`.
+- **partial** (medium): a Diff tab on a branch with a worktree: working and landed ranges, +N −M on the tab, code, tests and Markdown groups, before and after images, comments kept as drafts and sent as one review, the first three files under the branch's sidebar row. `tests/diff.sh`. Not in: the image viewer that steps between the two pictures (they open in a new tab), type changes and symlinks named as such.
+- **partial** (medium): the compact transcript folds tool calls in every conversation and names the active step; a line from the summary model runs under the work while someone watches, scrubbed of credentials; both have a switch in the palette. `tests/diff.sh`. Not in: one fold across a whole run (each reply has its own), the model's own thinking summaries, the switches in a Settings page.
+- **closed** (medium): an automation can show a bar above the subscriber's composer instead of waking it, with buttons that send text; one per automation, × clears it. `tests/sidebar.sh`.
+- **closed** (medium): the built-ins `compaction-nudge` (40%, once per crossing), `cleanup` (every 14 days) and `night-watch` (every 30 minutes, created paused). `tests/sidebar.sh`. The percent is of the transcript budget that triggers the port's compaction, not of the model's window. The dream automations stay.
+- **partial** (small): the Automations tab has a row per automation with a dialog (trigger, what a fire sends, the last ten fires, who set it up, Run now, Delete), and the header's timer counts what wakes the conversation. `tests/sidebar.sh`. Settings automations keep their old cards.
+- **kept** (large): the original's automations only wake. The port keeps scripts, prompt runs, subscribe, log and the rest.
+- **partial** (medium): the agent (family, model, thinking) sits in the conversation header and opens the breakdown, whose rows expand to the full text of each section, tool and skill. `tests/sidebar.sh`. The old bar with its baseline stays below it.
+- **closed** (small): a compaction draws a card with its trigger, tokens before and after, and the summary, and a pending card while it runs. `tests/sidebar.sh` (the pending card has no check). What changed in the prompt shows as the port's own Reloaded marker, not on the card.
+- **closed** (small, system): dragging across the lanes zooms to that range and freezes it; a chip or a preset clears it. The drag was looked at in a browser; no automatic check.
+- **partial** (small, system): `system/abortTask` stops what a conversation runs. The port has no task ids, so background jobs cannot be aborted.
+- **closed** (small, status-line): the rate covers ten seconds with a sparkline of 30 readings; the connection shows the build and the recent builds on hover. `tests/tasks.sh` checks the window; the sparkline has no check.
+- **closed** (small, pause): the chip names the provider, the model and the conversation. `tests/pause-held.sh`.
+- **closed** (small, tester): `cd <checkout> && ` in front of a test command runs it in that checkout. No check of its own yet.
+- **not done**: Shortcuts under a Settings page (that page is another area); they stay in System and in their dialog.

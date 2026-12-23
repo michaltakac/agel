@@ -19,6 +19,7 @@ icons.agel
 web.agel
 diffs.agel
 server.agel
+extensions/actions.agel
 extensions/models.agel
 extensions/manager.agel
 extensions/pause.agel
@@ -41,10 +42,13 @@ extensions/dictation.agel
 extensions/share.agel
 extensions/shortcuts.agel
 extensions/compaction.agel
-extensions/recall.agel
 extensions/watchdog.agel
 extensions/activity.agel
 extensions/automations.agel
+extensions/system.agel
+extensions/status-line.agel
+extensions/inbox.agel
+extensions/recall.agel
 extensions/plan.agel
 extensions/debug.agel
 extensions/mcp.agel
@@ -99,6 +103,9 @@ extensions/messages.agel
 extensions/stale-refs.agel
 extensions/self.agel
 extensions/row-menu.agel
+extensions/sidebar.agel
+extensions/diff.agel
+extensions/compact-transcript.agel
 extensions/catchup.agel
 extensions/build-note.agel
 extensions/programs.agel

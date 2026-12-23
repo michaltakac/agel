@@ -1,0 +1,171 @@
+; diff: the right panel's Diff tab, as the original's: a branch
+; conversation's changes against its target, file by file, in plain lines.
+; Working: the worktree against its merge base with the target, commits,
+; uncommitted and untracked files together. Landed: once the worktree is
+; gone, or its own diff is empty, the range of its latest landing. The tab is
+; there only for a conversation that has or had a worktree and shows its
+; +N −M. Files are grouped into code, tests and Markdown and fold; images
+; show before and after. While the branch works a line takes a comment;
+; drafts are kept per branch and sent to it as one review.
+(defextension "diff" "The Diff tab: a branch's changes against its target, with comments sent to it as one review." #t)
+
+(def diff-ws (fn (c) (if (if c (conv-exists? c) #f) (conv-field c 'workspace) nil)))
+(def diff-flags (list "--no-color" "--no-ext-diff" "-M" "--src-prefix=a/" "--dst-prefix=b/" "-U3"))
+(def diff-files (fn (text)
+  (if (= (text/trim text) "") nil
+      (car (cap-files (map-list (fn (chunk) (let ((f (parse-diff-file chunk)) (l (first-line chunk)))
+                                              (if (get f 'binary) (assoc f 'name (let ((at (text/find l " b/" 0))) (if at (text-slice l (+ at 3) (size l)) l))) f)))
+                                (cdr (text/split (cat "\n" text) "\ndiff --git "))))))))
+(def landing-of (fn (c) (let ((subs (filter (fn (s) (= (get s 'conv) c)) (landed-subs-in-order)))) (if (empty? subs) nil (landing-facts (last subs))))))
+; (dict 'state 'target 'base 'head 'files 'dir), or nil. Read again when the
+; journal moved (a tool result, a commit, a run's start or end), at most
+; every two seconds.
+(def *diff-cache* (dict))
+(def branch-diff (fn (c)
+  (let ((ws (diff-ws c)) (hit (get-or *diff-cache* c nil)))
+    (if (nil? ws) nil
+        (if (if hit (if (= (car hit) *seq*) #t (< (- (clock/ms) (third hit)) 2000)) #f) (second hit)
+            (let ((v (with-handler (* p) nil (branch-diff-now c ws)))) (def *diff-cache* (assoc *diff-cache* c (list *seq* v (clock/ms)))) v))))))
+(def branch-diff-now (fn (c ws)
+  (let ((working (if (fs/dir? (get ws 'dir))
+                     (let ((base (text/trim (git-text (list "merge-base" (or2 (get ws 'target) (get ws 'base)) "HEAD") (get ws 'dir)))))
+                       (let ((from (if (= base "") (get ws 'base) base)))
+                         (dict 'state "working" 'target (get ws 'target) 'base from 'dir (get ws 'dir)
+                               'files (diff-files (cat (git-text (append (cons "diff" diff-flags) (list from)) (get ws 'dir)) (untracked-diff (get ws 'dir)))))))
+                     nil)))
+    (if (if working (not (empty? (get working 'files))) #f) working
+        (let ((landing (landing-of c)))
+          (if landing (dict 'state "landed" 'target (get ws 'target) 'base (second landing) 'head (car landing) 'dir *project*
+                            'files (diff-files (git-text (append (cons "diff" diff-flags) (list (second landing) (car landing))) *project*)))
+              working))))))
+(def files-total (fn (fs key) (sum (map-list (fn (f) (get f key)) fs))))
+(def diff-counts (fn (fs) (str (list "<span class=\"text-diff-add\">+" (files-total fs 'adds) "</span> <span class=\"text-diff-del\">−" (files-total fs 'dels) "</span>"))))
+(def diff-label (fn (page)
+  (let ((c (get page 'view)))
+    (if (nil? (diff-ws c)) nil
+        (let ((d (branch-diff c))) (if (if d (not (empty? (get d 'files))) #f) (str (list "Diff <span data-diff-pill class=\"ml-1 text-[10px]\">" (diff-counts (get d 'files)) "</span>")) "Diff"))))))
+
+; ---- groups
+
+(def diff-group (fn (path)
+  (let ((p (lower-ascii path)))
+    (if (any? (fn (x) (ends-with? p x)) (list ".md" ".mdx" ".markdown")) "Markdown"
+        (if (if (any? (fn (d) (if (starts-with? p d) #t (contains? p (cat "/" d)))) (list "test/" "tests/" "__tests__/" "e2e/")) #t (if (contains? (basename p) ".test.") #t (contains? (basename p) ".spec."))) "Tests" "Code")))))
+
+; ---- comments
+
+(defrecord 'diff-open (fn (args) (put-in 'diff-open (car args) (second args))))
+(defrecord 'diff-drafts (fn (args) (put-in 'diff-drafts (car args) (second args))))
+(def diff-drafts (fn (c) (or2 (get (map-of 'diff-drafts) c) nil)))
+(def diff-open? (fn (c path) (member? path (or2 (get (map-of 'diff-open) c) nil))))
+(def draft-html (fn (c d)
+  (str (list "<div class=\"df-note\" data-diff-draft><p class=\"whitespace-pre-wrap\">" (e (fifth d)) "</p><span class=\"flex gap-2 text-muted-foreground\"><button type=\"button\" data-post=\"/api/diff-write\" data-arg-conversation=\"" c "\"" (attr "data-arg-path" (car d)) " data-arg-side=\"" (second d) "\" data-arg-line=\"" (third d) "\">Edit</button><button type=\"button\" data-post=\"/api/diff-delete\" data-arg-conversation=\"" c "\"" (attr "data-arg-path" (car d)) " data-arg-side=\"" (second d) "\" data-arg-line=\"" (third d) "\">Delete</button></span></div>"))))
+(def draft-form (fn (c path side line quote old)
+  (str (list "<form class=\"df-note\" data-form=\"/api/diff-comment\" data-enter-submits data-arg-conversation=\"" c "\"" (attr "data-arg-path" path) " data-arg-side=\"" side "\" data-arg-line=\"" line "\"" (attr "data-arg-quote" quote) "><textarea id=\"df-text\" name=\"text\" rows=\"2\" maxlength=\"4000\" autofocus placeholder=\"What should change here?\" aria-label=\"Comment on line " line "\">" (e (or2 old "")) "</textarea><span class=\"flex justify-end gap-2\"><button type=\"button\" data-post=\"/api/diff-write\">Cancel</button><button class=\"text-brand\">Comment</button></span></form>"))))
+(def diff-line (fn (c f r drafts writing live)
+  (if (= (get r 'kind) 'sep) (say (list "<div class=\"df-sep\">⋯ " (get r 'lines) " unchanged</div>"))
+      (let ((kind (get r 'kind)) (path (get f 'name)))
+        (let ((side (if (= kind 'del) "old" "new")) (line (if (= kind 'del) (get r 'old) (get r 'new))) (sign (if (= kind 'add) "+" (if (= kind 'del) "−" " "))))
+          (let ((mine (filter (fn (d) (if (= (car d) path) (if (= (second d) side) (= (third d) line) #f) #f)) drafts)) (here (= writing (list path side line))))
+            (str (list "<div class=\"df-line df-" kind "\"><span class=\"df-no\">" (or2 (get r 'old) "") "</span><span class=\"df-no\">" (or2 (get r 'new) "") "</span>"
+                       (if live (str (list "<button type=\"button\" class=\"df-sign\" aria-label=\"Comment on line " line "\" data-post=\"/api/diff-write\" data-arg-conversation=\"" c "\"" (attr "data-arg-path" path) " data-arg-side=\"" side "\" data-arg-line=\"" line "\"><span>" sign "</span></button>")) (str (list "<span class=\"df-sign\">" sign "</span>")))
+                       "<code>" (e (get r 'text)) "</code></div>"
+                       (if here (draft-form c path side line (cut (get r 'text) 2000) (if (empty? mine) nil (fifth (car mine)))) (str (map-list (fn (d) (draft-html c d)) mine)))))))))))
+
+; ---- images: the picture before and after
+
+(def diff-image-types (dict "png" "image/png" "jpg" "image/jpeg" "jpeg" "image/jpeg" "gif" "image/gif" "webp" "image/webp" "avif" "image/avif" "bmp" "image/bmp" "ico" "image/x-icon"))
+(def diff-image-type (fn (path) (get diff-image-types (lower-ascii (last (text/split path "."))))))
+(def *diff-images* (dict))
+; rev nil: the file in the checkout. At most 5 MB, as a data URL.
+(def image-url (fn (dir path rev)
+  (let ((key (list dir path rev (if rev nil *seq*))))
+    (if (has-key? *diff-images* key) (get *diff-images* key)
+        (let ((run (proc/run (if rev (list "sh" "-c" "[ \"$(git cat-file -s \"$1:$2\")\" -le 5242880 ] && git show \"$1:$2\" | base64 | tr -d '\\n'" "sh" rev path)
+                                 (list "sh" "-c" "[ \"$(wc -c < \"$1\")\" -le 5242880 ] && base64 < \"$1\" | tr -d '\\n'" "sh" path)) dir nil 10000)))
+          (let ((v (if (if (= (get run 'code) 0) (not (= (get run 'out) "")) #f) (str (list "data:" (diff-image-type path) ";base64," (get run 'out))) nil)))
+            (def *diff-images* (assoc (if (< 20 (count (map-keys *diff-images*))) (dict) *diff-images*) key v)) v))))))
+(def image-pair (fn (d f)
+  (let ((old (if (= (get f 'type) "new") nil (image-url (get d 'dir) (or2 (get f 'prev) (get f 'name)) (get d 'base)))) (new (if (= (get f 'type) "deleted") nil (image-url (get d 'dir) (get f 'name) (get-or d 'head nil)))))
+    (let ((pic (fn (url label) (if url (str (list "<figure><a href=\"" url "\" target=\"_blank\"><img alt=\"" (e (get f 'name)) " " label "\" src=\"" url "\"></a><figcaption>" label "</figcaption></figure>")) ""))))
+      (str (list "<div class=\"df-images\" data-diff-image>" (pic old "before") (pic new (if old "after" "added")) "</div>"))))))
+
+; ---- the tab
+
+(def diff-file-html (fn (c d f drafts writing)
+  (let ((path (get f 'name)) (open (diff-open? c (get f 'name))) (live (= (get d 'state) "working")))
+    (str (list "<section class=\"df-file\" data-diff-file=\"" (e path) "\"><button type=\"button\" class=\"df-head\" data-post=\"/api/diff-fold\" data-arg-conversation=\"" c "\"" (attr "data-arg-path" path) " aria-expanded=\"" (if open "true" "false") "\"" (attr "title" path) ">" (icon "chevron-right" (cat "size-3 shrink-0 transition-transform" (if open " rotate-90" "")))
+               "<span class=\"min-w-0 flex-1 truncate\">" (if (= (file-dir path) "") "" (str (list "<span class=\"text-muted-foreground\">" (e (file-dir path)) "/</span>"))) (e (basename path)) "</span>" (if (= (get f 'type) "new") "<span class=\"text-diff-add\">new</span>" (if (= (get f 'type) "deleted") "<span class=\"text-diff-del\">deleted</span>" ""))
+               (if (get f 'binary) "<span class=\"text-muted-foreground\">bin</span>" (counts-html (get f 'adds) (get f 'dels))) "</button>"
+               (if (not open) ""
+                   (if (if (diff-image-type path) #t #f) (image-pair d f)
+                   (if (get f 'binary) "<p class=\"df-quiet\">Binary file</p>"
+                   (if (get f 'too-large) "<p class=\"df-quiet\">Too large to show here</p>"
+                   (if (empty? (get f 'hunks)) "<p class=\"df-quiet\">Renamed without changes</p>"
+                       (str (list "<div class=\"df-lines\">" (str (map-list (fn (r) (diff-line c f r drafts writing live)) (diff-rows (get f 'hunks)))) "</div>")))))))
+               "</section>")))))
+(def review-form (fn (c drafts)
+  (str (list "<form class=\"df-note\" data-form=\"/api/diff-send\" data-arg-conversation=\"" c "\" data-diff-review><b>Review · " (count drafts) " comment" (if (= (count drafts) 1) "" "s") "</b>"
+             (str (map-list (fn (i) (let ((d (nth drafts i))) (str (list "<label><span class=\"mono\">" (e (car d)) ":" (third d) "</span><span class=\"df-quote\">" (e (fourth d)) "</span><textarea name=\"c" i "\" id=\"df-c" i "\" rows=\"2\" maxlength=\"4000\">" (e (fifth d)) "</textarea></label>")))) (range 0 (count drafts))))
+             "<textarea name=\"note\" id=\"df-note\" rows=\"2\" maxlength=\"4000\" placeholder=\"An overall note (optional)\"></textarea><span class=\"flex justify-end gap-2\"><button type=\"button\" data-post=\"/api/diff-review\">Close</button><button class=\"btn primary\">Send review</button></span></form>"))))
+(defpanel "diff" diff-label (fn (page)
+  (let ((c (get page 'view)))
+    (let ((d (branch-diff c)) (drafts (diff-drafts c)))
+      (if (nil? d) "<p class=\"df-quiet\">This branch ended without landing; its worktree is gone.</p>"
+          (let ((files (get d 'files)))
+            (str (list "<div data-diff=\"" (get d 'state) "\"><div class=\"df-top\"><span class=\"min-w-0 truncate\">" (if (= (get d 'state) "landed") "landed on " "against ") (e (or2 (get d 'target) "")) " @ " (e (cut (or2 (get d 'base) "") 7)) (if (get-or d 'head nil) (cat "…" (e (cut (get d 'head) 7))) "") "</span><span class=\"ml-auto shrink-0\">" (diff-counts files) " · " (count files) " file" (if (= (count files) 1) "" "s") "</span></div>"
+                       (if (if (empty? drafts) #t (not (= (get d 'state) "working"))) ""
+                           (if (get page 'diff-reviewing) (review-form c drafts)
+                               (str (list "<div class=\"df-top\"><span>" (count drafts) " comment" (if (= (count drafts) 1) "" "s") "</span><button type=\"button\" class=\"ml-auto text-brand\" data-post=\"/api/diff-review\" data-arg-open=\"1\">Send review</button></div>"))))
+                       (if (empty? files) "<p class=\"df-quiet\">No changes yet.</p>"
+                           (str (map-list (fn (g) (let ((mine (filter (fn (f) (= (diff-group (get f 'name)) g)) files)))
+                                                    (if (empty? mine) "" (str (list "<h4 data-diff-group=\"" g "\">" g " <span class=\"float-right\">" (diff-counts mine) "</span></h4>" (str (map-list (fn (f) (diff-file-html c d f drafts (get page 'diff-writing))) mine)))))))
+                                          (list "Code" "Tests" "Markdown"))))
+                       "</div>"))))))))
+(defaction "diff-fold" (fn (body page)
+  (let ((c (arg-int body "conversation")) (path (text-of (arg body "path"))))
+    (let ((open (or2 (get (map-of 'diff-open) c) nil))) (commit (list 'diff-open c (if (member? path open) (remove-value path open) (append open (list path)))))))))
+(defaction "diff-show" (fn (body page)
+  (let ((c (arg-int body "conversation")) (path (text-of (arg body "path"))))
+    (if (diff-open? c path) nil (commit (list 'diff-open c (append (or2 (get (map-of 'diff-open) c) nil) (list path)))))
+    (set-page page 'panel "diff"))))
+(defaction "diff-write" (fn (body page) (set-page page 'diff-writing (if (arg body "path") (list (text-of (arg body "path")) (text-of (arg body "side")) (arg-int body "line")) nil))))
+(def same-line? (fn (d path side line) (if (= (car d) path) (if (= (second d) side) (= (third d) line) #f) #f)))
+(def without-draft (fn (c body) (filter (fn (d) (not (same-line? d (text-of (arg body "path")) (text-of (arg body "side")) (arg-int body "line")))) (diff-drafts c))))
+(defaction "diff-delete" (fn (body page) (let ((c (arg-int body "conversation"))) (commit (list 'diff-drafts c (without-draft c body))))))
+(defaction "diff-comment" (fn (body page)
+  (let ((c (arg-int body "conversation")) (text (text/trim (text-of (or2 (arg body "text") "")))))
+    (if (= text "") nil
+        (if (< 49 (count (without-draft c body))) (toast-level! "warning" "At most 50 comments per review")
+            (commit (list 'diff-drafts c (append (without-draft c body) (list (list (text-of (arg body "path")) (text-of (arg body "side")) (arg-int body "line") (text-of (or2 (arg body "quote") "")) (cut text 4000))))))))
+    (set-page page 'diff-writing nil))))
+(defaction "diff-review" (fn (body page) (set-page page 'diff-reviewing (some? (arg body "open")))))
+(defaction "diff-send" (fn (body page)
+  (let ((c (arg-int body "conversation")))
+    (let ((ds (diff-drafts c)))
+      (let ((kept (filter (fn (x) (not (= (second x) ""))) (map-list (fn (i) (list (nth ds i) (text/trim (text-of (or2 (arg body (say (list "c" i))) (fifth (nth ds i))))))) (range 0 (count ds))))))
+        (if (empty? kept) nil
+            (begin (submit! c (review-text (say (list "#" c " against " (get (diff-ws c) 'target)))
+                                           (map-list (fn (x) (let ((d (car x))) (dict 'file (car d) 'start (third d) 'end (third d) 'side (second d) 'excerpt (fourth d) 'text (second x)))) kept)
+                                           (text/trim (text-of (or2 (arg body "note") "")))) "steer")
+                   (commit (list 'diff-drafts c nil)) (set-page page 'diff-reviewing #f))))))))
+(defcommand "Work" "Show the branch's diff" "post:/api/panel?tab=diff" "")
+
+;; the shown branch's row lists its first three changed files while it works
+(def diff-row-files (fn (c page)
+  (if (if (= (get page 'view) c) (some? (diff-ws c)) #f)
+      (let ((d (branch-diff c)))
+        (if (if d (= (get d 'state) "working") #f)
+            (let ((fs (get d 'files)))
+              (str (list (str (map-list (fn (f) (str (list "<button type=\"button\" data-post=\"/api/diff-show\" data-arg-conversation=\"" c "\"" (attr "data-arg-path" (get f 'name)) " data-row-file class=\"flex w-full min-w-0 items-center gap-2 py-0.5 pl-[30px] pr-2 text-left font-mono text-[10px] text-muted-foreground hover:text-foreground\"><span class=\"min-w-0 flex-1 truncate\">" (e (get f 'name)) "</span>" (counts-html (get f 'adds) (get f 'dels)) "</button>"))) (take fs 3)))
+                         (if (< 3 (count fs)) (say (list "<span class=\"block pl-[30px] font-mono text-[10px] text-muted-foreground/60\">+" (- (count fs) 3) " more</span>")) ""))))
+            ""))
+      "")))
+(defcss ".df-top{display:flex;gap:8px;padding:2px 0 8px;font:11px var(--font-mono);color:var(--muted-foreground)}.df-quiet{padding:8px 2px;font-size:12px;color:var(--muted-foreground)}
+.df-file{border:1px solid var(--border);border-radius:6px;margin:4px 0;overflow:hidden}.df-head{display:flex;width:100%;align-items:center;gap:6px;padding:5px 8px;font:11.5px var(--font-mono);text-align:left}.df-head:hover{background:var(--accent)}
+.df-lines{overflow-x:auto;border-top:1px solid var(--border);font:11px/1.6 var(--font-mono)}.df-line{display:flex;min-width:max-content}.df-line code{padding-right:12px;white-space:pre}.df-no{flex:none;width:30px;padding-right:6px;text-align:right;color:color-mix(in oklab,var(--muted-foreground) 70%,transparent);user-select:none}
+.df-sign{flex:none;width:18px;text-align:center;font:inherit;color:var(--muted-foreground)}button.df-sign:hover span,button.df-sign:focus-visible span{display:none}button.df-sign:hover::after,button.df-sign:focus-visible::after{content:'✎';color:var(--brand)}
+.df-add{background:color-mix(in oklab,var(--diff-add) 13%,transparent)}.df-del{background:color-mix(in oklab,var(--diff-del) 13%,transparent)}.df-sep{padding:1px 8px;background:var(--muted);color:var(--muted-foreground)}
+.df-note{position:sticky;left:0;display:grid;gap:6px;max-width:320px;margin:4px 8px;padding:6px 8px;border:1px solid var(--border);border-left:2px solid var(--brand);border-radius:6px;background:var(--card);font:12.5px var(--font-sans)}.df-note span{font-size:11px}
+.df-note textarea{width:100%;resize:vertical;border:1px solid var(--border);border-radius:5px;background:var(--background);padding:4px 6px}.df-note label{display:grid;gap:3px}.df-quote{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);color:var(--muted-foreground)}
+.df-images{display:flex;flex-wrap:wrap;gap:8px;padding:8px;border-top:1px solid var(--border)}.df-images figure{margin:0;flex:1 1 120px}.df-images img{max-width:100%;max-height:260px;border-radius:4px;background:repeating-conic-gradient(var(--muted) 0 25%,transparent 0 50%) 0 0/16px 16px}.df-images figcaption{font:10.5px var(--font-mono);color:var(--muted-foreground)}")

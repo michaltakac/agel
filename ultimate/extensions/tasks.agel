@@ -1,24 +1,147 @@
-; tasks: the live work graph in the right panel: what runs now, grouped
-; by conversation, with each conversation's plan beneath it.
-(defextension "tasks" "The live work in the right panel's Tasks tab, with each conversation's plan." #t)
+; tasks: the live work graph in the right panel, grouped by what the work
+; means, as the original's: Running (conversations with a turn as a tree:
+; turn or tool call, then the conversations it owns), Messages (delivering,
+; waiting on, delivered), Landing, Scheduled (automations and watchdog
+; retries, with when they wake), Background (folded; a chore past ten
+; minutes stays out) and Recent (the last 20 finished calls, a success
+; standing for the older successes of its name).
+(defextension "tasks" "The live work in the right panel's Tasks tab, grouped by what it means." #t)
 
+(def tk-long-ms 600000)
 (def op-label (fn (op)
-  (if (= (get op 'kind) 'model) "thinking"
-      (let ((n (get op 'name)))
-        (if (= n "bash") (cat "running " (clip (text-of (second (second (get op 'call)))) 60))
-            (if (= n "ask") "waiting on you" (if (= n "subagent") "waiting on a subagent" (or2 n "working"))))))))
+  (if (= (get op 'kind) 'model) "Turn"
+  (if (= (get op 'kind) 'ext) "Preparing the turn"
+  (if (= (get op 'name) "ask") "Waiting on you"
+      (text-of (or2 (get op 'name) "Tool call")))))))
+(def tk-op-detail (fn (op)
+  (if (get op 'call) (let ((args (cdr (second (get op 'call))))) (if (empty? args) "" (cut (tool-lead (get op 'name) args) 120))) "")))
+(def tk-gist (fn (t) (let ((s (text/replace-all (text/trim (strip-brief (strip-sender (text-of t)))) "\n" " "))) (if (< 90 (size s)) (cat (cut s 90) "…") s))))
 
+; ---- messages between conversations
+
+(def tk-sender (fn (line) (if (= (type-of line) 'string) (sys-ref-after line "[Message from #") nil)))
+(def tk-input-time (fn (c) (let ((x (find-first (fn (en) (member? (entry-role en) '(user report))) (conv-field c 'entries)))) (if x (entry-time (entry-id x)) nil))))
+(def tk-last-input (fn (c) (let ((x (find-first (fn (en) (member? (entry-role en) '(user report))) (conv-field c 'entries)))) (if x (tk-gist (car (entry-payload x))) ""))))
+; Messages queued behind the recipient's run.
+(def tk-delivering (fn ()
+  (flatten1 (map-list (fn (c) (filter some? (map-list (fn (q) (let ((from (if (= (type-of q) 'list) (tk-sender (second q)) nil)))
+                                                                (if from (dict 'kind "Delivering to" 'by from 'who c 'text (tk-gist (car q)) 'raw "queue-input") nil)))
+                                                      (or2 (conv-field c 'queued) nil))))
+                      (conv-ids)))))
+; Who waits for whose answer: a watcher that wakes when the target finishes.
+(def tk-waits (fn ()
+  (flatten1 (map-list (fn (c) (map-list (fn (w) (dict 'kind (if (= (conv-field c 'owner) (car w)) "Waiting on subagent" (if (second w) "Waiting on" "Watching until it finishes")) 'by (car w) 'who c 'text (tk-last-input c) 'at (tk-input-time c) 'raw "watch"))
+                                        (filter (fn (w) (conv-exists? (car w))) (or2 (conv-field c 'watchers) nil))))
+                      (filter (fn (c) (not (= (conv-field c 'status) 'concluded))) (conv-ids))))))
+; A subagent call in the foreground waits for its child, or each of them.
+(def tk-foreground (fn ()
+  (flatten1 (map-list (fn (c) (let ((op (get *inflight* c)))
+                                (map-list (fn (k) (dict 'kind "Waiting on subagent" 'by c 'who k 'text (tk-last-input k) 'at (tk-input-time k) 'raw "subagent"))
+                                          (append (if (get-or op 'child nil) (list (get op 'child)) nil) (map-list second (or2 (get-or op 'children nil) nil))))))
+                      (map-keys *inflight*)))))
+; One-way messages whose recipient still works on the run they reached.
+(def tk-delivered (fn ()
+  (let ((waits (map-list (fn (w) (list (get w 'by) (get w 'who))) (tk-waits))))
+    (flatten1 (map-list (fn (c)
+                          (if (busy? c)
+                              (let ((x (find-first (fn (en) (member? (entry-role en) '(user report))) (conv-field c 'entries))))
+                                (let ((from (if x (tk-sender (second (entry-payload x))) nil)))
+                                  (if (if from (not (member? (list from c) waits)) #f) (list (dict 'kind "Delivered to" 'by from 'who c 'text (tk-gist (car (entry-payload x))) 'at (entry-time (entry-id x)) 'raw "message")) nil)))
+                              nil))
+                        (conv-ids))))))
+(def tk-asks (fn () (map-list (fn (q) (dict 'kind "Waiting on" 'by (car q) 'who 'user 'text (get (car (third q)) 'q) 'at (asked-at (car q) (second q)) 'raw "ask")) (open-questions))))
+(def tk-messages (fn () (append (tk-delivering) (append (tk-asks) (append (tk-waits) (append (tk-foreground) (tk-delivered)))))))
+; What c waits for, owes and is still delivering: the composer's count.
+(def open-messages (fn (c)
+  (dict 'waiting (filter (fn (m) (= (get m 'by) c)) (append (tk-asks) (append (tk-waits) (tk-foreground))))
+        'owed (filter (fn (m) (= (get m 'who) c)) (append (tk-waits) (tk-foreground)))
+        'delivering (filter (fn (m) (= (get m 'by) c)) (tk-delivering)))))
+
+; ---- rows
+
+(def tk-icon (fn (state)
+  (if (= state 'running) "<span aria-label=\"running\" class=\"tk-spin inline-block size-2.5 shrink-0 rounded-full border border-brand border-t-transparent\"></span>"
+      (if (= state 'talk) (icon "message-square" "size-3 shrink-0 text-muted-foreground")
+          (if (= state 'blocked) "<span aria-label=\"blocked\" class=\"inline-block size-2.5 shrink-0 rounded-full bg-warning\"></span>"
+              "<span aria-label=\"pending\" class=\"inline-block size-2.5 shrink-0 rounded-full border border-dashed border-muted-foreground\"></span>")))))
+(def tk-address (fn (who) (if (= who 'user) "<span>you</span>" (if (if (= (type-of who) 'int) (conv-exists? who) #f)
+  (str (list "<a" (nav-attrs who) " class=\"min-w-0 truncate hover:underline\">" (if (= who *standing*) "@ultimate" (str (list (e (conv-title who)) " <span class=\"text-muted-foreground/60\">#" who "</span>"))) "</a>")) ""))))
+; (tk-row depth state label who by detail elapsed-ms wakes? warn? raw)
+(def tk-row (fn (depth state label who by detail ms wakes warn raw)
+  (str (list "<div class=\"flex min-w-0 items-center gap-1.5 py-1.5 pr-1 font-mono text-[11.5px]\" data-task" (attr "title" raw) " style=\"padding-left:" (* 14 depth) "px\">" (tk-icon state)
+             "<span class=\"min-w-0 flex-1\"><span class=\"flex min-w-0 items-center gap-1.5 overflow-hidden text-foreground/90\"><span class=\"shrink-0\">" (e label) "</span>"
+             (if who (str (list "<span class=\"flex min-w-0 font-sans text-[12px]\">" (tk-address who) "</span>")) "") "</span>"
+             (if (if by #t (not (= detail ""))) (str (list "<span class=\"flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground/70\">" (if by (str (list "<span class=\"max-w-[50%] shrink-0 truncate\">" (tk-address by) "</span>")) "") "<span class=\"min-w-0 truncate\">" (e detail) "</span></span>")) "")
+             "</span>" (if (nil? ms) "" (str (list "<span class=\"shrink-0 text-[10.5px] tabular-nums " (if (if warn (<= tk-long-ms ms) #f) "text-warning" "text-muted-foreground/70") "\">" (if wakes "in " "") (fmt-duration (max2 0 ms)) "</span>"))) "</div>"))))
+(def tk-message-row (fn (m now) (tk-row 0 (if (= (get m 'raw) "queue-input") 'pending 'talk) (get m 'kind) (get m 'who) (get m 'by) (get m 'text) (if (get-or m 'at nil) (- now (get m 'at)) nil) #f #f (cat (get m 'raw) (say (list " · from #" (get m 'by)))))))
+(def tk-section (fn (id title body n)
+  (if (= n 0) "" (str (list "<section data-task-group=\"" id "\"><h4 class=\"section-label\">" title " <span class=\"text-muted-foreground/60\">" n "</span></h4>" body "</section>")))))
+
+(def tk-running-ids (fn () (filter (fn (c) (if (= (conv-field c 'kind) 'root) #f (busy? c))) (sort-by (fn (x) x) (conv-ids)))))
+(def tk-conv-tree (fn (c ids depth now)
+  (let ((op (get *inflight* c)) (task (task-of-child c)) (feature (conv-field c 'sum-feature)))
+    (str (list "<div class=\"flex min-w-0 items-center gap-1.5 py-1 font-mono text-[11.5px]\" data-task-conversation=\"" c "\" style=\"padding-left:" (* 14 depth) "px\">" (tk-icon 'talk)
+               "<a" (nav-attrs c) " class=\"min-w-0 flex-1 truncate font-sans text-[12px] text-foreground/90 hover:underline\">" (e (if (= c *standing*) "@ultimate" (conv-title c))) "</a>"
+               (if task (str (list "<span class=\"shrink-0 rounded border border-border/70 px-1 text-[10px]\" title=\"" (e (get task "title")) "\">" (e (get task "key")) "</span>")) "")
+               (if (if (= depth 0) feature #f) (feature-tag feature) "") "<span class=\"shrink-0 text-[10.5px] text-muted-foreground/60\">#" c "</span></div>"
+               (if op (tk-row (+ depth 1) (if (= (get op 'name) "ask") 'pending 'running) (op-label op) nil nil (tk-op-detail op) (- (clock/ms) (get op 'started)) #f (not (= (get op 'name) "ask"))
+                              (str (list (text-of (get op 'kind)) (if (get op 'call) (cat " " (text-of (car (get op 'call)))) "") " · owned by #" c)))
+                   (tk-row (+ depth 1) 'pending (if (held?) "Held by Pause" "Next step") nil nil "" nil #f #f (say (list "ready · owned by #" c))))
+               (str (map-list (fn (k) (tk-conv-tree k ids (+ depth 1) now)) (filter (fn (k) (= (tk-parent-in k ids) c)) ids))))))))
+; The nearest running conversation above c, or nil.
+(def tk-parent-in (fn (c ids) (let ((p (sys-parent c))) (if (nil? p) nil (if (= (conv-field c 'kind) 'branch) nil (if (member? p ids) p (tk-parent-in p ids)))))))
+
+; ---- scheduled: enabled automations with a next time, and retries
+
+(def tk-scheduled (fn (now)
+  (append (map-list (fn (a) (list (get a "name") nil (get a "next"))) (filter (fn (a) (if (get a "enabled") (some? (get-or a "next" nil)) #f)) (if (ext-on? "automations") (autos) nil)))
+          (map-list (fn (c) (list "Retrying a failed run of" c (second (retry-of c)))) (filter (fn (c) (some? (second (retry-of c)))) (retry-convs))))))
+
+; ---- recent
+
+; (call times) for the last twenty
+(def tk-recent-rows (fn ()
+  (let ((all (take (sort-by (fn (k) (- 0 (get k 'end))) (flatten1 (map-list (fn (c) (if (= (conv-field c 'kind) 'root) nil (take (sys-calls c) 500))) (conv-ids)))) 500)))
+    (let ((counts (fold (fn (m k) (if (get k 'ok) (let ((n (get k 'name))) (assoc m n (+ 1 (get-or m n 0)))) m)) (dict) all)))
+      (let ((picked (fold (fn (acc k) (if (not (get k 'ok)) (list (car acc) (cons (list k 1) (second acc)))
+                                          (if (has-key? (car acc) (get k 'name)) acc
+                                              (list (assoc (car acc) (get k 'name) #t) (cons (list k (get counts (get k 'name))) (second acc))))))
+                          (list (dict) nil) all)))
+        (take (reverse (second picked)) 20))))))
+(def tk-recent-html (fn ()
+  (str (map-list (fn (x) (let ((k (car x)))
+                           (str (list "<li class=\"flex min-w-0 items-center gap-1.5 py-1 font-mono text-[11.5px]\" data-recent-call=\"" (e (get k 'id)) "\"" (attr "title" (or2 (get k 'error) (cat (text-of (get k 'kind)) (cat " " (get k 'name))))) ">"
+                                      "<span class=\"shrink-0 text-[10.5px] tabular-nums text-muted-foreground/70\">" (sys-clock (get k 'at)) "</span><span class=\"min-w-0 truncate " (if (get k 'ok) "text-foreground/90" "text-error") "\">" (e (get k 'name)) "</span>"
+                                      (if (< 1 (second x)) (say (list "<span class=\"shrink-0 text-muted-foreground/60\">×" (second x) "</span>")) "") "<span class=\"flex-1\"></span>"
+                                      "<a" (nav-attrs (get k 'conv)) " class=\"shrink-0 text-[10.5px] text-muted-foreground hover:text-foreground\">#" (get k 'conv) "</a>"
+                                      "<span class=\"w-12 shrink-0 text-right text-[10.5px] tabular-nums text-muted-foreground/70\">" (fmt-duration (get k 'ms)) "</span></li>"))))
+                 (tk-recent-rows)))))
+(defagentaction "tasks" "recent" ": the last 20 finished calls, newest first; a success stands for the older ones of its name (times)" (fn (ctx args)
+  (map-list (fn (x) (let ((k (car x))) (let ((o (dict "id" (get k 'id) "at" (iso-utc (get k 'at)) "ms" (get k 'ms) "kind" (text-of (get k 'kind)) "name" (get k 'name) "ok" (get k 'ok) "conversation" (get k 'conv))))
+                                         (let ((o2 (if (get k 'error) (assoc o "error" (get k 'error)) o))) (if (< 1 (second x)) (assoc o2 "times" (second x)) o2)))))
+            (tk-recent-rows))))
+
+; ---- the panel
+
+(def tk-fold (fn (key title n body)
+  (let ((open (choice key #f)))
+    (str (list "<section data-task-group=\"" (text-after key "tasks-") "\"><button type=\"button\" data-post=\"/api/tasks-fold\" data-arg-key=\"" key "\" aria-expanded=\"" (if open "true" "false") "\" class=\"flex w-full items-center gap-1.5 pt-3 pb-1 section-label hover:text-foreground\">"
+               (icon "chevron-right" (cat "size-3 transition-transform" (if open " rotate-90" ""))) title (if (nil? n) "" (say (list " <span class=\"text-muted-foreground/60\">" n "</span>"))) "</button>" (if open (body) "") "</section>")))))
+(defaction "tasks-fold" (fn (body page) (let ((key (text-of (arg body "key")))) (if (member? key '("tasks-recent" "tasks-background")) (choose! key (not (choice key #f))) nil))))
+
+(def tk-job-row (fn (job now) (tk-row 0 (if (< tk-long-ms (- now (get-or job 'at now))) 'blocked 'running) (basename (text-of (car (get-or job 'argv (list "process"))))) nil nil (cut (text/join (map-list text-of (take (cdr (get-or job 'argv (list ""))) 3)) " ") 80) (- now (get-or job 'at now)) #f #t (cat "background process · " (text-of (car (get-or job 'argv (list "process"))))))))
 (defpanel "tasks" "Tasks" (fn (page)
-  (let ((running (sort-by (fn (x) x) (map-keys *inflight*)))
-        (planned (filter (fn (c) (if (some? (conv-field c 'plan)) #t (some? (conv-field c 'ledger)))) (conv-ids))))
-    (if (if (empty? running) (empty? planned) #f) "<div class=\"muted\">Nothing is running.</div>"
-        (str (map-list (fn (c)
-                         (let ((op (get *inflight* c)) (plan (conv-field c 'plan)))
-                           (str (list "<div class=\"task\"><a" (nav-attrs c) "><b>#" c "</b> " (e (conv-title c)) "</a>"
-                                      (if op (str (list "<div class=\"muted\">● " (e (op-label op)) " · " (/ (- (clock/ms) (get op 'started)) 1000) " s</div>")) "")
-                                      (if (conv-field c 'ledger) (str (list "<ul class=\"plan\">" (str (map-list (fn (ep) (str (list "<li class=\"" (if (= (get ep "status") "done") "done" "") "\"><b>" (e (get ep "key")) "</b> " (e (get ep "title")) " · " (e (epic-progress ep)) "</li>"))) (get (conv-field c 'ledger) "epics"))) "</ul>")) "")
-                                      (if plan (str (list "<ul class=\"plan\">" (str (map-list (fn (t) (str (list "<li class=\"" (e (text-of (third t))) "\">" (e (text-of (second t))) "</li>"))) (second plan))) "</ul>")) "")
-                                      "</div>"))))
-                       (dedupe (append running planned))))))))
-(defcss ".task{padding:6px 0;border-bottom:1px solid var(--border)} ul.plan{margin:4px 0 0 16px;padding:0;font-size:12.5px} ul.plan li.done{text-decoration:line-through;color:var(--muted-foreground)} ul.plan li.doing{color:var(--brand)}")
+  (let ((now (clock/epoch-ms)) (ids (tk-running-ids)) (messages (tk-messages)) (queue (st 'queue)) (mono (clock/ms))
+        (planned (filter (fn (c) (if (some? (conv-field c 'plan)) #t #f)) (conv-ids))))
+    (let ((sched (tk-scheduled now)) (urgent (filter (fn (x) (< tk-long-ms (- mono (get-or x 'at mono)))) *jobs*)) (chores (filter (fn (x) (not (< tk-long-ms (- mono (get-or x 'at mono))))) *jobs*)))
+      (str (list "<div data-tasks>"
+                 (if (if (empty? ids) (if (empty? messages) (if (empty? queue) (empty? sched) #f) #f) #f) "<div class=\"muted\">Nothing is running.</div>" "")
+                 (tk-section "running" "Running" (str (map-list (fn (c) (tk-conv-tree c ids 0 now)) (filter (fn (c) (nil? (tk-parent-in c ids))) ids))) (count ids))
+                 (tk-section "messages" "Messages" (str (map-list (fn (m) (tk-message-row m now)) messages)) (count messages))
+                 (tk-section "landing" "Landing" (str (map-list (fn (id) (let ((s (get (st 'subs) id))) (tk-row 0 (if (= id (car queue)) 'running 'pending) (if (= id (car queue)) "Landing" "Queued to land") (get s 'conv) nil (say (list (cut (or2 (get s 'tip) "") 7) " → " (or2 (get s 'target) ""))) nil #f #f (say (list "submission #" id))))) queue)) (count queue))
+                 (tk-section "scheduled" "Scheduled" (str (map-list (fn (s) (tk-row 0 'pending (car s) (second s) nil (if (second s) "watchdog" "automation") (- (third s) now) #t #f (if (second s) "watchdog retry" "automation"))) sched)) (count sched))
+                 (tk-section "plans" "Plans" (str (map-list (fn (c) (str (list "<div class=\"task\"><a" (nav-attrs c) "><b>#" c "</b> " (e (conv-title c)) "</a><ul class=\"plan\">" (str (map-list (fn (t) (str (list "<li class=\"" (e (text-of (third t))) "\">" (e (text-of (second t))) "</li>"))) (second (conv-field c 'plan)))) "</ul></div>"))) planned)) (count planned))
+                 (if (empty? *jobs*) "" (cat (str (map-list (fn (x) (tk-job-row x mono)) urgent)) (tk-fold "tasks-background" "Background" (count chores) (fn () (str (map-list (fn (x) (tk-job-row x mono)) chores))))))
+                 (tk-fold "tasks-recent" "Recent" nil (fn () (str (list "<ul>" (tk-recent-html) "</ul>")))) "</div>"))))))
+(defcss ".tk-spin{animation:spin 1s linear infinite}@media (prefers-reduced-motion:reduce){.tk-spin{animation:none}}")
 (defcommand "Work" "Show running tasks" "post:/api/panel?tab=tasks" "")
