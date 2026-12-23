@@ -1,0 +1,10 @@
+; Scripted replies for update.sh: the summary model's lines, the agent's own
+; update calls, and @ultimate's answers to the upgrade and the merge.
+(summary
+  "- Faster start\n- Smaller journal")
+(ultimate
+  "Checking.\n```call\n(update)\n(update \"apply\")\n```"
+  "one-done"
+  "guide-read"
+  "Applying.\n```call\n(update \"apply\" allow-migration #t)\n```"
+  "three-done")

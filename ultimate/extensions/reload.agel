@@ -59,7 +59,7 @@
 (def dirname-of (fn (path) (text/join (reverse (cdr (reverse (text/split path "/")))) "/")))
 
 (def reload-apply! (fn (forms files)
-  (each (fn (lf) (eval (second lf))) forms)
+  (each (fn (lf) (eval-form (second lf))) forms)
   (each (fn (f) (fs/copy (path-join *clone-dir* f) (path-join (reload-good-dir) f))) files)
   (fs/append-sync (path-join *home* "changes.agel")
                   (cat (agel/print (list (clock/epoch-ms) 'core 'live 'reloaded (text/join (map-list car forms) ", "))) "\n"))))

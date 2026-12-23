@@ -46,7 +46,7 @@ printf '{"extensions": {"enable": ["showme"]}}' > "$work/user/settings.json"
 pids="$pids $!"
 wait_for '^Ultimate: http' "$work/server.out" 100
 url=$(sed -n 's/^Ultimate: //p' "$work/server.out" | head -1)
-curl -s -N --max-time 300 "$url/events" > "$work/page.events" &
+curl -s -N --max-time 3000 "$url/events" > "$work/page.events" &
 pids="$pids $!"
 wait_for 'event: hello' "$work/page.events"
 sid=$(grep -m1 -A1 'event: hello' "$work/page.events" | sed -n 's/^data: //p')

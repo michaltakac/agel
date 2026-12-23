@@ -63,6 +63,9 @@ extensions/attachments.agel
 extensions/instance.agel
 extensions/update.agel
 extensions/projects.agel
+extensions/launcher.agel
+extensions/settings.agel
+extensions/open.agel
 extensions/tailscale.agel
 extensions/notifications.agel
 extensions/backup.agel

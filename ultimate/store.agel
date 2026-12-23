@@ -64,7 +64,7 @@
 ; Record kinds added by other files (usage, questions, to-dos, plans, ...):
 ; (defrecord 'kind (fn (args) ...)) applies them on commit and on replay.
 (def *appliers* (dict))
-(def defrecord (fn (kind applier) (def *appliers* (assoc *appliers* kind applier))))
+(def defrecord (fn (kind applier) (offer! 'event (text-of kind)) (def *appliers* (assoc *appliers* kind applier))))
 
 ; (conv id kind agent title parent owner starter cwd)
 (def apply-conv (fn (args)

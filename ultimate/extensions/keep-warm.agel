@@ -85,8 +85,8 @@
     (with-handler (* p) nil (json-parse (text/trim (or2 line out)))))))
 (def warm-argv-text (fn (c sess)
   (let ((model (conv-model c)))
-    (append (list "claude" "-p" "--output-format" "json" "--resume" (get sess "sid") "--no-session-persistence"
-                  "--tools" "" "--strict-mcp-config" "--system-prompt" (get sess "system"))
+    (append (append (claude-cli c) (list "-p" "--output-format" "json" "--resume" (get sess "sid") "--no-session-persistence"
+                                         "--tools" "" "--strict-mcp-config" "--system-prompt" (get sess "system")))
             (if (= model "") nil (list "--model" model))))))
 
 (def warm-ping! (fn (c sess)

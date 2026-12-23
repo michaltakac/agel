@@ -1,28 +1,142 @@
-; setup: what isn't set up on this machine and what that costs, as one
-; status item shown only when something is missing.
-(defextension "setup" "Setup issues on this machine, as one status item." #t)
+; setup: what isn't set up on this machine and what that costs, as the
+; original's: one status item, shown while something warns, whose popover
+; lists every area (warnings first, then notes, then what is fine) with a
+; button that opens the place to fix it. @ultimate hears the warnings once
+; in a hidden note before the input that starts its run, again when they
+; change, and once when they clear; the system prompt never moves for them.
+; An issue is (area status summary impact fix): status 'warn, 'info or 'ok,
+; fix (label command) or nil. Checked at start, every minute, and after a
+; login, a secret or a settings change.
+(defextension "setup" "What isn't set up on this machine, and what that costs, as one status item." #t)
 
 (def *setup-issues* nil)
 (defaction "setup-git" (fn (body page) (toast! (with-handler (* p) (get p 'message) (setup-git!))) (check-setup) (set-page page 'dialog (if (empty? *setup-issues*) "" "setup"))))
+(def issue (fn (area status summary impact fix) (list area status summary impact fix)))
+(def provider-login? (fn (p)
+  (if (= p "scripted") #t
+      (if (= p "claude-code") (if (claude-installed?) (car (claude-code-status)) #f)
+          (let ((g (model-group p))) (if g (car ((fourth g))) #f))))))
+(def any-login? (fn ()
+  (if (provider-login? *provider*) #t
+      (if (any? (fn (g) (if (= (car g) "claude-code") #f (car ((fourth g))))) *model-groups*) #t (provider-login? "claude-code")))))
+(def fix-login (list "Log in" "post:/api/dialog?name=logins"))
+(def fix-extensions (list "Extensions" "post:/api/settings-open?id=extensions"))
+
+(def setup-tools (fn ()
+  (let ((r (proc/run (list "sh" "-c" "for c in git curl rg; do command -v $c >/dev/null 2>&1 || echo $c; done; git -C \"$1\" rev-parse --git-dir >/dev/null 2>&1 || echo repo; for f in package.json composer.json Gemfile pyproject.toml requirements.txt go.mod Cargo.toml mix.exs; do [ -e \"$1/$f\" ] && echo \"manifest $f\"; done; true" "sh" *project*) nil nil 5000)))
+    (lines (text/trim (or2 (get r 'out) ""))))))
+(def setup-manifests (fn (found) (map-list (fn (l) (text-after l "manifest ")) (filter (fn (l) (starts-with? l "manifest ")) found))))
+(def worktree-setup (fn () (let ((s (get-or (or2 (get-or (or2 (get-or *settings* "isolates" nil) (dict)) "worktree" nil) (dict)) "setup" nil))) (if (= (type-of s) 'list) s nil))))
+(def undecided? (fn () (if *trusted* #f (if (project-setup?) (nil? (project-decision)) #f))))
+
+(def tools-area (fn (found)
+  (let ((miss (fn (c) (member? c found))))
+    (filter some? (list
+      (if (miss "git") (issue "Git" 'warn "git is not installed" "Branches, the lander and Review need git." nil)
+          (if (miss "repo") (issue "Git" 'warn "The project is not a git repository" "Conversations share this folder until it is one: isolated branches and the lander need it." (list "Set up" "post:/api/project-help?card=git")) nil))
+      (if (if (= *provider* "claude-code") (not (claude-installed?)) #f) (issue "Claude Code" 'warn "Claude Code is not installed" "Install it and run claude auth login, or pick another provider in Get ready." (list "Get ready" "post:/api/dialog?name=getready")) nil)
+      (if (miss "curl") (issue "Tools" 'warn "curl is not installed" "HTTPS features (web search, API providers, MCP over HTTP) need curl." nil) nil)
+      (if (miss "rg") (issue "Tools" 'info "ripgrep is not installed" "Optional: faster code search for agents." nil) nil))))))
+(def models-area (fn (login)
+  (if (not login) (list (issue "Login" 'warn "no model provider logged in" "Nothing can run until you log in to a provider or pick a model." fix-login))
+      (let ((spec (family-spec (feature-family "summaries"))) (given (get-or *settings* "summaryModel" nil)) (now (with-handler (* p) nil (summary-model))))
+        (let ((wanted (if given given (if spec (get-or spec "model" nil) nil))))
+          (cons (if (if wanted (if (= wanted "off") #f (if (= *provider* "scripted") #f (not (provider-login? (model-provider wanted))))) #f)
+                    (issue "Summary model" 'warn (cat wanted ": no login here") (if (if now (not (= now wanted)) #f) (str (list "Using " now " instead for titles and summaries.")) "Titles, summaries and activity lines are off.") (list "Choose" "post:/api/dialog?name=families"))
+                    (issue "Summary model" 'ok (if (nil? now) "off" (if (= now "") "the provider's default" now)) nil nil))
+                (agents-area)))))))
+(def agents-area (fn ()
+  (let ((pinned (filter some? (map-list (fn (n) (let ((m (get-or (get *agents* n) "model" nil)))
+                                                   (if (if (= (type-of m) 'string) (contains? m "/") #f)
+                                                       (let ((p (model-provider (port-ref m)))) (if (provider-login? p) nil (list p n))) nil))) (map-keys *agents*))))
+        (replaced (filter (fn (n) (let ((a (get *agents* n))) (if (= (get-or a "source" 'builtin) 'builtin) #f (fs/exists? (path-join *clone* (str (list "agents/" n ".md"))))))) (map-keys *agents*))))
+    (let ((found (append (map-list (fn (p) (issue "Agent models" 'warn (str (list (text/join (map-list second (filter (fn (x) (= (car x) p)) pinned)) ", ") " → " p ": no login here")) "They fail at their first model call." fix-login)) (dedupe (map-list car pinned)))
+                         (append (map-list (fn (er) (issue "Agent definitions" 'warn (cat "failed to load: " (short-path (car (split-once er ": ")))) (second (split-once er ": ")) nil)) *agent-errors*)
+                                 (map-list (fn (n) (issue "Agent definitions" 'warn (str (list (short-path (get (get *agents* n) "path")) " replaces the built-in " n)) "It no longer follows updates to the built-in instructions. Make it an overlay: name, addTools, the settings you change and your additions." nil)) replaced)))))
+      (if (empty? found) (list (issue "Agent models" 'ok "every pinned model has a login" nil nil)) found)))))
+(def health-area (fn ()
+  (if (not (ext-on? "health")) nil
+      (let ((all (health-read)) (now (clock/epoch-ms)))
+        (let ((bad (filter (fn (p) (= (car (health-state (get all p) now)) "failing")) (map-keys all))))
+          (if (empty? (map-keys all)) nil
+          (if (empty? bad) (list (issue "Providers" 'ok (text/join (map-list (fn (p) (str (list p " " (car (health-state (get all p) now))))) (map-keys all)) " · ") nil nil))
+              (map-list (fn (p) (let ((cause (second (health-state (get all p) now))))
+                                  (issue "Providers" 'warn (str (list p " ✗ " (or2 (get-or (get all p) "error" nil) "failed")))
+                                         (if (= cause "billing") "It refused calls for payment: the account hit a credit or spending limit. Add credits or raise the limit with the provider."
+                                         (if (= cause "auth") "Its login was refused on this machine." "Its calls kept failing or stalling on this machine, with no login error. Switch to another model, or wait for the provider to recover."))
+                                         (if (= cause "auth") (list "Log in again" "post:/api/dialog?name=logins") nil))))
+                        bad))))))))
+(def secrets-area (fn ()
+  (let ((missing (missing-secrets)) (chosen? (fn (d) (any? (fn (x) (if (= x "mcp") #t (not (= (car (ext-decision x)) 'default)))) (fourth d)))))
+    (let ((need (filter chosen? missing)) (maybe (filter (fn (d) (not (chosen? d))) missing)) (names (fn (ds) (text/join (map-list car ds) ", "))) (users (fn (ds) (text/join (dedupe (flatten1 (map-list fourth ds))) ", "))))
+      (let ((fix (fn (ds) (list "Add" (cat "post:/api/secret-edit?name=" (car (car ds)))))))
+        (if (empty? missing) (list (issue "Secrets" 'ok "all set" nil nil))
+            (append (if (empty? need) nil (list (issue "Secrets" 'warn (cat (names need) " missing") (str (list "Without it, " (users need) " can't work.")) (fix need))))
+                    (if (empty? maybe) nil (list (issue "Secrets" 'info (str (list "optional: " (names maybe) " for " (users maybe))) nil (fix maybe)))))))))))
+(def ext-area (fn () (if (empty? *ext-load-errors*) nil (list (issue "Extensions" 'warn (cat (text/join (dedupe (map-list (fn (x) (basename (car x))) *ext-load-errors*)) ", ") " failed to load") (second (car *ext-load-errors*)) fix-extensions)))))
+(def cloud-area (fn ()
+  (let ((join (list "Join" "post:/api/dialog?name=cloud-join")) (absent (filter some? (list (if (cloud-token) nil "ULTIMATE_CLOUD_TOKEN") (if (cloud-secret) nil "ULTIMATE_CLOUD_SNAPSHOT_KEY")))))
+    (list (if (not (cloud-url)) (issue "Cloud backup" 'info "off: this project is not backed up" nil join)
+          (if (empty? absent) (issue "Cloud backup" 'ok "joined" nil nil)
+              (issue "Cloud backup" 'warn (str (list "half set up: " (text/join absent ", ") " missing")) "Backups and restores fail." join)))))))
+(def tailnet-area (fn () (if (= (ts-get 'state) "disabled") nil (list (if (= (ts-get 'state) "ready") (issue "Tailscale" 'ok "published on the tailnet" nil nil) (issue "Tailscale" 'info (cat (ts-get 'state) ": no direct links from other devices") nil nil))))))
+(def project-area (fn (found)
+  (if (undecided?) (list (issue "Project setup" 'warn "undecided: this project's .ultimate/ is not loaded" "Its extensions, agents, skills and settings (worktree setup, lander checks) stay off until you choose to use it or keep global." (list "Decide" "post:/api/settings-open?id=extensions")))
+      (let ((checks (let ((c (get-or (or2 (get-or *settings* "lander" nil) (dict)) "checks" nil))) (if (= (type-of c) 'list) c nil))) (commands (worktree-setup)) (manifests (setup-manifests found)))
+        (append (list (if (empty? checks) (issue "Lander checks" 'info "none: landings merge without running tests" "Ask @ultimate to set them up." nil) (issue "Lander checks" 'ok (str (list (count checks) " configured")) nil nil)))
+                (if (not (empty? commands)) (list (issue "Worktree setup" 'ok (plural-of (count commands) "command") nil nil))
+                    (if (if (empty? manifests) #t (member? "repo" found)) nil
+                        (list (issue "Worktree setup" 'warn (str (list "none, though the project has " (text/join manifests ", "))) "New worktrees start without dependencies, .env or a database. Ask @ultimate to set it up." nil)))))))))
+(def safe-area (fn (work) (with-handler (* p) (list (issue "Setup check" 'info (cat "one check failed: " (text-of (get p 'message))) nil nil)) (work))))
+
+(def setup-check (fn ()
+  (let ((found (setup-tools)))
+    (let ((all (fold (fn (acc work) (append acc (or2 (safe-area work) nil))) nil
+                     (list (fn () (models-area (any-login?))) (fn () (tools-area found)) health-area secrets-area ext-area (fn () (project-area found)) cloud-area tailnet-area))))
+      (sort-by (fn (i) (get (dict 'warn 0 'info 1 'ok 2) (second i))) all)))))
+(def *setup-at* 0)
 (def check-setup (fn ()
-  (let ((has (fn (cmd) (= 0 (get (proc/run (list "sh" "-c" (cat "command -v " cmd)) nil nil 3000) 'code)))))
-    (def *setup-issues*
-      (filter some?
-              (list (if (has "git") nil (list "git is not installed" "Branches, the lander and Review need git."))
-                    (if (= 0 (get (proc/run (list "git" "-C" *project* "rev-parse" "--git-dir") nil nil 3000) 'code)) nil
-                        (list "The project is not a git repository" "Run git init: isolated branches and the lander need it."))
-                    (if (if (= 0 (get (proc/run (list "git" "-C" *project* "rev-parse" "--git-dir") nil nil 3000) 'code)) (not (git-ok? *project* (list "rev-parse" "--verify" "-q" "HEAD"))) #f)
-                        (list "The project has no commit yet" "Isolated branches and the lander start from a first commit.") nil)
-                    (if (if (= *provider* "claude-code") (not (has "claude")) #f) (list "Claude Code is not installed" "Install it and run claude auth login, or pick another provider in Get ready.") nil)
-                    (if (has "curl") nil (list "curl is not installed" "HTTPS features (web search, the Anthropic API provider, video) need curl."))
-                    (if (has "rg") nil (list "ripgrep is not installed" "Optional: faster code search for agents."))))))))
+  (def *setup-at* (clock/ms))
+  (let ((now (setup-check))) (if (= now *setup-issues*) nil (begin (def *setup-issues* now) (repaint!))))))
+(def setup-warnings (fn () (filter (fn (i) (= (second i) 'warn)) *setup-issues*)))
 (on 'boot (fn (x) (check-setup)))
+(on 'login (fn (p) (check-setup)))
+(on 'secret (fn (n) (check-setup)))
+(on 'settings (fn (x) (check-setup)))
+(on 'tick (fn (now) (if (< 60000 (- (clock/ms) *setup-at*)) (check-setup) nil)))
+
+; ---- the note to @ultimate
+(def setup-note-text (fn ()
+  (let ((ws (setup-warnings)))
+    (if (empty? ws) "" (str (list "Setup issues on this machine (the user sees them in the status line):\n"
+                                  (unlines (map-list (fn (i) (str (list "- " (car i) ": " (third i) (if (fourth i) (cat ". " (fourth i)) "")))) ws))))))))
+(defroletext 'setup-note (fn (p) (cat "[system]\n" (car p))))
+(defrole 'setup-note (fn (c entry) ""))
+(on 'before-input (fn (c)
+  (if (if (= c *standing*) (if (nil? *listener*) #f (not (busy? c))) #f)
+      (begin
+        (if (< 30000 (- (clock/ms) *setup-at*)) (check-setup) nil)
+        (let ((text (setup-note-text)))
+          (if (= text (choice "setup-seen" "")) nil
+              (begin (commit (list 'choose "setup-seen" text))
+                     (add-entry c 'setup-note (list (if (= text "") "Setup issues resolved: nothing on this machine needs setting up now." text)))))))
+      nil)))
+
+; ---- the status line, the popover and the route
 (defstatus (fn ()
-  (if (empty? *setup-issues*) ""
-      (str (list "<span class=\"warn-text\"><a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"setup\">⚠ " (count *setup-issues*) " setup issue" (if (= 1 (count *setup-issues*)) "" "s") "</a></span>")))))
+  (let ((n (count (setup-warnings))))
+    (if (= n 0) ""
+        (str (list "<button type=\"button\" class=\"" status-chip-class " text-warning warn-text\" data-setup-issues=\"" n "\" data-popover-trigger=\"setup\" data-post=\"/api/dialog\" data-arg-name=\"setup\">⚠ " n " setup issue" (if (= n 1) "" "s") "</button>"))))))
+(def setup-row (fn (i)
+  (str (list "<li class=\"setup-row\" data-setup-area=\"" (e (car i)) "\" data-status=\"" (second i) "\"><span class=\"" (if (= (second i) 'warn) "text-warning" (if (= (second i) 'ok) "text-success" "text-muted-foreground")) "\">" (if (= (second i) 'warn) "⚠" (if (= (second i) 'ok) "✓" "·")) "</span>"
+             "<div><div><b>" (e (car i)) "</b> " (e (third i)) "</div>" (if (if (= (second i) 'ok) #f (fourth i)) (str (list "<div class=\"muted\">" (e (fourth i)) "</div>")) "") "</div>"
+             (if (if (= (second i) 'ok) #f (fifth i)) (str (list "<button type=\"button\" class=\"btn small\"" (attr "data-run" (second (fifth i))) ">" (e (car (fifth i))) "</button>")) "") "</li>"))))
+(def setup-list (fn () (str (list "<ul class=\"setup-list\">" (str (map-list setup-row *setup-issues*)) "</ul>"))))
 (defdialog "setup" (fn (page)
-  (dialog-frame "setup-recheck" "Setup" "What isn't set up on this machine, and what that costs."
-                (str (list "<div class=\"steps-box\">" (str (map-list (fn (i) (str (list "<div class=\"row\"><span class=\"warn\">!</span><span class=\"t\">" (e (car i)) "<small>" (e (second i)) "</small></span></div>"))) *setup-issues*))
-                           (if (let ((why (project-isolation))) (if why (second why) #f)) "<div class=\"row\"><button type=\"button\" class=\"btn\" data-post=\"/api/setup-git\">Set up Git in this empty folder</button></div>" "") "</div>"))
-                "Check again")))
-(defaction "setup-recheck" (fn (body page) (check-setup) (set-page page 'dialog (if (empty? *setup-issues*) "" "setup"))))
+  (popover-box "setup" "w-[34rem] max-w-[calc(100vw-1rem)] p-0 font-mono"
+               (str (list "<div class=\"setup-head\">What isn't set up on this machine, and what it costs.<button type=\"button\" class=\"btn small\" data-post=\"/api/setup-recheck\">Check again</button></div>" (setup-list))))))
+(defaction "setup-recheck" (fn (body page) (begin (def *claude-auth* 'unknown) (check-setup))))
+(defroute "/api/setup" (fn (request)
+  (check-setup)
+  (json-response 200 (dict "issues" (map-list (fn (i) (fields (dict "area" (car i) "status" (second i) "summary" (third i)) (if (fourth i) (list "impact" (fourth i)) nil))) *setup-issues*)))))
+(defcss ".setup-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);font-size:11.5px;color:var(--muted-foreground)}.setup-list{list-style:none;margin:0;padding:6px 12px;max-height:60vh;overflow-y:auto;font-size:11.5px;line-height:1.5}.setup-row{display:flex;gap:8px;align-items:flex-start;padding:4px 0}.setup-row>div{flex:1;min-width:0;overflow-wrap:anywhere}")

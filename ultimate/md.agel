@@ -147,7 +147,7 @@
                          (md-code-spans (text-slice s (+ close 1) (size s)))))))))))
 
 (def md-emphasis (fn (s)
-  (md-mentions (md-links (md-pair (md-pair (md-pair (md-pair s "**" "strong") "__" "strong") "~~" "del") "*" "em")))))
+  (project-refs (md-mentions (md-links (md-pair (md-pair (md-pair (md-pair s "**" "strong") "__" "strong") "~~" "del") "*" "em"))))))
 
 (def space-byte? (fn (s i) (if (< i 0) #t (if (< i (size s)) (member? (text-byte s i) (list 32 10 9)) #t))))
 
@@ -176,7 +176,7 @@
                     (let ((label (text-slice s (+ open 1) mid)) (url (text-slice s (+ mid 2) close)))
                       (if (if (nil? (text/find label "[" 0)) (safe-url? url) #f)
                           (str (list (md-autolinks (text-slice s 0 open))
-                                     "<a href=\"" url "\" target=\"_blank\" rel=\"noopener\">" label "</a>"
+                                     (or2 (open-link url label) (str (list "<a href=\"" url "\" target=\"_blank\" rel=\"noopener\">" label "</a>")))
                                      (md-links (text-slice s (+ close 1) (size s)))))
                           (str (list (md-autolinks (text-slice s 0 (+ open 1))) (md-links (text-slice s (+ open 1) (size s)))))))))))))))
 

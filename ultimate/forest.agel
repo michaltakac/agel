@@ -342,7 +342,7 @@
       nil)))
 
 (def open-isolate (fn (child parent)
-  (let ((from (conv-cwd parent)) (dir (checkout-path (checkout-name child) (str (list *home* "/worktrees/" child)))) (branch (say (list "ultimate/" child))))
+  (let ((from (conv-cwd parent)) (dir (checkout-path (checkout-name child) (str (list *home* "/worktrees/" child)))) (branch (cat (workspace-prefix) (int->text child))))
     (let ((base (git-out from (list "rev-parse" "HEAD"))))
       (if (fs/dir? dir) nil (add-checkout! dir (checkout-name child) (list 'new branch base)))
       (commit (list 'workspace child dir branch base (git-out from (list "rev-parse" "--abbrev-ref" "HEAD"))))

@@ -1,0 +1,14 @@
+; Scripted replies for instance.sh. The page step drives a real browser over
+; the switcher; the markdown links name a preview that stopped long ago
+; (previews.json) and a dev server that is no preview.
+(ultimate
+  "Starting.\n```call\n(instance \"start\")\n(instance \"list\")\n```"
+  "one-done: [the old one](http://127.0.0.1:59991/x) and [a dev server](http://127.0.0.1:59992/)"
+  "Looking.\n```call\n(browser \"/\" (\"wait\" \".pv-menu summary\") (\"eval\" \"document.querySelector('a[data-preview-link]').title + ' / ' + document.querySelectorAll('a[data-preview-link]').length\") (\"click\" \".pv-menu summary\") (\"eval\" \"[...document.querySelectorAll('[data-pv-show]')].map((b) => b.textContent.replace(/:[0-9]+/, '')).join('|')\") (\"eval\" \"(document.querySelectorAll('[data-pv-show]')[1].click(), document.getElementById('preview-frame').src.replace(/[0-9]+[/]?$/, 'N') + ' ' + document.querySelector('[data-pv-label]').textContent.replace(/[0-9]+$/, 'N'))\") (\"eval\" \"new Promise((r) => setTimeout(r, 1500, 'waited'))\") (\"eval\" \"(document.querySelector('[data-surface=memory]').click(), 'frame ' + document.getElementById('preview-frame'))\"))\n```"
+  "two-done"
+  "Stopping.\n```call\n(instance \"stop\")\n(instance \"list\")\n(instance \"start\" home \"relative\")\n(instance \"start\" subagent 99)\n```"
+  "three-done"
+  "Keeping.\n```call\n(instance \"start\" home \"@KEEP@\" model nil)\n(instance \"stop\")\n```"
+  "four-done"
+  "Again.\n```call\n(instance \"start\")\n```"
+  "five-done")

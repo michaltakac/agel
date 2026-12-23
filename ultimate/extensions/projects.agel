@@ -1,29 +1,379 @@
-; projects: a switcher over every Ultimate running on this machine. Each
-; instance registers itself in the user directory when it starts; ones
-; that no longer answer are dropped.
-(defextension "projects" "A switcher over every Ultimate running on this machine, in the palette and the top bar." #t)
+; projects: a switcher at the window's left edge (the rail) and in the
+; palette, over every Ultimate running on this machine and on the machines
+; in user settings `remotes`, as the original's.
+;
+; Each instance registers itself in the user directory's instances/ (one
+; file per port) and leaves its project in known/ for the launcher. While a
+; page is open, every 4 s each other instance is asked for its counts
+; (GET /api/project-stats) and each machine for its own list
+; (GET /api/projects?local=1) through curl jobs, so nothing here waits. An
+; instance that refuses the connection is dropped. The rail shows a swatch a
+; project, amber while questions wait there, glowing while an agent works;
+; hovering opens it, the pin (shared by every instance) keeps it open.
+; `projects.order` in user settings puts named projects first.
+(defextension "projects" "A switcher over every Ultimate running on this machine and your other machines: a rail at the left edge and in the palette." #t)
 
 (def registry-dir (fn () (path-join (or2 *user-dir* (path-join *home* "..")) "instances")))
+(def known-dir (fn () (path-join (or2 *user-dir* (path-join *home* "..")) "known")))
+(def registry-file (fn () (path-join (registry-dir) (cat (int->text (net/port *listener*)) ".json"))))
 (on 'boot (fn (url)
   (fs/mkdir (registry-dir))
-  (fs/write (path-join (registry-dir) (cat (int->text (net/port *listener*)) ".json")) (json-emit (dict "project" *project* "url" url)))))
-(def live-instances (fn ()
-  (filter some?
-          (map-list (fn (f)
-                      (let ((m (with-handler (* p) nil (json-parse (fs/read (path-join (registry-dir) f))))))
-                        (if (nil? m) nil
-                            (let ((port (text->int (car (split-once f ".")))))
-                              (let ((conn (if port (net/connect "127.0.0.1" port) nil)))
-                                (if (nil? conn) (begin (fs/remove (path-join (registry-dir) f)) nil)
-                                    (begin (net/close conn) m)))))))
-                    (filter (fn (f) (ends-with? f ".json")) (or2 (fs/list (registry-dir)) nil))))))
+  (fs/write (registry-file) (json-emit (dict "project" *project* "url" url "home" *home* "pid" (own-pid) "supervised" (some? (option "--generation")))))
+  (fs/write (path-join (known-dir) (cat (int->text (text-hash *project*)) ".json")) (json-emit (dict "root" *project* "home" *home* "openedAt" (clock/epoch-ms))))))
+(on 'closing (fn (x) (fs/remove (registry-file))))
+(def read-json-dir (fn (dir) (filter some? (map-list (fn (f) (json-or-nil (or2 (fs/read (path-join dir f)) ""))) (filter (fn (f) (ends-with? f ".json")) (or2 (fs/list dir) nil))))))
+(def registered (fn () (read-json-dir (registry-dir))))
+
+; a branch's checkout reads as its project's: "app #12"
+(def project-checkout-name (fn (root)
+  (let ((parts (text/split root "/")))
+    (let ((n (count parts)))
+      (if (if (< 4 n) (if (= (nth parts (- n 2)) "worktrees") (some? (text->int (last parts))) #f) #f)
+          (let ((home (nth parts (- n 3))))
+            (str (list (text/join (let ((ps (text/split home "-"))) (if (< 1 (count ps)) (take ps (- (count ps) 1)) ps)) "-") " #" (last parts))))
+          (basename root))))))
+
+; asked once: it runs a program
+(def *this-machine* nil)
+(def this-machine (fn () (if *this-machine* nil (def *this-machine* (machine-name))) *this-machine*))
+
+; ---- counts
+
+(def own-stats (fn (since)
+  (fields (dict "busy" (count (filter tree-busy? (lineage-heads)))
+                "idle" (count (filter (fn (c) (if (= (conv-field c 'kind) 'branch) (if (= (conv-field c 'status) 'concluded) #f (not (tree-busy? c))) #f)) (conv-ids)))
+                "waiting" (count (inbox-entries)) "brokenExtensions" (count *ext-load-errors*))
+          (append (if (ext-on? "watchdog") (list "failed" (count (filter (fn (f) (<= since (get f 'at))) *watchdog-reported*))) nil)
+                  (if (ext-on? "update") (list "behind" *behind*) nil)))))
+(defroute "/api/project-stats" (fn (request)
+  (json-response 200 (assoc (own-stats (or2 (text->int (get-or (get request 'query) "since" "")) (- (clock/epoch-ms) 3600000))) "project" *project*))))
+(def *project-stats* (dict))   ; url -> stats, or (dict) when it did not answer
+(def *project-repos* (dict))   ; root -> {name private}, 'none or 'reading
+(def *machines* (dict))        ; machine -> {at projects reading}
+(def *projects-polled* -100000)
+(def *projects-asked* -100000)
+(def projects-active? (fn () (if (empty? (map-keys *pages*)) (< (- (clock/ms) *projects-asked*) 15000) #t)))
+(def get-job (fn (url seconds then)
+  (start-job (list "curl" "-sS" "-f" "--max-time" (int->text seconds) url) nil nil (fn (out err code) (then (if (= code 0) (json-or-nil out) nil) code)))))
+(def poll-local! (fn (x)
+  (let ((url (get x "url")))
+    (get-job (str (list url "/api/project-stats?since=" (- (clock/epoch-ms) 3600000))) 10
+      (fn (j code)
+        (if (= code 7) (fs/remove (path-join (registry-dir) (cat (last (text/split url ":")) ".json"))) nil)
+        (let ((new (if (if j (= (get-or j "project" nil) (get x "project")) #f) (dissoc j "project") (dict))))
+          (if (= new (get-or *project-stats* url nil)) nil (begin (def *project-stats* (assoc *project-stats* url new)) (repaint!)))))))))
+(def poll-repo! (fn (root)
+  (if (has-key? *project-repos* root) nil
+      (begin
+        (def *project-repos* (assoc *project-repos* root 'reading))
+        (start-job (list "sh" "-c" "u=$(git -C \"$1\" remote get-url origin 2>/dev/null) || exit 1
+case \"$u\" in *github.com[:/]*) ;; *) exit 1 ;; esac
+r=${u#*github.com}; r=${r#[:/]}; r=${r%.git}
+GH_PROMPT_DISABLED=1 gh repo view \"$r\" --json nameWithOwner,visibility 2>/dev/null || printf '{\"nameWithOwner\":\"%s\"}' \"$r\"" "sh" root) nil nil
+          (fn (out err code)
+            (let ((j (if (= code 0) (json-or-nil out) nil)))
+              (def *project-repos* (assoc *project-repos* root
+                (if (if j (get-or j "nameWithOwner" nil) nil)
+                    (fields (dict "name" (get j "nameWithOwner") "url" (cat "https://github.com/" (get j "nameWithOwner"))) (if (get-or j "visibility" nil) (list "visibility" (lower-ascii (get j "visibility"))) nil))
+                    'none)))
+              (repaint!))))))))
+
+; ---- the list
+
+(def project-entry (fn (x tailnet)
+  (let ((root (get x "project")) (current (= (get x "url") *url*)))
+    (let ((stats (if current (own-stats (- (clock/epoch-ms) 3600000)) (get-or *project-stats* (get x "url") (dict)))) (repo (get-or *project-repos* root 'none)))
+      (merge-maps (fields (dict "name" (project-checkout-name root) "url" (get x "url") "root" root "current" current)
+                          (append (if (= (type-of repo) 'map) (list "repo" repo) nil)
+                                  (let ((e (get-or tailnet root nil))) (if (if e (= (type-of (get-or e "port" nil)) 'int) #f) (list "tailnetPort" (get e "port")) nil))))
+                  stats)))))
+(def ordered-projects (fn (rows)
+  (let ((order (let ((o (get-or (or2 (get-or (user-settings) "projects" nil) (dict)) "order" nil))) (if (= (type-of o) 'list) o nil))))
+    (sort-by (fn (r) (or2 (index-of (get r "name") order) 1000)) (sort-by (fn (r) (get r "root")) rows)))))
+(def local-projects (fn () (let ((tailnet (ts-registry))) (ordered-projects (map-list (fn (x) (project-entry x tailnet)) (registered))))))
+
+(def remote-machines (fn ()
+  (let ((r (get-or (user-settings) "remotes" nil)) (self (this-machine)))
+    (if (not (= (type-of r) 'map)) nil
+        (filter (fn (m) (if (= (car m) self) #f (not (empty? (second m)))))
+                (map-list (fn (m) (list m (let ((ps (get r m)))
+                                            (if (= (type-of ps) 'map)
+                                                (filter (fn (p) (if (= (type-of (second p)) 'string) (if (starts-with? (second p) "https://") #t (starts-with? (second p) "http://")) #f))
+                                                        (map-list (fn (n) (list n (get ps n))) (map-keys ps)))
+                                                nil))))
+                          (map-keys r)))))))
+(def url-origin (fn (url) (text/join (take (text/split url "/") 3) "/")))
+(def url-host (fn (url) (car (split-once (or2 (third (text/split url "/")) "") ":"))))
+; its projects published on its tailnet, at the host that answered
+(def machine-rows (fn (machine reached rows)
+  (filter some? (map-list (fn (p) (let ((port (get-or p "tailnetPort" nil)))
+                                    (if (if (= (type-of port) 'int) (= (type-of (get-or p "name" nil)) 'string) #f)
+                                        (assoc (dissoc (dissoc (assoc (assoc p "current" #f) "machine" machine) "root") "tailnetPort") "url" (str (list "https://" (url-host reached) ":" port)))
+                                        nil)))
+                          rows))))
+(def poll-machine! (fn (m entries)
+  (def *machines* (assoc *machines* (car m) (assoc (get-or *machines* (car m) (dict 'at 0)) 'reading #t)))
+  (let ((settle (fn (rows) (begin (def *machines* (assoc *machines* (car m) (dict 'at (clock/ms) 'projects rows))) (repaint!)))))
+    (if (empty? entries) (settle 'offline)
+        (let ((origin (url-origin (second (car entries)))))
+          (get-job (cat origin "/api/projects?local=1") 5
+            (fn (j code) (if (if j (= (type-of (get-or j "projects" nil)) 'list) #f) (settle (machine-rows (car m) origin (get j "projects")))
+                             (poll-machine! m (cdr entries))))))))))
+(def remote-projects (fn ()
+  (flatten1 (map-list (fn (m) (let ((got (get-or (get-or *machines* (car m) (dict)) 'projects nil)))
+                                (if (= (type-of got) 'list) got
+                                    (map-list (fn (p) (dict "name" (car p) "url" (url-origin (second p)) "current" #f "machine" (car m) "offline" #t)) (if (nil? got) nil (second m))))))
+                      (remote-machines)))))
+(def all-projects (fn () (append (local-projects) (remote-projects))))
+
+(def poll-projects! (fn ()
+  (def *projects-polled* (clock/ms))
+  (let ((locals (registered)))
+    (each (fn (x) (begin (poll-repo! (get x "project")) (if (= (get x "url") *url*) nil (poll-local! x)))) locals))
+  (each (fn (m) (let ((s (get-or *machines* (car m) (dict 'at -100000))))
+                  (if (if (get-or s 'reading #f) #f (<= (if (= (get-or s 'projects nil) 'offline) 10000 3000) (- (clock/ms) (get s 'at)))) (poll-machine! m (second m)) nil)))
+        (remote-machines))))
+(on 'tick (fn (now) (if (if (projects-active?) (<= 4000 (- (clock/ms) *projects-polled*)) #f) (poll-projects!) nil)))
+(on 'pages (fn (id) (if (<= 1000 (- (clock/ms) *projects-polled*)) (poll-projects!) nil)))
+(defroute "/api/projects" (fn (request)
+  (let ((first (< 15000 (- (clock/ms) *projects-asked*))) (local (= (get-or (get request 'query) "local" "") "1")))
+    (def *projects-asked* (clock/ms))
+    (if first (poll-projects!) nil)
+    (json-response 200 (dict "projects" (if local (map-list (fn (p) (dissoc p "root")) (local-projects)) (all-projects)) "machine" (this-machine) "project" (project-checkout-name *project*))))))
+
+; ---- the rail
+
+(def rail-pin-path (fn () (path-join (or2 *user-dir* *home*) "projects-rail.json")))
+(def rail-pinned? (fn () (= #t (get-or (or2 (json-or-nil (or2 (fs/read (rail-pin-path)) "")) (dict)) "pinned" #f))))
+(defaction "rail-pin" (fn (body page) (begin (fs/write (rail-pin-path) (if (rail-pinned?) "{\"pinned\":false}\n" "{\"pinned\":true}\n")) (repaint!))))
+(def plural-of (fn (n word) (str (list n " " word (if (= n 1) "" "s")))))
+(def calm-line (fn (p)
+  (if (get-or p "offline" #f) "offline"
+      (if (nil? (get-or p "busy" nil)) "no status"
+          (text/join (filter some? (list (str (list (get p "busy") " running")) (if (get-or p "idle" nil) (str (list (get p "idle") " idle")) nil) (if (get-or p "waiting" nil) (str (list (get p "waiting") " waiting")) nil))) " · ")))))
+(def problem-line (fn (p)
+  (let ((n (fn (k) (or2 (get-or p k nil) 0))))
+    (text/join (filter some? (list (if (< 0 (n "failed")) (str (list (n "failed") " failed")) nil) (if (< 0 (n "behind")) (str (list (n "behind") " behind")) nil)
+                                   (if (< 0 (n "brokenExtensions")) (plural-of (n "brokenExtensions") "broken extension") nil))) " · "))))
+(def project-link-attrs (fn (p)
+  (str (list (attr "data-project-url" (get p "url")) (if (get-or p "tailnetPort" nil) (attr "data-tailnet-port" (get p "tailnetPort")) "") (if (get-or p "machine" nil) (attr "data-machine" (get p "machine")) "")
+             (if (get p "current") " data-current" "") (if (get-or p "offline" #f) " data-offline" "") (attr "href" (cat (get p "url") "/?conversation="))))))
+(def rail-state (fn (p) (if (get-or p "offline" #f) "offline" (if (< 0 (or2 (get-or p "waiting" nil) 0)) "waiting" (if (< 0 (or2 (get-or p "busy" nil) 0)) "working" "idle")))))
+(def rail-row (fn (p same-name)
+  (let ((lines (list (calm-line p) (problem-line p))) (waiting (or2 (get-or p "waiting" nil) 0)) (repo (get-or p "repo" nil)))
+    (str (list "<a class=\"rail-row\" data-project=\"" (e (get p "name")) "\" data-state=\"" (rail-state p) "\" style=\"" (swatch-style (car (split-once (get p "name") " #"))) "\"" (project-link-attrs p)
+               (attr "title" (str (list (get p "name") "\n" (car lines) (if (= (second lines) "") "" (cat "\n" (second lines)))))) ">"
+               "<span class=\"rail-swatch\"></span><span class=\"rail-text\"><b>" (e (title-case (get p "name"))) (if (if (get-or p "machine" nil) same-name #f) (str (list " <small>" (e (get p "machine")) "</small>")) "") "</b><small>"
+               (if repo (str (list (e (get repo "name")) (if (= (get-or repo "visibility" "public") "public") "" " 🔒") " ")) "") "<span class=\"rail-port\">:" (e (last (text/split (get p "url") ":"))) "</span></small></span>"
+               (if (< 0 waiting) (str (list "<span class=\"rail-count\">" waiting "</span>")) "")
+               "<span class=\"rail-bar\">" (e (car lines)) (if (= (second lines) "") "" (str (list "<em>" (e (second lines)) "</em>"))) "</span></a>")))))
+(def rail-groups (fn (rows) (map-list (fn (m) (list m (filter (fn (p) (= (get-or p "machine" nil) m)) rows))) (dedupe (map-list (fn (p) (get-or p "machine" nil)) rows)))))
+(def rail-html (fn ()
+  (let ((rows (all-projects)))
+    (let ((names (map-list (fn (p) (get p "name")) rows)) (waiting (sum (map-list (fn (p) (or2 (get-or p "waiting" nil) 0)) rows))) (working (count (filter (fn (p) (= (rail-state p) "working")) rows))) (pinned (rail-pinned?)))
+      (str (list "<script type=\"application/json\" id=\"projects-data\">" (text/replace-all (json-emit (dict "machine" (this-machine) "project" (project-checkout-name *project*) "projects" rows)) "<" "\\u003c") "</script>"
+                 (if (< (count rows) 2) ""
+                     (str (list "<nav id=\"rail\" aria-label=\"Projects\"" (if pinned " data-pinned" "") "><div class=\"rail-rows\">"
+                                (str (map-list (fn (g) (str (list (if (car g) (str (list "<div class=\"rail-machine" (if (all? (fn (p) (get-or p "offline" #f)) (second g)) " offline" "") "\"><span>" (e (car g)) "</span></div>")) "")
+                                                                  (str (map-list (fn (p) (rail-row p (< 1 (count (filter (fn (n) (= n (get p "name"))) names))))) (second g))))))
+                                               (rail-groups rows)))
+                                "</div><div class=\"rail-foot\"><span>" waiting " for you · " working " working</span>"
+                                "<button type=\"button\" title=\"Launch a project\" data-post=\"/api/dialog\" data-arg-name=\"launcher\">+</button>"
+                                "<button type=\"button\" title=\"" (if pinned "Unpin" "Keep open") "\" aria-pressed=\"" (if pinned "true" "false") "\" data-post=\"/api/rail-pin\">" (if pinned "◧" "▯") "</button></div></nav>")))))))))
+(defoverlay (fn (page) (rail-html)))
+
+; ---- the picker, and its button on a phone
+
+(def picker-row (fn (p) (str (list "<a class=\"item\"" (project-link-attrs p) "><span class=\"t\">" (e (get p "name")) (if (get p "current") " <small>this project</small>" "") "<small class=\"muted\">" (e (calm-line p)) "</small>"
+                                  (let ((l (problem-line p))) (if (= l "") "" (str (list "<small class=\"warn-text\">" (e l) "</small>")))) "</span></a>"))))
 (defdialog "projects" (fn (page)
-  (dialog-frame "dialog?name=" "Projects" "Every Ultimate running on this machine."
-                (str (list "<div class=\"steps-box\">"
-                           (str (map-list (fn (m) (str (list "<div class=\"row\"><span class=\"" (if (= (get m "project") *project*) "ok" "") "\">" (if (= (get m "project") *project*) "●" "○") "</span>"
-                                                            "<span class=\"t\"><a" (attr "href" (get m "url")) ">" (e (basename (get m "project"))) "</a><small>" (e (short-path (get m "project"))) " · " (e (get m "url")) "</small></span></div>")))
-                                          (live-instances)))
-                           "</div>"))
-                "")))
-(defcommand "Ultimate" "Switch project…" "post:/api/dialog?name=projects" "⌘ ⇧ O")
+  (str (list "<div class=\"overlay\"><div class=\"palette\" data-projects-picker><input id=\"project-filter\" autofocus placeholder=\"Go to project…\" data-filter=\"#project-list\"><div class=\"list\" id=\"project-list\">"
+             (str (map-list (fn (g) (str (list "<div class=\"group\">" (e (or2 (car g) (this-machine))) "</div>" (str (map-list picker-row (second g)))))) (rail-groups (all-projects))))
+             "</div><div style=\"display:flex;justify-content:space-between;padding:8px\"><button type=\"button\" class=\"btn small\" data-post=\"/api/dialog\" data-arg-name=\"launcher\">Launch a project…</button><button type=\"button\" class=\"btn small\" data-post=\"/api/dialog\" data-arg-name=\"\">Close</button></div></div></div>"))))
+(deftitlebar (fn (page)
+  (let ((rows (all-projects)))
+    (if (< (count rows) 2) ""
+        (str (list "<button type=\"button\" class=\"proj-phone\" aria-label=\"Go to project\" data-post=\"/api/dialog\" data-arg-name=\"projects\">⇄"
+                   (if (any? (fn (p) (= (rail-state p) "waiting")) (filter (fn (p) (not (get p "current"))) rows)) "<i></i>" "") "</button>"))))))
+(defcommand "Ultimate" "Go to project…" "post:/api/dialog?name=projects" "⌘ ⇧ O")
 (defkey "mod+shift+o" "post:/api/dialog?name=projects")
+
+; ---- references: project:name@machine, a quoted message, and #conversation
+
+; {project machine conversation entry} from "project:my-app@desk"
+(def reference-html (fn (name machine conversation entry)
+  (str (list "<a class=\"project-ref\"" (attr "data-ref-project" name) (if machine (attr "data-ref-machine" machine) "") (if conversation (str (list (attr "data-ref-conversation" conversation) (attr "data-ref-entry" entry))) "")
+             " style=\"" (swatch-style name) "\"><span class=\"rail-swatch\"></span>" (e name) (if machine (str (list "<span class=\"ref-machine\">@" (e machine) "</span>")) "") (if conversation (str (list "<span class=\"ref-at\">#" conversation "/" entry "</span>")) "") "</a>"))))
+(def ref-byte? (fn (b) (if (url-safe-byte? b) (not (= b 126)) #f)))
+(def ref-end (fn (s i) (if (if (< i (size s)) (ref-byte? (text-byte s i)) #f) (ref-end s (+ i 1)) i)))
+; a full stop that ends the sentence is not the name's
+(def ref-trim (fn (s from to) (if (if (< from to) (= (text-byte s (- to 1)) 46) #f) (ref-trim s from (- to 1)) to)))
+; escaped text in, chips out; project:&quot;my app&quot; is a name with spaces
+(def project-refs (fn (s) (project-refs-loop s 0 nil)))
+(def project-refs-loop (fn (s from acc)
+  (let ((at (text/find s "project:" from)))
+    (if (nil? at) (str (reverse (cons (text-slice s from (size s)) acc)))
+        (let ((start (+ at 8)))
+          (let ((quoted (if (< (+ start 5) (size s)) (= (text-slice s start (+ start 6)) "&quot;") #f)) (fresh (if (= at 0) #t (not (ref-byte? (text-byte s (- at 1)))))))
+            (let ((close (if quoted (text/find s "&quot;" (+ start 6)) nil)))
+              (let ((end (if quoted (or2 close start) (ref-trim s start (ref-end s start)))))
+                (let ((name (if quoted (if close (text-slice s (+ start 6) end) "") (text-slice s start end))) (after (if (if quoted close #f) (+ end 6) end)))
+                  (let ((m-end (if (if (< after (size s)) (= (text-byte s after) 64) #f) (ref-trim s (+ after 1) (ref-end s (+ after 1))) after)))
+                    (if (if (= name "") #t (not fresh)) (project-refs-loop s start (cons (text-slice s from start) acc))
+                        (let ((stop (if (< (+ after 1) m-end) m-end after)))
+                          (project-refs-loop s stop (cons (reference-html name (if (< after stop) (text-slice s (+ after 1) stop) nil) nil nil) (cons (text-slice s from at) acc)))))))))))))))
+; a quote at the start of a message: (card rest), or nil
+(def quote-prefix "> Quoted from project:")
+(def quote-card (fn (text)
+  (if (not (starts-with? text quote-prefix)) nil
+      (let ((ls (lines text)))
+        (let ((head (map-list text/trim (text/split (text-slice (car ls) 14 (size (car ls))) " · "))) (body (take-while (fn (l) (starts-with? l ">")) (cdr ls))))
+          (if (< (count head) 4) nil
+              (let ((address (split-once (text/replace-all (text-after (car head) "project:") "\"" "") "@")) (num (fn (t) (text->int (or2 (second (split-once t "#")) "")))))
+                (let ((c (num (second head))) (en (num (third head))))
+                  (if (if c (nil? en) #t) nil
+                      (list (str (list "<div class=\"quote-card\" data-quote-card>" (reference-html (car address) (second address) c en) "<span class=\"muted\"> " (e (fourth head)) "</span><blockquote>"
+                                       (e (text/trim (unlines (map-list (fn (l) (text/trim (text-slice l 1 (size l)))) body)))) "</blockquote></div>"))
+                            (text/trim (unlines (drop ls (+ 1 (count body)))))))))))))))
+(def quote-button (fn (c entry by)
+  (let ((text (text/trim (strip-calls (strip-brief (text-of (car (entry-payload entry))))))))
+    (if (if (= text "") #t (not (ext-on? "projects"))) ""
+        (str (list "<button type=\"button\" class=\"quote-btn\" title=\"Copy as a quote, to paste into any chat\"" (attr "data-quote" (str (list c "/" (entry-id entry) "/" by))) (attr "data-quote-text" text) ">❝ Quote</button>"))))))
+(defentry (fn (c entry) (quote-button c entry "agent")))
+(defprompt (fn (c) "<references>\nproject:NAME (project:\"my app\" when it needs quotes, with @machine for another machine's) names a project; #N a conversation; #N/M its message M. A message that starts with \"> Quoted from project:...\" quotes one: the first line says where it is from.\n</references>\n\n"))
+
+(defclient "(() => {
+  const local = (h) => ['127.0.0.1', 'localhost', '[::1]'].includes(h) || h.endsWith('.localhost');
+  const data = () => { try { return JSON.parse(document.getElementById('projects-data')?.textContent || '{}'); } catch (_) { return {}; } };
+  // where a project is reached from this page: loopback here, the host's tailnet port elsewhere
+  function reach(p) {
+    if (p.machine) return p.offline ? null : p.url;
+    if (p.current) return location.origin;
+    if (local(location.hostname)) return p.url;
+    return p.tailnetPort ? `${location.protocol}//${location.hostname}:${p.tailnetPort}` : null;
+  }
+  function resolve(ref) {
+    const d = data(), all = d.projects || [], there = ref.refMachine && ref.refMachine !== d.machine ? ref.refMachine : undefined;
+    if (there && all.some((p) => p.machine === there && p.offline)) return { why: 'offline' };
+    const hits = all.filter((p) => p.name === ref.refProject && p.machine === there);
+    if (hits.length > 1) return { why: 'several projects have this name' };
+    if (!hits.length) return { why: there ? 'not found' : 'not running' };
+    const base = reach(hits[0]);
+    if (!base) return { why: 'not on the tailnet' };
+    return { p: hits[0], href: `${base}/?conversation=${ref.refConversation || ''}${ref.refConversation ? '&entry=' + ref.refEntry : ''}` };
+  }
+  function wire() {
+    document.querySelectorAll('a[data-project-url]').forEach((a) => {
+      const s = a.dataset, p = { url: s.projectUrl, machine: s.machine, current: 'current' in s, offline: 'offline' in s, tailnetPort: s.tailnetPort };
+      const base = reach(p);
+      if (base) a.href = base + '/?conversation='; else { a.removeAttribute('href'); a.classList.add('unreachable'); }
+      if (!p.machine && !local(location.hostname)) { const port = a.querySelector('.rail-port'); if (port) port.textContent = p.tailnetPort ? ':' + p.tailnetPort : '—'; }
+    });
+    document.querySelectorAll('a.project-ref').forEach((a) => {
+      const r = resolve(a.dataset);
+      a.dataset.projectReference = r.href ? 'reachable' : 'unavailable';
+      if (r.href) { a.href = r.href; a.title = 'Open project:' + a.dataset.refProject; } else { a.removeAttribute('href'); a.title = r.why; }
+      let w = a.querySelector('.ref-why');
+      if (r.why && !w) { w = document.createElement('span'); w.className = 'ref-why'; a.appendChild(w); }
+      if (w) w.textContent = r.why ? ' · ' + r.why : '';
+    });
+    const page = document.body; page.classList.toggle('has-rail', !!document.getElementById('rail')); page.classList.toggle('rail-pinned', !!document.querySelector('#rail[data-pinned]'));
+    const filter = document.getElementById('project-filter'); if (filter && !filter.dataset.wired) { filter.dataset.wired = '1'; filter.focus(); }
+  }
+  function opening(a) { a?.classList.add('opening'); document.body.classList.add('project-opening'); }
+  function closed() { document.body.classList.remove('project-opening'); document.querySelectorAll('.opening').forEach((x) => x.classList.remove('opening')); }
+  addEventListener('pageshow', (e) => { if (e.persisted) closed(); });
+  Ultimate.on('open-project', (url) => { opening(null); location.href = url; });
+
+  // ---- quotes: copied with their source, pasted as one chip, sent before the text
+  const address = () => { const d = data(); return 'project:' + (/^[\\w.-]+$/.test(d.project || '') ? d.project : '\"' + d.project + '\"') + '@' + d.machine; };
+  function quoteText(b) {
+    const [c, m, by] = b.dataset.quote.split('/');
+    return `> Quoted from ${address()} · conversation #${c} · message #${m} · ${by}\\n` + b.dataset.quoteText.split('\\n').map((l) => l ? '> ' + l : '>').join('\\n');
+  }
+  const isQuote = (t) => { const ls = t.trim().split('\\n'); return ls.length > 1 && /^> Quoted from project:.+ · conversation #\\d+ · message #\\d+ · (user|agent)$/.test(ls[0]) && ls.every((l) => l.startsWith('>')); };
+  let quotes = [];
+  const store = () => 'quotes.' + location.search;
+  function chips() {
+    const form = document.getElementById('composer-text')?.closest('form'); if (!form) return;
+    let box = form.querySelector('.quote-chips');
+    if (!box) { box = document.createElement('div'); box.className = 'quote-chips'; form.prepend(box); }
+    const key = JSON.stringify(quotes); if (box.dataset.key === key) return; box.dataset.key = key;
+    box.replaceChildren(...quotes.map((q, i) => {
+      const s = document.createElement('span'); s.className = 'quote-chip'; s.title = q;
+      s.textContent = '❝ ' + q.split('\\n')[0].replace('> Quoted from project:', '').replace(' · conversation ', ' ').replace(' · message #', '/');
+      const x = document.createElement('button'); x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Remove the quote'); x.onclick = () => { quotes.splice(i, 1); keep(); };
+      s.append(x); return s;
+    }));
+  }
+  function keep() { try { quotes.length ? sessionStorage.setItem(store(), JSON.stringify(quotes)) : sessionStorage.removeItem(store()); } catch (_) {} chips(); }
+  try { quotes = JSON.parse(sessionStorage.getItem(store()) || '[]'); } catch (_) {}
+  document.addEventListener('paste', (e) => {
+    if (e.target.id !== 'composer-text') return;
+    const t = e.clipboardData?.getData('text/plain') || '';
+    if (isQuote(t)) { e.preventDefault(); quotes.push(t.trim()); keep(); }
+  });
+  function flush() {
+    const t = document.getElementById('composer-text'); if (!t || !quotes.length) return;
+    t.value = quotes.join('\\n\\n') + '\\n\\n' + t.value; quotes = []; keep();
+  }
+  document.addEventListener('submit', (e) => { if (e.target.querySelector?.('#composer-text')) flush(); }, true);
+  // Enter with only a quote in the composer still sends
+  document.addEventListener('keydown', (e) => { if (e.target.id === 'composer-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && !picker) flush(); }, true);
+
+  // ---- '#' in the composer picks a conversation; ⌘/Ctrl-click a sidebar row inserts its reference
+  let picker = null;
+  function insert(t, text, from) { const at = from ?? t.selectionStart, end = t.selectionStart; t.setRangeText(text + ' ', at, end, 'end'); t.dispatchEvent(new Event('input', { bubbles: true })); t.focus(); }
+  function closePicker() { picker?.el.remove(); picker = null; }
+  function draw() {
+    const { el, items } = picker;
+    el.replaceChildren(...items.map((c, i) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'item' + (i === picker.at ? ' active' : ''); b.textContent = `#${c.id} ${c.title}`; b.onmousedown = (ev) => { ev.preventDefault(); pick(i); }; return b; }));
+  }
+  function pick(i) { const c = picker.items[i], t = document.getElementById('composer-text'), from = picker.from; closePicker(); if (c) insert(t, '#' + c.id, from); }
+  document.addEventListener('input', async (e) => {
+    if (e.target.id !== 'composer-text' || e.isTrusted === false && !e.target.dataset.pick) return;
+    const t = e.target, m = /(^|[\\s(])#([^\\s#]*)$/.exec(t.value.slice(0, t.selectionStart));
+    if (!m) { closePicker(); return; }
+    const list = (await fetch('/api/state').then((r) => r.json()).catch(() => ({ conversations: [] }))).conversations.filter((c) => c.kind !== 'root');
+    const q = m[2].toLowerCase(), items = list.filter((c) => (c.id + ' ' + c.title).toLowerCase().includes(q)).reverse().slice(0, 8);
+    if (!items.length) { closePicker(); return; }
+    if (!picker) { const el = document.createElement('div'); el.className = 'ref-picker palette'; el.setAttribute('role', 'listbox'); t.closest('form').append(el); picker = { el }; }
+    Object.assign(picker, { items, at: 0, from: t.selectionStart - m[2].length - 1 }); draw();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!picker || e.target.id !== 'composer-text') return;
+    const n = picker.items.length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { picker.at = (picker.at + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; draw(); }
+    else if (e.key === 'Enter' || e.key === 'Tab') pick(picker.at);
+    else if (e.key === 'Escape') closePicker(); else return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
+  document.addEventListener('focusout', (e) => { if (e.target.id === 'composer-text') setTimeout(closePicker, 150); });
+  document.addEventListener('click', (e) => {
+    const row = (e.metaKey || e.ctrlKey) && e.target.closest('#sidebar [href*=\"conversation=\"]');
+    if (row) { const id = /conversation=(\\d+)/.exec(row.getAttribute('href')), t = document.getElementById('composer-text'); if (id && t) { e.preventDefault(); e.stopImmediatePropagation(); insert(t, '#' + id[1]); } return; }
+    const q = e.target.closest('[data-quote]');
+    if (q) { e.preventDefault(); const text = quoteText(q); navigator.clipboard?.writeText(text).catch(() => {}); q.dataset.copied = text; q.textContent = '✓ Copied'; setTimeout(() => { q.textContent = '❝ Quote'; }, 1500); return; }
+    const a = e.target.closest('a[data-project-url], a.project-ref'); if (!a) return;
+    if (!a.hasAttribute('href')) { e.preventDefault(); return; }
+    if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const url = new URL(a.href);
+    if (url.origin === location.origin) {
+      e.preventDefault(); e.stopPropagation();
+      const c = url.searchParams.get('conversation'), entry = url.searchParams.get('entry');
+      if (c) { history.pushState(null, '', '?conversation=' + c); Ultimate.post('/api/view', { conversation: c }); if (entry) setTimeout(() => document.getElementById('b' + entry)?.scrollIntoView({ block: 'center' }), 400); }
+      else { history.pushState(null, '', '?conversation=2'); Ultimate.post('/api/view', { conversation: '2' }); }
+      Ultimate.post('/api/dialog', { name: '' });
+      return;
+    }
+    opening(a);
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.target.id !== 'project-filter') return;
+    if (e.key === 'Escape') { e.preventDefault(); Ultimate.post('/api/dialog', { name: '' }); }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopImmediatePropagation(); const a = document.querySelector('#project-list .item.active'); if (a?.href) window.open(a.href, '_blank'); }
+  }, true);
+  const entry = new URLSearchParams(location.search).get('entry'); if (entry) setTimeout(() => document.getElementById('b' + entry)?.scrollIntoView({ block: 'center' }), 300);
+  Ultimate.onPatch(() => { wire(); chips(); }); wire(); chips();
+})();")
+(defcss ".rail-swatch{display:block;flex-shrink:0;width:6px;height:22px;border-radius:2px;background:oklch(calc(.74 + var(--swatch-l)) var(--swatch-c) var(--swatch-h))}#rail{position:fixed;left:0;top:0;bottom:0;width:14px;z-index:44;display:flex;flex-direction:column;overflow:hidden;background:var(--sidebar);border-right:1px solid var(--border);transition:width .12s}#rail:hover,#rail:focus-within,#rail[data-pinned]{width:272px}#rail:not([data-pinned]):hover{box-shadow:0 0 30px rgba(0,0,0,.35)}.has-rail .shell{margin-left:14px;width:calc(100% - 14px)}.has-rail.rail-pinned .shell{margin-left:272px;width:calc(100% - 272px)}.rail-rows{flex:1;overflow-y:auto;overflow-x:hidden;padding:42px 0 8px;display:grid;align-content:start;gap:4px}.rail-row{position:relative;display:flex;align-items:center;gap:10px;height:40px;padding:0 10px 0 4px;color:var(--foreground);text-decoration:none;white-space:nowrap}.rail-row .rail-swatch{opacity:.75}.rail-row:hover .rail-swatch,.rail-row[data-current] .rail-swatch{opacity:1}.rail-row[data-current] .rail-swatch{width:8px;box-shadow:0 0 0 1px var(--sidebar),0 0 0 2px currentColor}.rail-row[data-current]::before{content:'';position:absolute;left:0;width:2px;height:22px;background:var(--brand)}.rail-row[data-state=waiting] .rail-swatch{box-shadow:0 0 0 2px var(--color-amber-400,#fbbf24),0 0 8px 2px rgba(251,191,36,.35)}.rail-row[data-state=working] .rail-swatch{animation:rail-glow 3.2s ease-in-out infinite}@keyframes rail-glow{50%{box-shadow:0 0 9px 2px oklch(calc(.74 + var(--swatch-l)) var(--swatch-c) var(--swatch-h))}}.rail-row[data-offline] .rail-swatch,.unreachable .rail-swatch{background:none;border:1px dashed var(--muted-foreground)}.rail-row.unreachable{opacity:.5}.rail-text{min-width:0;flex:1;display:grid;font-size:13px}.rail-text b{font-weight:500}.rail-text small{font-family:var(--font-mono,monospace);font-size:10.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis}.rail-count{font-size:11px;color:#f59e0b}.rail-bar{position:absolute;left:16px;right:0;top:2px;bottom:2px;display:grid;align-content:center;padding:0 10px;border-radius:5px;font-size:11.5px;color:#fff;background:oklch(.42 calc(var(--swatch-c) + .02) var(--swatch-h));transform:scaleX(0);transform-origin:left;transition:transform .12s}.rail-bar em{font-style:normal;color:#fcd34d}.rail-swatch:hover~.rail-bar{transform:scaleX(1);transition-delay:.4s}.rail-rows:has(.rail-swatch:hover) .rail-swatch:hover~.rail-bar{transition-delay:.4s}.rail-machine{padding:8px 10px 2px 4px;font-size:10.5px;color:var(--muted-foreground)}.rail-machine.offline{opacity:.6}.rail-machine.offline span::after{content:' · offline'}.rail-foot{display:flex;align-items:center;gap:6px;padding:8px 10px;font-size:11px;color:var(--muted-foreground);white-space:nowrap}.rail-foot span{flex:1}#rail:not(:hover):not(:focus-within):not([data-pinned]) :is(.rail-foot,.rail-text,.rail-count,.rail-machine span){visibility:hidden}.project-opening::before{content:'';position:fixed;top:0;left:0;height:2px;width:100%;z-index:90;background:var(--brand);animation:rail-open 1.4s ease-in-out infinite}@keyframes rail-open{from{transform:translateX(-100%)}to{transform:translateX(100%)}}.rail-row.opening .rail-text small::before{content:'opening… '}.opening .rail-swatch{animation:rail-glow .8s infinite}.proj-phone{display:none;position:relative}.proj-phone i{position:absolute;top:0;right:-4px;width:6px;height:6px;border-radius:9px;background:#fbbf24}@media(max-width:767px){#rail{display:none}.has-rail .shell,.has-rail.rail-pinned .shell{margin-left:0;width:100%}.proj-phone{display:inline-flex}}#project-list .t{display:grid}#project-list small{font-size:11px}#project-list a{color:inherit;text-decoration:none}.project-ref{display:inline-flex;align-items:center;gap:4px;padding:0 5px;border-radius:4px;background:var(--muted);font-family:var(--font-mono,monospace);font-size:11.5px;line-height:20px;color:var(--foreground);text-decoration:none}.project-ref .rail-swatch{width:4px;height:12px}.project-ref[data-project-reference=unavailable]{color:var(--muted-foreground)}.ref-machine,.ref-at,.ref-why{color:var(--muted-foreground)}.quote-btn{font-size:11px}.bubble+.quote-btn{display:block;margin:2px 0 0 auto;color:var(--muted-foreground);opacity:0}.entry:hover>.quote-btn,.quote-btn:focus-visible{opacity:1}.quote-card{margin-bottom:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:12px}.quote-card blockquote{margin:6px 0 0;padding-left:8px;border-left:2px solid var(--border);max-height:120px;overflow:auto;white-space:pre-wrap}.quote-chips{display:flex;flex-wrap:wrap;gap:6px}.quote-chips:empty{display:none}.quote-chip{display:inline-flex;gap:6px;margin:6px 0 0 8px;padding:2px 8px;border-radius:6px;background:var(--muted);font-size:12px}.ref-picker{position:absolute;bottom:100%;left:0;z-index:60;width:360px;padding:4px}")

@@ -23,7 +23,11 @@
         (signal 'git/failed (say (list "git " (text/join args " ") ": " (text/trim (cat (get run 'out) (get run 'err))))))))))
 (def git-ok? (fn (dir args) (= (get (git dir args) 'code) 0)))
 
-(def lander-target (fn () (get-or (setting "lander") "target" "main")))
+; An instance preview lands on its own branch, ultimate/<hash>-preview, and
+; its workspaces are ultimate/<hash>-N, so it never meets this project's.
+(def preview-branch (fn () (let ((b (env/get "ULTIMATE_PREVIEW_BRANCH"))) (if (= b "") nil b))))
+(def workspace-prefix (fn () (let ((b (preview-branch))) (if (if b (ends-with? b "preview") #f) (text-slice b 0 (- (size b) 7)) "ultimate/"))))
+(def lander-target (fn () (or2 (preview-branch) (get-or (setting "lander") "target" "main"))))
 
 ;; ---- checkouts: where they go and how they are made and removed
 ;
@@ -88,7 +92,7 @@
               "Git is set up with an empty first commit."))))))
 
 (def open-workspace (fn (c)
-  (let ((dir (checkout-path (checkout-name c) (str (list *home* "/worktrees/" c)))) (branch (say (list "ultimate/" c))) (target (lander-target)))
+  (let ((dir (checkout-path (checkout-name c) (str (list *home* "/worktrees/" c)))) (branch (cat (workspace-prefix) (int->text c))) (target (lander-target)))
     (let ((base (git-out *project* (list "rev-parse" target))))
       (if (fs/dir? dir) nil (add-checkout! dir (checkout-name c) (list 'new branch base)))
       (commit (list 'workspace c dir branch base target))
@@ -259,7 +263,8 @@
                   (if (= (car done) 'ok) (second done) (signal (get (second done) 'kind) (get (second done) 'message)))))))))))
 
 ;; ---- one landing
-(def push-remote (fn () (let ((r (get-or (setting "lander") "push" nil))) (if (if r (not (= r "")) #f) r nil))))
+;; nowhere from a preview, whose landings stay on its own branch
+(def push-remote (fn () (if (preview-branch) nil (let ((r (get-or (setting "lander") "push" nil))) (if (if r (not (= r "")) #f) r nil)))))
 (def merge-into (fn (dir tip message what)
   (let ((merge (git dir (list "merge" "--no-edit" "-m" message tip))))
     (if (= (get merge 'code) 0) nil

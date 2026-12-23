@@ -187,6 +187,8 @@
   ("conversations.finished" "a conversation's run ended with its answer: conversation, agent, kind")
                    ("conversations.created" "a conversation started: conversation, agent, kind")
                    ("landing.landed" "the lander landed a branch: conversation")
+                   ("update.applied" "the Ultimate clone was updated: from, to, commits")
+                   ("update.refused" "an update of the Ultimate clone was refused: reason")
                    ("landing.failed" "the lander refused a branch: conversation")
                    ("automations.fired" "an automation fired: id, name")
                    ("automations.escalated" "an automation escalated: id, name")))
