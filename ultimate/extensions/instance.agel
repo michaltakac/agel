@@ -181,10 +181,21 @@ done
       (def *instance-logs* (assoc *instance-logs* (second i) log))
       log))))
 (def clip-tail (fn (t n) (if (< (size t) n) t (text-slice t (char-start t (- (size t) n)) (size t)))))
+; asked again and again: one request at a time, in the background, once the
+; port answers, so a slow start never holds this server up
+(def *instance-probes* nil)
 (def instance-ready? (fn (url)
-  (let ((up (= 0 (get (run-cli (list "curl" "-s" "-f" "-o" "/dev/null" "--max-time" "2" (cat url "/api/status")) nil nil 5000) 'code))))
-    (if up (def *instance-served* (dedupe (cons url *instance-served*))) nil)
-    up)))
+  (if (member? url *instance-served*) #t
+      (begin
+        (if (if (member? url *instance-probes*) #f (ts-answers? (text->int (url-port url))))
+            (begin
+              (def *instance-probes* (cons url *instance-probes*))
+              (start-job (list "curl" "-s" "-f" "-o" "/dev/null" "--max-time" "60" (cat url "/api/previews")) nil nil
+                         (fn (out err code)
+                           (def *instance-probes* (remove-value url *instance-probes*))
+                           (if (= code 0) (begin (def *instance-served* (cons url *instance-served*)) (repaint!)) nil))))
+            nil)
+        #f))))
 
 ; ---- the list: running previews, and stopped ones from previews.json
 (def previews-path (fn () (path-join *home* "previews.json")))

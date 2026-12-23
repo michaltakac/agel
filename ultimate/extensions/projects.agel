@@ -57,7 +57,7 @@
   (start-job (list "curl" "-sS" "-f" "--max-time" (int->text seconds) url) nil nil (fn (out err code) (then (if (= code 0) (json-or-nil out) nil) code)))))
 (def poll-local! (fn (x)
   (let ((url (get x "url")))
-    (get-job (str (list url "/api/project-stats?since=" (- (clock/epoch-ms) 3600000))) 3
+    (get-job (str (list url "/api/project-stats?since=" (- (clock/epoch-ms) 3600000))) 10
       (fn (j code)
         (if (= code 7) (fs/remove (path-join (registry-dir) (cat (last (text/split url ":")) ".json"))) nil)
         (let ((new (if (if j (= (get-or j "project" nil) (get x "project")) #f) (dissoc j "project") (dict))))

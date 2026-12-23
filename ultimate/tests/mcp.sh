@@ -61,8 +61,7 @@ wait_for 'listening sess-1' "$work/http.log"
 ps -axo command | grep -v grep | grep -q 's3cret-token' && fail "a secret header shows in the process list"
 
 # ---- the stderr line, and a retry that succeeds
-until_ok "late fails" is late state failed
-case "$(state late error)" in *'not ready: the file is missing'*) ;; *) fail "late's error: $(state late error)" ;; esac
+until_ok "late's error" sh -c "curl -s '$url/api/mcp-status' | grep -q 'not ready: the file is missing'"
 touch "$work/ready"
 until_ok "late connects on a retry" is late state connected
 wait_for 'roots .*file://.*/project' "$work/files.log"

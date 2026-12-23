@@ -80,6 +80,17 @@
                     (append acc (map-list (fn (f) (path-join dir f)) (sort-names (filter (fn (f) (ends-with? f ".agel")) (fs/list dir)))))
                     acc))))
         nil (layers))))
+;; A form read from text holds nil where the source had (), and eval refuses
+;; nil as a parameter list; so (fn () body) goes in as a call that makes one.
+(def thunk-of (fn (f) (fn () (f nil))))
+(def thunked (fn (form)
+  (if (not (= (type-of form) 'list)) form
+      (if (= (car form) 'quote) form
+          (let ((parts (map-list thunked form)))
+            (if (if (= (car form) 'fn) (if (< 2 (count form)) (nil? (second form)) #f) #f)
+                (list 'thunk-of (cons 'fn (cons (list 'ignored) (cdr (cdr parts)))))
+                parts))))))
+(def eval-form (fn (form) (eval (thunked form))))
 (def load-layer-extensions (fn ()
   (def *ext-load-errors* nil)
   (each (fn (path)
@@ -87,7 +98,7 @@
                          (agel/read (or2 (fs/read path) "")))))
             (def *current-ext* nil)
             (def *ext-file* path)
-            (each (fn (form) (with-handler (* p) (def *ext-load-errors* (append *ext-load-errors* (list (list path (get p 'message))))) (eval form))) forms)
+            (each (fn (form) (with-handler (* p) (def *ext-load-errors* (append *ext-load-errors* (list (list path (get p 'message))))) (eval-form form))) forms)
             (def *ext-file* nil)))
         (layer-extension-files))))
 

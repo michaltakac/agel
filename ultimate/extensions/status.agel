@@ -21,7 +21,7 @@
       (let ((sha (clone-git (list "rev-parse" "HEAD"))))
         (if (= sha "") nil
             (dict "sha" sha "branch" (clone-git (list "rev-parse" "--abbrev-ref" "HEAD")) "behind" *behind*
-                  "ahead" (or2 (text->int (clone-git (list "rev-list" "--count" "@{u}..HEAD"))) 0)
+                  "ahead" (or2 (text->int (with-handler (* p) "" (clone-git (list "rev-list" "--count" "@{u}..HEAD")))) 0)   ; a branch may have no upstream
                   "fetchedAt" (if (< 0 *update-checked*) (- (clock/epoch-ms) (- (clock/ms) *update-checked*)) nil))))))))
 
 ;; a conversation and everything it owns at any depth

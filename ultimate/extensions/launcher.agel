@@ -61,7 +61,7 @@
 
 (def known-projects (fn () (filter (fn (k) (if (get-or k "root" nil) (fs/dir? (get k "root")) #f)) (read-json-dir (known-dir)))))
 (def running-entry (fn (root) (find-first (fn (x) (= (get x "project") root)) (registered))))
-(def answering? (fn (x) (if (= (get x "project") *project*) #t (some? (json-or-nil (get (run-cli (list "curl" "-s" "-f" "--max-time" "3" (cat (get x "url") "/api/project-stats")) nil nil 6000) 'out))))))
+(def answering? (fn (x) (if (= (get x "project") *project*) #t (some? (json-or-nil (get (run-cli (list "curl" "-s" "-f" "--max-time" "10" (cat (get x "url") "/api/project-stats")) nil nil 12000) 'out))))))
 (def stopped-projects (fn ()
   (let ((up (map-list (fn (x) (get x "project")) (registered))))
     (sort-by (fn (k) (- 0 (or2 (get-or k "openedAt" 0) 0))) (filter (fn (k) (not (member? (get k "root") up))) (known-projects))))))

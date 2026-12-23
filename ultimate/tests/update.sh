@@ -116,7 +116,8 @@ post /api/dialog '{"name": "update"}'
 wait_for 'data-update-machine="studio"' "$work/two.events"
 wait_for 'data-arg-machine="studio">Update<' "$work/two.events"
 post /api/update-remote '{"machine": "studio"}'
-wait_for 'Updated studio' "$work/two.events"
+wait_for 'patch.*toast\|data: toast' "$work/two.events"
+grep -q 'Updated studio' "$work/two.events" || fail "the other machine: $(grep -A1 'toast' "$work/two.events" | tail -2)"
 [ "$(git -C "$clone" rev-parse HEAD)" = "$(git -C "$up" rev-parse HEAD)" ] || fail "the other machine's clone did not move"
 
 # ---- a diverged clone is refused; the lock keeps a second updater out

@@ -61,7 +61,7 @@ expect "$(page)" '1 preview</span>' "the switcher"
 if [ -n "$chrome" ]; then
   post /api/submit '{"text": "two", "mode": "steer"}'
   n=0; until grep -q 'two-done' "$j"; do n=$((n + 1)); [ $n -lt 4000 ] || fail "the browser step"; sleep 0.05; done
-  b=$(grep 'tool "[0-9.]*" "browser"' "$j")
+  b=$(grep 'tool "[0-9.]*" "browser"' "$j") || fail "no browser call: $(tail -3 "$j")"
   expect "$b" 'Not running / 1' "a link to a stopped preview, and none on a dev server's"
   expect "$b" 'This project|#2' "the switcher's list"
   expect "$b" 'http://127.0.0.1:N ● #2 · :N' "the frame and the chip naming it"
@@ -95,7 +95,7 @@ wait_for 'four-done' "$j"
 post /api/submit '{"text": "five", "mode": "steer"}'
 wait_for 'five-done' "$j"
 home=$(ls -d "$TMPDIR"/ultimate-agel-instance-*)
-ppid=$(cat "$home/preview.pid")
+ppid=$(cat "$home/preview.pid") prefix=$(cat "$home/prefix")
 mkdir -p "$TMPDIR/ultimate-agel-instance-foreign"
 kill -9 "$server_pid"; wait "$server_pid" 2>/dev/null || true
 kill -0 "$ppid" || fail "the preview did not outlive its killed owner"
@@ -103,6 +103,6 @@ start_server one --script "$work/script.agel"
 until_ok "the sweep removes the dead home" test ! -e "$home"
 kill -0 "$ppid" 2>/dev/null && fail "the orphaned preview still runs"
 [ -d "$TMPDIR/ultimate-agel-instance-foreign" ] || fail "a home without a lease was removed"
-[ -z "$(git -C "$work/project" for-each-ref 'refs/heads/ultimate/*preview')" ] || fail "the sweep left the preview's branch"
+[ -z "$(git -C "$work/project" for-each-ref "refs/heads/$prefix*")" ] || fail "the sweep left the preview's branch"
 grep 'extension hook\|extension render\|^job' "$work/one.out" && fail "an extension failed"
 echo "instance: ok"
