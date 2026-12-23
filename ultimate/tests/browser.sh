@@ -40,7 +40,7 @@ cat > "$work/project/web/page.html" <<'EOF'
 <style>body{margin:0;background:#fff}@media (prefers-color-scheme:dark){body{background:#000}}
 #box{position:absolute;top:1200px;left:40px;width:200px;height:100px;background:#c00}#tall{height:2400px}</style>
 <div id="tall"></div><div id="box"></div>
-<img src="missing.png" style="position:absolute;top:0">
+<img src="missing.png" style="position:absolute;top:400px;left:200px">
 <script>console.error('from the page'); setTimeout(() => { throw new Error('uncaught here'); }, 10);
 let x = 0; setInterval(() => { document.getElementById('box').style.left = (x = (x + 5) % 300) + 'px'; document.getElementById('box').style.top = '20px'; }, 40);</script>
 EOF

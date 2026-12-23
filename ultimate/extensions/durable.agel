@@ -129,7 +129,7 @@
 
 ; entries in journal order: (sql)
 (def durable-entries (fn (cs ids first)
-  (let ((all (sort-by car (durable-concat (map-list (fn (c) (entries-of c)) cs)))))
+  (let ((all (sort-by car (durable-concat (map-list (fn (c) (reverse (own-entries c))) cs)))))
     (durable-entry-rows all ids first 2 nil))))
 (def durable-entry-rows (fn (es ids n seq acc)
   (if (empty? es) (reverse acc)
