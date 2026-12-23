@@ -347,6 +347,9 @@
 ;; (deftoolview name (fn (c call result) html-or-nil)): an extension's own
 ;; card for a tool call (goal's proposal); nil falls back to the default.
 (def *tool-views* (dict))
+;; views that depend on the call and its result alone, so their blocks are kept
+(def *static-views* nil)
+(def static-views! (fn (names) (def *static-views* (append *static-views* names))))
 (def deftoolview (fn (name f) (def *tool-views* (assoc *tool-views* name (owned f)))))
 (def tool-view (fn (c call result)
   (let ((f (get *tool-views* (call-name call))))
@@ -589,7 +592,7 @@
     (if (= (entry-role entry) 'assistant)
         (if (if (has-threads? c (entry-id entry)) #t (< (count (fourth b)) (count (second (entry-payload entry))))) #t
             ;; an extension's card (goal's proposal) follows state beyond the block
-            (any? (fn (call) (has-key? *tool-views* (call-name call))) (second (entry-payload entry))))
+            (any? (fn (call) (if (has-key? *tool-views* (call-name call)) (not (member? (call-name call) *static-views*)) #f)) (second (entry-payload entry))))
         #f))))
 (def block-html (fn (c b)
   (let ((cached (get *block-cache* (car b))))
