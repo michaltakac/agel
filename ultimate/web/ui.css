@@ -102,6 +102,7 @@ details.internal[open] > summary { margin-bottom: 8px; }
 .card.error { border-color: color-mix(in oklch, var(--error) 50%, transparent); }
 .card.error .card-head { color: var(--error); }
 .steps > summary { list-style: none; cursor: pointer; font: 11.5px var(--font-mono); color: var(--muted-foreground); margin: 6px 0; }
+.steps > summary:has(svg)::before { content: none !important; }
 .steps > summary::before { content: "› "; } .steps[open] > summary::before { content: "⌄ "; }
 .tool { border: 1px solid var(--border); border-radius: 6px; background: color-mix(in oklch, var(--card) 50%, transparent); font: 12px var(--font-mono); margin: 6px 0; }
 .tool > summary { list-style: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; cursor: pointer; }

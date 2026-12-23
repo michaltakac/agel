@@ -18,13 +18,14 @@
                                 (cdr (text/split (cat "\n" text) "\ndiff --git "))))))))
 (def landing-of (fn (c) (let ((subs (filter (fn (s) (= (get s 'conv) c)) (landed-subs-in-order)))) (if (empty? subs) nil (landing-facts (last subs))))))
 ; (dict 'state 'target 'base 'head 'files 'dir), or nil. Read again when the
-; journal moves: a tool result, a commit, a run's start or end.
+; journal moved (a tool result, a commit, a run's start or end), at most
+; every two seconds.
 (def *diff-cache* (dict))
 (def branch-diff (fn (c)
   (let ((ws (diff-ws c)) (hit (get-or *diff-cache* c nil)))
     (if (nil? ws) nil
-        (if (if hit (= (car hit) *seq*) #f) (second hit)
-            (let ((v (with-handler (* p) nil (branch-diff-now c ws)))) (def *diff-cache* (assoc *diff-cache* c (list *seq* v))) v))))))
+        (if (if hit (if (= (car hit) *seq*) #t (< (- (clock/ms) (third hit)) 2000)) #f) (second hit)
+            (let ((v (with-handler (* p) nil (branch-diff-now c ws)))) (def *diff-cache* (assoc *diff-cache* c (list *seq* v (clock/ms)))) v))))))
 (def branch-diff-now (fn (c ws)
   (let ((working (if (fs/dir? (get ws 'dir))
                      (let ((base (text/trim (git-text (list "merge-base" (or2 (get ws 'target) (get ws 'base)) "HEAD") (get ws 'dir)))))

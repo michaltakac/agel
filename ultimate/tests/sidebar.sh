@@ -25,7 +25,7 @@ seq=$(tail -1 "$j" | sed 's/^(\([0-9]*\).*/\1/')
 { echo "($((seq + 1)) summary 3 \"feature\" \"Parser\")"; echo "($((seq + 2)) summary $last \"feature\" \"Parser\")"
   echo "($((seq + 3)) summary 3 \"summary\" \"Reads one file\")"; echo "($((seq + 4)) summary 3 \"summary\" \"Reads two files\")"; } >> "$j"
 start "$here/ext/sidebar-script.agel"
-page=$(get /)
+page=$(get '/?surface=agent')
 expect "$page" 'data-landed="[0-9a-f]\{7\}"' "a landed row"
 expect "$page" '>×2</span>' "two landings of one feature"
 expect "$page" '>3 commits</span>' "their commits summed (1 and 2)"
@@ -50,30 +50,30 @@ runs=$(grep -c ' ready 2 #t' "$j")
 post /api/auto-op '{"op": "run", "id": "compaction-nudge"}'
 wait_for 'data-auto-bar="compaction-nudge"' "$work/events"
 [ "$(grep -c ' ready 2 #t' "$j")" = "$runs" ] || fail "the bar woke @ultimate"
-expect "$(get /)" 'Self-improve, then compact' "its button"
+expect "$(get '/?surface=agent')" 'Self-improve, then compact' "its button"
 post /api/auto-bar '{"conversation": 2, "id": "compaction-nudge", "n": 1}'
 wait_for 'user "Compact now."' "$j"
-refuse "$(get /)" 'data-auto-bar=' "the bar after its button"
+refuse "$(get '/?surface=agent')" 'data-auto-bar=' "the bar after its button"
 idle
 # an agent's own bar
 say "Make a bar."
 wait_for 'shows a bar to @ultimate' "$j"
 idle
 post /api/auto-op '{"op": "run", "id": "A1"}'
-expect "$(get /)" 'Ship it?' "the agent's bar"
+expect "$(get '/?surface=agent')" 'Ship it?' "the agent's bar"
 post /api/auto-bar '{"conversation": 2, "id": "A1"}'
-refuse "$(get /)" 'data-auto-bar=' "the bar after ×"
+refuse "$(get '/?surface=agent')" 'data-auto-bar=' "the bar after ×"
 
 # ---- the compaction card
 post /api/compact '{"conversation": 2}'
 wait_for ' compaction 2 ' "$j"
 wait_for ' compacted "Compacted: the entries up to' "$j"
-expect "$(get /)" 'data-compaction="[0-9]*"' "the card"
-expect "$(get /)" 'asked for by you' "its trigger"
-expect "$(get /)" 'The short of it' "the summary"
+expect "$(get '/?surface=agent')" 'data-compaction="[0-9]*"' "the card"
+expect "$(get '/?surface=agent')" 'asked for by you' "its trigger"
+expect "$(get '/?surface=agent')" 'The short of it' "the summary"
 
 # ---- paused
 post /api/pause '{}'
-expect "$(get /)" 'data-paused-note' "the note under the composer"
-expect "$(get /)" 'your message runs on Play' "its words"
+expect "$(get '/?surface=agent')" 'data-paused-note' "the note under the composer"
+expect "$(get '/?surface=agent')" 'your message runs on Play' "its words"
 echo "sidebar: ok"

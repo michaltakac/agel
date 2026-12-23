@@ -81,7 +81,7 @@ post /api/inbox-fold '{"key": "completed"}'
 page=$(get '/?surface=inbox')
 expect "$page" 'Completed to-dos <span class="[^"]*">1<' "completed to-dos"
 expect "$page" 'Nothing waits on you' "zero"
-expect "$(get /)" 'class="todos-done"' "done ones folded in the panel"
+expect "$(get '/?surface=agent')" 'class="todos-done"' "done ones folded in the panel"
 say "Anything open?"
 wait_for 'saw #1 \[ \] Check the README twice: yes' "$j"
 expect "$(grep 'note 0 "<todos>' "$j" | tail -1)" 'Open to-dos' "the to-dos note"

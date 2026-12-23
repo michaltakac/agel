@@ -50,7 +50,7 @@
   "screenshot" '(("url" "string" #t "the page") ("width" "integer" #f "pixels") ("height" "integer" #f "pixels"))
   "video" '(("source" "string" #t "a URL or a path") ("question" "string" #t "what to answer"))
   "antigravity" '(("task" "string" #t "the task"))
-  "todo" '(("verb" "string" #t "add, done or list") ("text_or_id" "string" #f "the text for add, the id for done"))
+  "todo" '(("verb" "string" #t "add, done, update or list") ("text_or_id" "string" #f "the text for add, the id for done and update") ("owner_or_text" "string" #f "for add: user or ultimate; for update: the new text"))
   "plan" '(("title" "string" #t "the plan's title") ("tasks" "array" #t "[[key, task, status], ...], status todo, doing or done"))
   "ask" '(("question" "string" #t "the question") ("options" "array" #f "short choices") ("pick" "integer" #f "the index you recommend"))
   "remember" '(("ops" "array" #t "[[\"add\"|\"update\", slug, kind, line, body] | [\"delete\", slug], ...]; kind decision, fact, lesson or archive"))

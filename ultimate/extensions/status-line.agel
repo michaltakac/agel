@@ -23,13 +23,14 @@
     (let ((head (if g (fs/read (path-join g "HEAD")) nil)))
       (if (nil? head) nil
           (if (starts-with? head "ref: refs/heads/") (text/trim (text-slice head 16 (size head))) (text-slice head 0 (min2 7 (size head)))))))))
-; Changes are looked up again when the journal moves, not on a timer.
+; Looked up again when the journal moved, at most every two seconds: a run
+; writes many records, and each look starts a process.
 (def *sl-dirty* (dict))
 (def sl-dirty? (fn (dir)
   (let ((hit (get-or *sl-dirty* dir nil)))
-    (if (if hit (= (car hit) *seq*) #f) (second hit)
+    (if (if hit (if (= (car hit) *seq*) #t (< (- (clock/ms) (third hit)) 2000)) #f) (second hit)
         (let ((v (not (= (text/trim (git-text (list "status" "--porcelain" "--untracked-files=normal") dir)) ""))))
-          (def *sl-dirty* (assoc *sl-dirty* dir (list *seq* v)))
+          (def *sl-dirty* (assoc *sl-dirty* dir (list *seq* v (clock/ms))))
           v)))))
 
 ; ---- usage: a step is (entry time model input cache-read cache-write

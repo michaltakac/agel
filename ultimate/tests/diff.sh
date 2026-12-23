@@ -30,8 +30,7 @@ wait_for 'Changed it.' "$j"
 idle
 
 # ---- working
-page=$(get '/?conversation=3&panel=diff')
-expect "$page" 'data-diff-pill' "the pill"
+eventually '/?conversation=3&panel=diff' 'data-diff-pill' "the pill"
 expect "$page" 'data-diff="working"' "the working diff"
 expect "$page" 'data-diff-group="Tests"' "tests in their own group"
 expect "$page" 'data-diff-group="Markdown"' "Markdown in its own"
@@ -57,10 +56,9 @@ wait_for 'list.txt:2` (new)' "$j"
 wait_for 'Landed it.' "$j"
 wait_for ' landing "[^"]*-0" landed' "$j"
 idle
-page=$(get '/?conversation=3&panel=diff')
+eventually '/?conversation=3&panel=diff' 'data-diff="landed"' "the landed range"
 expect "$page" 'data-review-card' "the review as a folded card"
 refuse "$page" 'data-diff-draft' "a sent draft"
-expect "$page" 'data-diff="landed"' "the landed range"
 expect "$page" 'data-diff-file="list.txt"' "its files"
 
 # ---- the switch

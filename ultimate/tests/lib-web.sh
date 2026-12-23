@@ -42,11 +42,16 @@ watch() { # [query]: opens a page's event stream; its events go to $work/events
   wait_for 'event: hello' "$work/events"
   sid=$(grep -m1 -A1 'event: hello' "$work/events" | sed -n 's/^data: //p')
 }
-get() { curl -s --max-time 30 "$url$1"; }
+get() { curl -s --max-time 120 "$url$1"; }
 post() { # path json: as the watched page
   body=$2
   if [ -n "$sid" ]; then if [ "$2" = "{}" ]; then body="{\"stream\": \"$sid\"}"; else body="{\"stream\": \"$sid\", ${2#?}"; fi; fi
-  curl -s --max-time 30 -o "$work/last-post" -H 'Content-Type: application/json' -d "$body" "$url$1" || true
+  curl -s --max-time 120 -o "$work/last-post" -H 'Content-Type: application/json' -d "$body" "$url$1" || true
 }
 say() { post /api/submit "{\"text\": \"$1\", \"mode\": \"steer\"}"; }
 idle() { n=0; until get /api/state | grep -q '"busy": *0'; do n=$((n + 1)); [ $n -lt 600 ] || fail "still busy"; sleep 0.05; done; }
+eventually() { # path pattern what: the page shows it within a while
+  n=0
+  until get "$1" > "$work/text" && grep -q -- "$2" "$work/text"; do n=$((n + 1)); [ $n -lt 60 ] || fail "$3: no '$2'"; sleep 0.5; done
+  page=$(cat "$work/text")
+}

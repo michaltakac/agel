@@ -942,9 +942,9 @@
 
 
 
-(def hunk-old-start (fn (l) (or2 (text->int (car (split-once (or2 (second (split-once l "-")) "") ","))) 0)))
+(def hunk-old-start (fn (l) (or2 (text->int (car (split-once (car (split-once (or2 (second (split-once l "-")) "") " ")) ","))) 0)))
 
-(def hunk-start (fn (l) (or2 (text->int (car (split-once (text-after (or2 (second (split-once l "+")) "") "") ","))) 0)))
+(def hunk-start (fn (l) (or2 (text->int (car (split-once (car (split-once (or2 (second (split-once l "+")) "") " ")) ","))) 0)))
 
 
 ; ---- right panel

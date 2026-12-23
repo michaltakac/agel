@@ -117,7 +117,7 @@
 ; they are committed directly, not through choose! (the UI change log).
 (def quiet-choose! (fn (k v) (if (= (choice k nil) v) nil (commit (list 'choose k v)))))
 (on 'conv (fn (c)
-  (let ((d (agent-def (conv-field c 'agent))))
+  (let ((d (get *agents* (or2 (conv-field c 'agent) ""))))   ; none for the internal ones (summaries, the narrator)
     (if (if d (not (= (type-of d) 'list)) #f)
         (let ((pin (get-or d "model" nil)) (fam (or2 (get-or d "family" nil) "default")))
           (if (if pin (not (= pin "")) #f)

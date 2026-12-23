@@ -21,7 +21,7 @@ export HOME="$work/home-dir" PI_CODING_AGENT_DIR="$work/pi"
 fail() { echo "tester: FAIL: $*"; tail -30 "$work/out"; exit 1; }
 wait_for() { n=0; until grep -q -- "$1" "$2" 2>/dev/null; do n=$((n + 1)); [ $n -lt 600 ] || fail "timed out waiting for '$1'"; sleep 0.05; done; }
 mkdir -p "$work/project/tests" "$work/user" "$HOME"
-printf 'sleep 1\necho "ok 1 adds"\necho "ok 2 subtracts"\n' > "$work/project/tests/unit-test.sh"
+printf 'while [ ! -f "%s" ]; do sleep 0.1; done\necho "ok 1 adds"\necho "ok 2 subtracts"\n' "$work/go" > "$work/project/tests/unit-test.sh"
 printf 'echo "ok 1 adds"\necho "not ok 2 divides by zero"\necho "FAIL tests/div.test"\nexit 3\n' > "$work/project/tests/fail-test.sh"
 (cd "$work/project" && git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm init)
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])' 2>/dev/null || echo 4827)
@@ -36,6 +36,9 @@ j="$work/home/journal.agel"
 # ---- 1. refusals, a run, a join, bash refusing tests
 post /api/submit '{"text": "Run the tests.", "mode": "steer"}'
 wait_for 'Started.' "$j"
+# the run ends only once that reply is in, however slow the machine
+n=0; until curl -s "$url/api/state" | grep -q '"busy": *0'; do n=$((n + 1)); [ $n -lt 600 ] || fail "still busy"; sleep 0.05; done
+touch "$work/go"
 grep -q 'test runs test commands only' "$j" || fail "a non-test command was not refused"
 grep -q 'test takes one test command alone' "$j" || fail "a compound command was not refused"
 grep -q 'Run tests with the test tool: (test' "$j" || fail "bash ran tests without a reason"
