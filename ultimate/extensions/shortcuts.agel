@@ -1,36 +1,188 @@
-; shortcuts: change, turn off and reset the keyboard shortcut of any
-; command. Overrides are kept as one choice, so they survive restarts.
+; shortcuts: change, turn off and reset the keyboard shortcut of any command
+; (the original's), for every project on this machine.
+;
+; The map lives under "shortcuts" in the user directory's settings.json: a
+; command's id (what it runs, such as "action:sidebar") to the keys that
+; replace its own, or null to turn it off. Keys are written mod+shift+j; mod
+; is ⌘ on a Mac, Ctrl elsewhere. A change here or a hand edit of the file
+; reaches open pages within a second. Saving replaces only that key's text,
+; so the rest of the file stays as written.
 (defextension "shortcuts" "Change, turn off and reset the keyboard shortcut of any command." #t)
 
-(def key-overrides (fn () (pairs->map (or2 (choice "shortcuts" nil) nil))))
+; ---- the map in settings.json
+
+(def shortcuts-file (fn () (path-join (or2 *user-dir* "/nonexistent") "settings.json")))
+(def *shortcuts-text* nil)
+(def *shortcuts-map* (dict))
+(def read-shortcuts! (fn ()
+  (let ((text (or2 (fs/read (shortcuts-file)) "")))
+    (if (= text *shortcuts-text*) #f
+        (let ((m (get-or (or2 (json-or-nil text) (dict)) "shortcuts" (dict))))
+          (let ((next (if (= (type-of m) 'map) m (dict))))
+            (let ((changed (not (= next *shortcuts-map*))))
+              (def *shortcuts-text* text)
+              (def *shortcuts-map* next)
+              changed)))))))
+;; id -> keys, "" when turned off; an entry that is neither is left out.
+;; Overrides saved by an earlier version (a choice) come first.
+(def key-overrides (fn ()
+  (fold (fn (acc id) (let ((v (get *shortcuts-map* id))) (if (nil? v) (assoc acc id "") (if (if (= (type-of v) 'string) (not (= (text/trim v) "")) #f) (assoc acc id v) acc))))
+        (pairs->map (or2 (choice "shortcuts" nil) nil)) (map-keys *shortcuts-map*))))
 (defkeymap (fn (m)
   (let ((over (key-overrides)))
     ; drop the keys of overridden commands, then add the new ones
     (let ((kept (fold (fn (acc k) (if (has-key? over (get m k)) acc (assoc acc k (get m k)))) (dict) (map-keys m))))
       (fold (fn (acc run) (let ((combo (get over run))) (if (= combo "") acc (assoc acc combo run)))) kept (map-keys over))))))
 
+;; the text span of a top-level key's value in a JSON object, or nil
+(def json-string-end (fn (t i) (let ((b (text-byte t i))) (if (= b 92) (json-string-end t (+ i 2)) (if (= b 34) (+ i 1) (json-string-end t (+ i 1)))))))
+(def json-value-end (fn (t i depth)
+  (if (<= (size t) i) i
+      (let ((b (text-byte t i)))
+        (if (= b 34) (json-value-end t (json-string-end t (+ i 1)) depth)
+        (if (member? b '(123 91)) (json-value-end t (+ i 1) (+ depth 1))
+        (if (member? b '(125 93)) (if (= depth 0) i (json-value-end t (+ i 1) (- depth 1)))
+        (if (if (= b 44) (= depth 0) #f) i (json-value-end t (+ i 1) depth)))))))))
+(def json-key-span (fn (t key i)
+  (let ((q (text/find t "\"" i)))
+    (if (nil? q) nil
+        (let ((end (json-string-end t (+ q 1))))
+          (let ((colon (text/find t ":" end)))
+            (if (nil? colon) nil
+                (let ((stop (json-value-end t (+ colon 1) 0)))
+                  (if (= (text-slice t (+ q 1) (- end 1)) key) (list (+ colon 1) stop)
+                      (if (= (text-byte t (min2 stop (- (size t) 1))) 44) (json-key-span t key (+ stop 1)) nil))))))))))
+(def splice-setting (fn (text key value)
+  (let ((t (if (= (text/trim text) "") "{}" text)))
+    (let ((open (text/find t "{" 0)) (json (json-emit value)))
+      (let ((span (json-key-span t key (+ open 1))))
+        (if span (str (list (text-slice t 0 (car span)) " " json (text-slice t (second span) (size t))))
+            (let ((empty (= (text/trim (text-slice t (+ open 1) (text/find t "}" open))) "")))
+              (str (list (text-slice t 0 (+ open 1)) "\n  " (json-emit key) ": " json (if empty "\n" ",") (text-slice t (+ open 1) (size t)))))))))))
+(def save-shortcuts! (fn (m)
+  (let ((text (or2 (fs/read (shortcuts-file)) "")))
+    (if (if (= (text/trim text) "") #f (nil? (json-or-nil text))) (toast-level! "error" (cat (shortcuts-file) " does not read as JSON; fix it first."))
+        (begin (choose! "shortcuts" nil)
+               (fs/write (shortcuts-file) (splice-setting text "shortcuts" m))
+               (read-shortcuts!)
+               (shortcuts-changed!))))))
+(def shortcuts-changed! (fn ()
+  (def *keymap-json* nil)
+  (def *palette-html* nil)
+  (broadcast "keys" (keymap))
+  (broadcast "palette" (render-palette))
+  (repaint!)))
+(on 'boot (fn (url) (read-shortcuts!) (def *keymap-json* nil)))
+(on 'tick (fn (now) (if (read-shortcuts!) (shortcuts-changed!) nil)))
+;; what the map holds as settings: a choice saved earlier moves into it
+(def shortcuts-with (fn (id keys)
+  (assoc (fold (fn (m k) (if (has-key? m k) m (assoc m k (let ((v (get (key-overrides) k))) (if (= v "") nil v))))) *shortcuts-map* (map-keys (key-overrides))) id keys)))
+
+; ---- the commands and what is wrong with their keys
+
 (def all-commands (fn () (flatten1 (map-list second (commands)))))
-(defdialog "shortcuts" (fn (page)
-  (let ((m (keymap-map)) (over (key-overrides)))
-    (let ((key-of (fn (run) (if (has-key? over run) (get over run)
-                                (or2 (find-first (fn (k) (= (get m k) run)) (map-keys m)) "")))))
-      (dialog-frame "shortcuts-save" "Keyboard shortcuts" "Write a combination like mod+shift+k (mod is ⌘ on a Mac, Ctrl elsewhere); leave empty to turn one off."
-                    (str (list "<div class=\"shortcut-list\">"
-                               (str (map-list (fn (cmd) (str (list "<label><span>" (e (car cmd)) "</span><input" (attr "name" (second cmd)) (attr "value" (key-of (second cmd))) " placeholder=\"none\"></label>")))
-                                              (dedupe (all-commands))))
-                               "</div><button type=\"button\" class=\"btn\" data-post=\"/api/shortcuts-reset\">Reset all</button>"))
-                    "Save")))))
+(def command-owner (fn (cmd) (let ((x (find-first (fn (c) (if (= (third c) (second cmd)) (= (second c) (car cmd)) #f)) *ext-commands*))) (if x (or2 (fifth x) "ultimate") "ultimate"))))
+(def default-keys (fn (run) (let ((m (keymap-map))) (or2 (find-first (fn (k) (= (get m k) run)) (map-keys m)) ""))))
+(def command-keys (fn (run) (let ((over (key-overrides))) (if (has-key? over run) (get over run) (default-keys run)))))
+(def browser-keeps (dict "mod+w" "close tab" "mod+q" "quit" "mod+t" "new tab" "mod+n" "new window" "mod+shift+n" "new private window" "mod+shift+t" "reopen tab" "mod+shift+w" "close window" "mod+tab" "switch apps"))
+(def browser-gives (dict "mod+a" "select all" "mod+c" "copy" "mod+v" "paste" "mod+shift+v" "paste as plain text" "mod+x" "cut" "mod+z" "undo" "mod+shift+z" "redo" "mod+f" "find" "mod+l" "address bar" "mod+r" "reload" "mod+p" "print" "mod+s" "save page"))
+; (dict 'id 'title 'owner 'keys 'default 'state 'problems)
+(def shortcut-rows (fn ()
+  (let ((over (key-overrides)))
+    (let ((rows (map-list (fn (cmd) (let ((run (second cmd)))
+                                      (dict 'id run 'title (car cmd) 'owner (command-owner cmd) 'keys (command-keys run) 'default (default-keys run)
+                                            'state (if (not (has-key? over run)) "default" (if (= (get over run) "") "off" "changed")))))
+                          (dedupe (all-commands)))))
+      (map-list (fn (row)
+                  (let ((keys (get row 'keys)))
+                    (let ((same (if (= keys "") nil (filter (fn (o) (if (= (get o 'keys) keys) (not (= (get o 'id) (get row 'id))) #f)) rows))))
+                      (assoc row 'problems
+                             (filter some? (list (if (if (empty? same) #f (if (= (get row 'state) "changed") #t (any? (fn (o) (= (get o 'state) "changed")) same)))
+                                                     (cat "also " (cat (text/join (map-list (fn (o) (get o 'title)) same) ", ") "; only one of them runs")) nil)
+                                                 (if (has-key? browser-keeps keys) (str (list "the browser keeps it to " (get browser-keeps keys))) nil)
+                                                 (if (has-key? browser-gives keys) (str (list "takes the browser's " (get browser-gives keys))) nil)))))))
+                rows)))))
+(def other-keys (list (list "j / k" "Inbox: next or previous item") (list "shift+enter" "Inbox and cards: accept the picks and send") (list "shift+o" "Inbox: open the branch") (list "a–i, y / n, 1–9" "Question card: choose an option")
+                      (list "/" "Question card: note") (list "escape" "Close a dialog or popover, undo a sent answer") (list "alt+enter" "Composer: queue as a follow-up")))
+
+; ---- the tab
+
+(def shortcut-row (fn (row)
+  (let ((id (get row 'id)) (keys (get row 'keys)) (state (get row 'state)))
+    (str (list "<li class=\"sc-item\" data-shortcut=\"" (e id) "\" data-state=\"" state "\" data-bound=\"" (if (if (= keys "") (= state "off") #t) "yes" "no") "\" data-problems=\"" (count (get row 'problems)) "\"><span class=\"min-w-0 flex-1\"><span class=\"block truncate\">" (e (get row 'title)) "</span>"
+               (str (map-list (fn (p) (str (list "<span class=\"block text-[11.5px] text-warning\" data-shortcut-problem>⚠ " (e p) "</span>"))) (get row 'problems))) "</span>"
+               (if (= keys "") "" (str (list "<button type=\"button\" class=\"sc-act\" data-post=\"/api/shortcut-set\"" (attr "data-arg-id" id) " data-arg-keys=\"\">Turn off</button>")))
+               (if (= state "default") "" (str (list "<button type=\"button\" class=\"sc-act\" data-post=\"/api/shortcut-reset\"" (attr "data-arg-id" id) ">Reset</button>")))
+               "<button type=\"button\" class=\"sc-keys\" data-shortcut-record=\"" (e id) "\" title=\"Press to record new keys\">" (if (= keys "") (if (= state "off") "off" "none") (e (key-label keys))) "</button></li>")))))
+(def shortcuts-tab (fn ()
+  (let ((rows (shortcut-rows)))
+    (str (list "<div class=\"shortcut-list sc-box\" data-shortcuts><div class=\"sc-top\"><div class=\"flex items-center gap-2 font-mono text-[11px] text-muted-foreground\"><span class=\"section-label\">Shortcuts</span><span class=\"min-w-0 truncate\">press a command's keys to change them</span>"
+               "<button type=\"button\" class=\"sc-act ml-auto\" data-post=\"/api/shortcuts-reset\"" (if (empty? (map-keys (key-overrides))) " disabled" "") ">reset all</button></div>"
+               "<div class=\"flex flex-wrap items-center gap-2\"><input id=\"shortcut-search\" type=\"search\" aria-label=\"Search shortcuts\" placeholder=\"Search commands or keys…\" class=\"min-w-40 flex-1 rounded-md border border-border bg-background px-2 py-1 text-[13px]\"><span role=\"radiogroup\" aria-label=\"Show\" class=\"flex gap-0.5\">"
+               (str (map-list (fn (f) (let ((n (if (= f "changed") (count (filter (fn (r) (not (= (get r 'state) "default"))) rows)) (if (= f "problems") (count (filter (fn (r) (not (empty? (get r 'problems)))) rows)) nil))))
+                                        (str (list "<button type=\"button\" role=\"radio\" class=\"sc-filter\" data-shortcut-filter=\"" f "\">" f (if n (say (list " " n)) "") "</button>")))) (list "bound" "all" "changed" "problems")))
+               "</span></div></div>"
+               (str (map-list (fn (owner) (str (list "<section data-shortcut-group><h3 class=\"section-label\">" (e owner) "</h3><ul>" (str (map-list shortcut-row (filter (fn (r) (= (get r 'owner) owner)) rows))) "</ul></section>")))
+                              (dedupe (map-list (fn (r) (get r 'owner)) rows))))
+               "<section data-shortcut-others><h3 class=\"section-label\">other keys</h3><p class=\"text-[12px] text-muted-foreground\">These belong to a card, a list or the composer. Only commands can change theirs.</p><ul>"
+               (str (map-list (fn (o) (str (list "<li class=\"sc-item\"><span class=\"min-w-0 flex-1\">" (e (second o)) "</span><kbd>" (e (car o)) "</kbd></li>"))) other-keys)) "</ul></section></div>")))))
+(defdialog "shortcuts" (fn (page) (dialog-frame "dialog?name=" "Keyboard shortcuts" "" (shortcuts-tab) "")))
+
+(def shortcut-id? (fn (id) (member? id (map-list second (all-commands)))))
+(def normal-keys (fn (keys)
+  (let ((parts (filter (fn (p) (not (= p ""))) (map-list text/trim (text/split (lower-ascii keys) "+")))))
+    (text/join (append (filter (fn (m) (member? m parts)) (list "mod" "alt" "shift")) (filter (fn (p) (not (member? p (list "mod" "alt" "shift")))) parts)) "+"))))
+(def set-shortcut! (fn (id keys)
+  (let ((k (normal-keys keys)))
+    (if (= k (default-keys id)) (reset-shortcut! id)
+        (save-shortcuts! (shortcuts-with id (if (= k "") nil k)))))))
+(def reset-shortcut! (fn (id) (save-shortcuts! (dissoc (shortcuts-with id nil) id))))
+(defaction "shortcut-set" (fn (body page)
+  (let ((id (text-of (arg body "id")))) (if (shortcut-id? id) (set-shortcut! id (text-of (or2 (arg body "keys") ""))) (toast-level! "error" (cat "No command " id))))))
+(defaction "shortcut-reset" (fn (body page) (reset-shortcut! (text-of (arg body "id")))))
 (defaction "shortcuts-save" (fn (body page)
-  (let ((m (keymap-map)) (base (dict)))
-    (let ((changed (fold (fn (acc run)
-                           (let ((v (text/trim (text-of (get body run)))) (current (or2 (find-first (fn (k) (= (get m k) run)) (map-keys m)) "")))
-                             (if (= v current) acc (assoc acc run v))))
-                         (key-overrides)
-                         (filter (fn (k) (member? k (map-list second (all-commands)))) (map-keys body)))))
-      (choose! "shortcuts" (map-list (fn (k) (list k (get changed k))) (map-keys changed)))
-      (def *keymap-json* nil)
-      (set-page page 'dialog "")
-      (toast! "Shortcuts saved; reload the page to use them.")))))
-(defaction "shortcuts-reset" (fn (body page) (choose! "shortcuts" nil) (def *keymap-json* nil) (set-page page 'dialog "")))
+  (each (fn (id) (if (= (normal-keys (text-of (get body id))) (command-keys id)) nil (set-shortcut! id (text-of (get body id))))) (filter shortcut-id? (map-keys body)))
+  (set-page page 'dialog "")))
+; Entries that are neither keys nor null stay for the user to fix.
+(defaction "shortcuts-reset" (fn (body page)
+  (save-shortcuts! (fold (fn (m k) (let ((v (get *shortcuts-map* k))) (if (if (nil? v) #t (if (= (type-of v) 'string) (not (= (text/trim v) "")) #f)) m (assoc m k v)))) (dict) (map-keys *shortcuts-map*)))))
+(defagentaction "shortcuts" "list" ": the shortcuts that differ from their command's own; null is off" (fn (ctx args)
+  (fold (fn (m k) (assoc m k (let ((v (get (key-overrides) k))) (if (= v "") nil v)))) (dict) (map-keys (key-overrides)))))
 (defcommand "Ultimate" "Keyboard shortcuts…" "post:/api/dialog?name=shortcuts" "")
-(defcss ".shortcut-list{max-height:55vh;overflow:auto;display:grid;gap:4px;margin:10px 0} .shortcut-list label{display:flex;justify-content:space-between;gap:10px;font-size:13px} .shortcut-list input{width:160px;font:12px var(--font-mono)}")
+(defcss ".sc-top{position:sticky;top:0;z-index:2;display:grid;gap:8px;padding:8px 0;background:var(--background);border-bottom:1px solid var(--border)}.dialog .sc-top{background:var(--popover)}.dialog [data-shortcuts]{max-height:60vh;overflow:auto;margin-top:8px}
+.sc-item{display:flex;align-items:center;gap:8px;min-height:32px;padding:3px 0;border-bottom:1px solid color-mix(in oklab,var(--border) 60%,transparent);font-size:13px}.sc-item[hidden],[data-shortcut-group][hidden]{display:none}
+.sc-act,.sc-filter{font:11px var(--font-mono);color:var(--muted-foreground);padding:3px 6px;border-radius:5px}.sc-act:hover,.sc-filter:hover,.sc-filter[aria-checked=true]{background:var(--accent);color:var(--foreground)}.sc-act:disabled{opacity:.4;pointer-events:none}
+.sc-keys{flex:none;min-width:64px;padding:2px 8px;border:1px solid var(--border);border-radius:5px;background:var(--muted);font:11px var(--font-mono)}.sc-keys.recording{border-color:var(--brand);color:var(--brand)}
+.sc-box section h3{margin:14px 0 4px}@media(pointer:coarse){.sc-act,.sc-keys,.sc-filter{min-height:36px}}")
+(defclient "(() => {
+  let filter = 'bound', query = '', rec = null;
+  Ultimate.on('keys', (t) => { const k = document.getElementById('keys'); if (k) k.textContent = t; });
+  Ultimate.on('palette', (t) => { const p = document.getElementById('palette'); if (p && p.hidden) p.outerHTML = t; });
+  function show() {
+    const box = document.querySelector('[data-shortcuts]'); if (!box) return;
+    const i = box.querySelector('#shortcut-search'); if (i && document.activeElement !== i && i.value !== query) i.value = query;
+    box.querySelectorAll('[data-shortcut-filter]').forEach((b) => b.setAttribute('aria-checked', b.dataset.shortcutFilter === filter));
+    box.querySelectorAll('[data-shortcut]').forEach((li) => {
+      const keep = { bound: li.dataset.bound === 'yes', all: true, changed: li.dataset.state !== 'default', problems: li.dataset.problems !== '0' }[filter];
+      li.hidden = !keep || (query && !(li.textContent + ' ' + li.dataset.shortcut).toLowerCase().includes(query.toLowerCase()));
+    });
+    box.querySelectorAll('[data-shortcut-group]').forEach((g) => { g.hidden = !g.querySelector('[data-shortcut]:not([hidden])'); });
+    if (rec) { const b = box.querySelector('[data-shortcut-record=\"' + CSS.escape(rec) + '\"]'); if (b) { b.classList.add('recording'); b.textContent = 'press keys…'; } }
+  }
+  const stop = () => { if (!rec) return; const b = document.querySelector('.sc-keys.recording'); if (b) { b.classList.remove('recording'); b.textContent = b.dataset.was || b.textContent; } rec = null; };
+  document.addEventListener('click', (e) => {
+    const f = e.target.closest('[data-shortcut-filter]'); if (f) { filter = f.dataset.shortcutFilter; show(); return; }
+    const b = e.target.closest('[data-shortcut-record]'); if (!b) { stop(); return; }
+    stop(); b.dataset.was = b.textContent; rec = b.dataset.shortcutRecord; b.focus(); show();
+    if (matchMedia('(pointer: coarse)').matches) b.textContent = 'needs a keyboard';
+  });
+  document.addEventListener('focusout', (e) => { if (rec && e.target.closest?.('.sc-keys.recording') && document.contains(e.target)) stop(); });
+  document.addEventListener('keydown', (e) => {
+    if (!rec) return; e.preventDefault(); e.stopImmediatePropagation();
+    if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+    const id = rec; stop(); if (e.key === 'Escape') return;
+    Ultimate.post('/api/shortcut-set', { id, keys: Ultimate.keyName(e) });
+  }, true);
+  document.addEventListener('input', (e) => { if (e.target.id === 'shortcut-search') { query = e.target.value; show(); } });
+  Ultimate.onPatch(show); show();
+})();")

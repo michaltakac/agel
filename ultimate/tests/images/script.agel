@@ -1,0 +1,7 @@
+; Replies for tests/images.sh (the scripted provider), in the web server.
+(ultimate
+  "```call\n(subagent \"looker\" \"Say what the picture shows.\" \"latest\")\n(read \"notes.png\")\n(read \"big.png\")\n(mcp \"eye\" \"look\" \"{}\")\n(subagent \"blind\" \"Look.\" \"latest\")\n(subagent \"looker\" \"Look at the server's picture.\" \"latest\")\n(message 3 \"x\" #t 99999)\n(message 3 \"Look again.\" #t \"latest\")\n```"
+  "@saw:Multiply coordinates by 2.00"
+  "Noted." "Noted." "Noted." "Noted.")
+(looker "@saw:/images/" "@saw:/images/" "@saw:/images/" "@saw:/images/")
+(blind "I should not run.")

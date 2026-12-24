@@ -1,106 +1,492 @@
-; mcp: connects the MCP servers in settings "mcpServers" and lets agents use
-; their tools through one `mcp` tool. A stdio server reads its input from a
-; file the instance appends JSON-RPC lines to (`tail -f file | server`),
-; since a spawned process's standard input is written once. HTTP servers
-; (`url`) are called through curl.
+; mcp: connects the MCP servers in settings `mcpServers` and lets agents use
+; their tools through one `mcp` tool, as the original's.
 ;
-; settings: {"mcpServers": {"name": {"command": "npx", "args": [...], "env": {...}}
-;                          "other": {"url": "https://…/mcp", "headers": {...}}}}
+; settings: {"mcpServers": {
+;   "files": {"command": "npx", "args": [...], "env": {...}, "cwd": "..."},
+;   "other": {"type": "http", "url": "https://…/mcp", "headers": {"Authorization": "Bearer ${MY_TOKEN}"}}}}
+;
+; User and project servers merge by name, a trusted project's entry wins,
+; `"disabled": true` leaves one out. A stdio server is a process whose stdin
+; stays open; a Streamable HTTP one is reached through curl, its headers
+; passed on curl's stdin so no secret shows in the process list. `${NAME}`
+; in args, env, url or headers is the secret NAME; the names are declared,
+; so the Secrets panel lists them.
+;
+; Each server connects on its own (initialize, then tools/list). A failure
+; or a dropped connection retries after 5 s, doubling up to 5 minutes; a
+; saved settings file reconnects every server, a saved secret the servers
+; that missed it. Every request, on either transport, is a continuation in
+; *mcp-waits* that runs once with the answer: the JSON-RPC message, or a map
+; with "failed" (and "broken" when the connection itself failed).
 (defextension "mcp" "MCP servers from settings mcpServers, through one mcp tool." #t)
 
-(def *mcp* (dict))        ; name -> {h in buf next tools state error}
-(def *mcp-answers* (dict)) ; "name/id" -> parsed response
+(def *mcp* (dict))        ; name -> {name source transport cfg state tools error missing retry-at attempts gen h buf err session proto secrets}
+(def *mcp-waits* (dict))  ; "name/gen/id" -> (continuation deadline-ms)
+(def *mcp-parked* nil)    ; ((name thunk) ...): calls waiting for a server to settle
+(def *mcp-results* (dict)) ; call key -> (output error?)
+(def *mcp-next* 0)        ; request ids, generations and call keys
+(def *mcp-started* #f)
+(def mcp-serial (fn () (def *mcp-next* (+ *mcp-next* 1)) *mcp-next*))
 
-(def mcp-servers (fn () (get-or *settings* "mcpServers" (dict))))
+(def mcp-get (fn (name key) (let ((s (get-or *mcp* name nil))) (if s (get-or s key nil) nil))))
+(def mcp-put! (fn (name kvs) (if (has-key? *mcp* name) (def *mcp* (assoc *mcp* name (fields (get *mcp* name) kvs))) nil) (repaint!)))
+(def mcp-names (fn () (map-keys *mcp*)))
+(def mcp-timeout-ms 600000)
 
-(def mcp-send (fn (name msg)
-  (let ((s (get *mcp* name)))
-    (fs/append-sync (get s 'in) (cat (json-emit msg) "\n")))))
+; ---- configuration
 
-(def mcp-start (fn (name)
-  (let ((cfg (get (mcp-servers) name)))
-    (if (has-key? cfg "url") (def *mcp* (assoc *mcp* name (dict 'state 'http 'url (get cfg "url") 'next 1 'tools nil)))
-        (let ((in (path-join *home* (cat "mcp/" (cat name ".in")))))
-          (fs/mkdir (path-join *home* "mcp"))
-          (fs/write in "")
-          (let ((env (get-or cfg "env" (dict))))
-            (let ((cmd (str (list "tail -n +1 -f " (sh-quote in) " | exec env "
-                                  (text/join (map-list (fn (k) (cat k (cat "=" (sh-quote (get env k))))) (map-keys env)) " ")
-                                  " " (sh-quote (get cfg "command")) " "
-                                  (text/join (map-list sh-quote (get-or cfg "args" nil)) " ")))))
-              (def *mcp* (assoc *mcp* name (dict 'h (proc/spawn (list "/bin/sh" "-c" cmd) *project* nil) 'in in 'buf "" 'next 2 'tools nil 'state 'starting 'err "")))
-              (mcp-send name (dict "jsonrpc" "2.0" "id" 1 "method" "initialize"
-                                   "params" (dict "protocolVersion" "2025-06-18" "capabilities" (dict) "clientInfo" (dict "name" "ultimate-agel" "version" "0.1")))))))))))
+(def mcp-text-map? (fn (v) (if (= (type-of v) 'map) (all? (fn (x) (= (type-of x) 'string)) (map-vals v)) #f)))
+(def mcp-entry-error (fn (v)
+  (if (not (= (type-of v) 'map)) "must be an object"
+  (if (= (type-of (get-or v "url" nil)) 'string)
+      (if (= (get-or v "type" "") "sse") "the legacy SSE transport is not supported; use Streamable HTTP"
+          (if (if (some? (get-or v "headers" nil)) (not (mcp-text-map? (get v "headers"))) #f) "headers must map names to strings" nil))
+  (if (not (= (type-of (get-or v "command" nil)) 'string)) "needs a command or a url"
+  (if (let ((a (get-or v "args" nil))) (if (nil? a) #f (if (= (type-of a) 'list) (any? (fn (x) (not (= (type-of x) 'string))) a) #t))) "args must be a list of strings"
+  (if (if (some? (get-or v "env" nil)) (not (mcp-text-map? (get v "env"))) #f) "env must map names to strings"
+      nil)))))))
+; name -> server state, user entries then the project's
+(def mcp-configured (fn ()
+  (fold (fn (acc layer)
+          (let ((entries (get-or (or2 (json-or-nil (or2 (fs/read (path-join (second layer) "settings.json")) "")) (dict)) "mcpServers" nil)))
+            (if (not (= (type-of entries) 'map)) acc
+                (fold (fn (acc name)
+                        (let ((v (get entries name)) (base (dissoc acc name)))
+                          (if (if (= (type-of v) 'map) (= (get-or v "disabled" #f) #t) #f) base
+                              (let ((wrong (mcp-entry-error v)))
+                                (assoc base name (dict 'name name 'source (car layer) 'cfg (if wrong nil v)
+                                                       'transport (if (if (= (type-of v) 'map) (= (type-of (get-or v "url" nil)) 'string) #f) "http" "stdio")
+                                                       'state (if wrong 'failed 'connecting) 'error (if wrong (cat "Invalid entry: " wrong) nil)
+                                                       'tools nil 'attempts 0 'gen 0 'buf "" 'err "" 'secrets nil))))))
+                      acc (map-keys entries)))))
+        (dict) (filter (fn (l) (not (= (car l) 'builtin))) (layers)))))
 
-; Reads what a stdio server wrote; complete lines are responses.
-(def mcp-pump (fn (name)
-  (let ((s (get *mcp* name)))
-    (if (if s (some? (get s 'h)) #f)
-        (let ((chunk (proc/read (get s 'h))))
-          (let ((buf (cat (get s 'buf) (get chunk 'out))) (err (clip (cat (get s 'err) (get chunk 'err)) 4000)))
-            (let ((parts (text/split buf "\n")))
-              (def *mcp* (assoc *mcp* name (fields s (list 'buf (last parts) 'err err))))
-              (each (fn (line) (if (= (text/trim line) "") nil (mcp-handle name (with-handler (* p) nil (json-parse line))))) (take parts (- (count parts) 1)))
-              (if (some? (proc/status (get s 'h))) (def *mcp* (assoc *mcp* name (fields (get *mcp* name) (list 'state 'exited 'h nil)))) nil))))
-        nil))))
-(def mcp-handle (fn (name msg)
-  (if (if (= (type-of msg) 'map) (has-key? msg "id") #f)
-      (let ((id (get msg "id")))
-        (if (= id 1)
-            (begin (mcp-send name (dict "jsonrpc" "2.0" "method" "notifications/initialized"))
-                   (mcp-send name (dict "jsonrpc" "2.0" "id" 0 "method" "tools/list"))
-                   (def *mcp* (assoc *mcp* name (assoc (get *mcp* name) 'state 'listing))))
-            (if (= id 0)
-                (def *mcp* (assoc *mcp* name (fields (get *mcp* name) (list 'state 'ready 'tools (get-or (get-or msg "result" (dict)) "tools" nil)))))
-                (def *mcp-answers* (assoc *mcp-answers* (cat name (cat "/" (int->text id))) msg)))))
+; ---- secrets: ${NAME}
+
+(def mcp-placeholders (fn (text)
+  (filter some? (map-list (fn (part) (let ((kv (split-once part "}"))) (if (if (some? (second kv)) (secret-name-ok? (car kv)) #f) (car kv) nil)))
+                          (cdr (text/split text "${"))))))
+(def mcp-cfg-texts (fn (cfg)
+  (if (nil? cfg) nil
+      (if (has-key? cfg "url") (cons (get cfg "url") (map-vals (or2 (get-or cfg "headers" nil) (dict))))
+          (append (or2 (get-or cfg "args" nil) nil) (map-vals (or2 (get-or cfg "env" nil) (dict))))))))
+(def mcp-cfg-secrets (fn (cfg) (dedupe (flatten1 (map-list mcp-placeholders (mcp-cfg-texts cfg))))))
+; one pass from left to right, so a secret's own text is never expanded
+(def mcp-expand (fn (text)
+  (let ((parts (text/split text "${")))
+    (str (cons (car parts)
+               (map-list (fn (part)
+                           (let ((kv (split-once part "}")))
+                             (if (if (some? (second kv)) (secret-name-ok? (car kv)) #f)
+                                 (cat (or2 (secret (car kv)) "") (second kv))
+                                 (cat "${" part))))
+                         (cdr parts)))))))
+(def mcp-redact (fn (name text)
+  (fold (fn (t s) (if (= s "") t (text/replace-all t s "***"))) (text-of text) (or2 (mcp-get name 'secrets) nil))))
+(defsecrets (fn ()
+  (let ((uses (flatten1 (map-list (fn (n) (map-list (fn (s) (list s n)) (mcp-cfg-secrets (mcp-get n 'cfg)))) (mcp-names)))))
+    (map-list (fn (s) (let ((ns (dedupe (map-list second (filter (fn (u) (= (car u) s)) uses)))))
+                        (list s (str (list "Used by the MCP server" (if (< 1 (count ns)) "s " " ") (text/join ns ", "))) nil)))
+              (dedupe (map-list car uses))))))
+
+; ---- requests
+
+(def mcp-wait-key (fn (name id) (say (list name "/" (or2 (mcp-get name 'gen) 0) "/" id))))
+(def mcp-answered! (fn (key msg)
+  (let ((w (get-or *mcp-waits* key nil)))
+    (if (nil? w) nil (begin (def *mcp-waits* (dissoc *mcp-waits* key)) ((car w) msg))))))
+; params is JSON text, so a caller's own JSON goes through unchanged
+(def mcp-body (fn (id method params)
+  (str (list "{\"jsonrpc\":\"2.0\"" (if (nil? id) "" (str (list ",\"id\":" id))) ",\"method\":" (json-emit method) (if (nil? params) "" (str (list ",\"params\":" params))) "}"))))
+; Sends a request; (then msg) runs once. Answers its wait key.
+(def mcp-request! (fn (name method params then)
+  (let ((id (mcp-serial)))
+    (let ((key (mcp-wait-key name id)))
+      (def *mcp-waits* (assoc *mcp-waits* key (list then (+ (clock/ms) mcp-timeout-ms))))
+      (if (= (mcp-get name 'transport) "http") (mcp-post! name key id (mcp-body id method params))
+          (mcp-write! name (mcp-body id method params)))
+      key))))
+(def mcp-notify! (fn (name method params)
+  (if (= (mcp-get name 'transport) "http") (mcp-post! name nil nil (mcp-body nil method params))
+      (mcp-write! name (mcp-body nil method params)))))
+(def mcp-write! (fn (name body)
+  (let ((h (mcp-get name 'h))) (if h (with-handler (* p) #f (proc/write h (cat body "\n"))) #f))))
+
+; ---- Streamable HTTP, through curl
+
+(def mcp-curl-config (fn (name extra body)
+  (let ((cfg (mcp-get name 'cfg)))
+    (let ((own (or2 (get-or cfg "headers" nil) (dict))))
+      (unlines (append (list (cat "url = " (json-quote (mcp-expand (get cfg "url")))))
+                       (append (map-list (fn (h) (cat "header = " (json-quote h)))
+                                         (append (map-list (fn (k) (str (list k ": " (mcp-expand (get own k))))) (map-keys own))
+                                                 (append extra
+                                                         (append (if (mcp-get name 'session) (list (cat "Mcp-Session-Id: " (mcp-get name 'session))) nil)
+                                                                 (if (mcp-get name 'proto) (list (cat "MCP-Protocol-Version: " (mcp-get name 'proto))) nil)))))
+                               (if (nil? body) nil (list (cat "data-binary = " (json-quote body)))))))))))
+; curl -i output: (status headers-text body)
+(def mcp-http-split (fn (out)
+  (let ((at (if (starts-with? out "HTTP/") (text/find out "\r\n\r\n" 0) nil)))
+    (if (nil? at) (list 0 "" out)
+        (let ((head (text-slice out 0 at)) (rest (text-slice out (+ at 4) (size out))))
+          (let ((status (or2 (text->int (or2 (second (text/split (car (text/split head "\r\n")) " ")) "")) 0)))
+            (if (if (starts-with? rest "HTTP/") (< status 400) #f) (mcp-http-split rest) (list status head rest))))))))
+(def mcp-http-header (fn (head name)
+  (let ((l (find-first (fn (l) (starts-with? (lower-ascii l) (cat name ":"))) (text/split head "\r\n"))))
+    (if l (text/trim (second (split-once l ":"))) nil))))
+; every JSON-RPC message in an answer: plain JSON, or server-sent events
+(def mcp-http-messages (fn (body)
+  (let ((whole (if (starts-with? (text/trim body) "{") (json-or-nil body) nil)))
+    (if whole (list whole)
+        (filter some? (map-list (fn (event)
+                                  (let ((data (map-list (fn (l) (text/trim (text-slice l 5 (size l)))) (filter (fn (l) (starts-with? l "data:")) (lines event)))))
+                                    (if (empty? data) nil (json-or-nil (unlines data)))))
+                                (text/split (text/replace-all body "\r\n" "\n") "\n\n")))))))
+(def mcp-http-detail (fn (body) (let ((t (text/trim body))) (if (= t "") "" (cat ": " (clip (first-line t) 300))))))
+; the answer when an HTTP exchange held no message for the request
+(def mcp-http-failure (fn (code status body err)
+  (if (not (= code 0))
+      (dict "failed" (if (= code 28) "No progress from the server for 10 minutes" (if (= (text/trim err) "") (say (list "curl exit " code)) (first-line (text/trim err))))
+            "broken" (not (= code 28)))
+      (dict "failed" (str (list "HTTP " status (if (= status 429) " (rate limited)" "") (mcp-http-detail body))) "broken" (not (= status 429))))))
+; aborts after ten minutes without a byte from the server
+(def mcp-post! (fn (name key id body)
+  (start-job (list "curl" "-sS" "-N" "-i" "-X" "POST" "--connect-timeout" "30" "--speed-limit" "1" "--speed-time" "600" "-K" "-") nil
+             (cat (mcp-curl-config name (list "Content-Type: application/json" "Accept: application/json, text/event-stream" "Expect:") body) "\n")
+             (fn (out err code)
+               (let ((r (mcp-http-split out)))
+                 (let ((status (car r)) (session (mcp-http-header (second r) "mcp-session-id")))
+                   (let ((msgs (if (if (<= 200 status) (< status 300) #f) (mcp-http-messages (third r)) nil)))
+                     (let ((mine (find-first (fn (m) (if (has-key? m "method") #f (= (text-of (get-or m "id" "")) (text-of id)))) msgs)))
+                       (if (nil? key) nil
+                           (if (not (has-key? *mcp-waits* key)) nil
+                               (begin
+                                 (if session (mcp-put! name (list 'session session)) nil)
+                                 (each (fn (m) (if (has-key? m "method") (mcp-incoming name m) nil)) msgs)
+                                 (mcp-answered! key (if mine mine (mcp-http-failure code status (third r) err))))))))))))))
+
+; Notifications outside a request come on a GET stream; a server without one
+; answers 405. The shell holds curl until its own stdin closes, so the
+; stream ends with this process.
+(def mcp-listen-script "cfg=$(while IFS= read -r l && [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done)
+{ printf '%s\\n' \"$cfg\" | curl -s -N -K - -w '\\n[stream ended]\\n'; } &
+c=$!
+cat >/dev/null
+pkill -P $c 2>/dev/null
+kill $c 2>/dev/null
+exit 0")
+(def *mcp-listens* (dict)) ; "name/gen" -> list_changed notifications seen
+(def mcp-listen! (fn (name)
+  (let ((seen (mcp-wait-key name "")))
+    (let ((h (start-open-job (list "/bin/sh" "-c" mcp-listen-script) nil
+               (fn (h out)
+                 (let ((n (occurrences out "notifications/tools/list_changed")))
+                   (if (if (= seen (mcp-wait-key name "")) (< (get-or *mcp-listens* seen 0) n) #f)
+                       (begin (def *mcp-listens* (assoc *mcp-listens* seen n)) (mcp-list-tools! name (fn (r) nil))) nil))
+                 (if (contains? out "[stream ended]") (proc/write h nil) nil))
+               (fn (out err code) (def *mcp-listens* (dissoc *mcp-listens* seen))))))
+      (proc/write h (cat (mcp-curl-config name (list "Accept: text/event-stream") nil) "\n\n"))
+      (mcp-put! name (list 'listen h))))))
+
+; ---- connecting
+
+(def mcp-fail! (fn (name error)
+  (let ((attempts (or2 (mcp-get name 'attempts) 0)) (text (mcp-redact name error)))
+    (let ((delay (min2 300000 (* 5000 (fold (fn (acc i) (min2 64 (* 2 acc))) 1 (range 0 attempts))))))
+      (mcp-put! name (list 'state 'failed 'error text 'attempts (+ attempts 1) 'retry-at (+ (clock/epoch-ms) delay)))
+      (mcp-drop! name "Disconnected")
+      (mcp-settled! name)))))
+; closes the connection and answers everything that waited on it
+(def mcp-drop! (fn (name why)
+  (let ((h (mcp-get name 'h)) (listen (mcp-get name 'listen)) (prefix (mcp-wait-key name "")))
+    (if h (with-handler (* p) nil (proc/close h)) nil)
+    (if listen (with-handler (* p) nil (proc/write listen nil)) nil)
+    (mcp-put! name (list 'h nil 'listen nil 'session nil 'proto nil 'buf ""))
+    (each (fn (key) (mcp-answered! key (dict "failed" why "broken" #t))) (filter (fn (k) (starts-with? k prefix)) (map-keys *mcp-waits*))))))
+(def mcp-close! (fn (name why) (mcp-put! name (list 'state 'closing)) (mcp-drop! name why)))
+(def mcp-settled! (fn (name)
+  (let ((mine (filter (fn (x) (= (car x) name)) *mcp-parked*)))
+    (def *mcp-parked* (filter (fn (x) (not (= (car x) name))) *mcp-parked*))
+    (each (fn (x) ((second x))) mine))))
+(def mcp-connect! (fn (name)
+  (let ((cfg (mcp-get name 'cfg)))
+    (if (nil? cfg) nil
+        (let ((names (mcp-cfg-secrets cfg)))
+          (let ((missing (find-first (fn (n) (nil? (secret n))) names)))
+            (mcp-put! name (list 'state 'connecting 'error nil 'missing missing 'retry-at nil 'gen (mcp-serial) 'buf "" 'err "" 'secrets (filter some? (map-list secret names))))
+            (if missing (mcp-fail! name (str (list "Missing secret " missing ": add it in the Secrets panel (⌘K → Secrets)")))
+                (let ((opened (if (= (mcp-get name 'transport) "http") #t (with-handler (* p) (text-of (get p 'message)) (mcp-spawn! name cfg)))))
+                  (if (= (type-of opened) 'string) (mcp-fail! name opened) (mcp-handshake! name))))))))))
+; the server inherits Ultimate's environment, plus env
+(def mcp-spawn! (fn (name cfg)
+  (let ((env (or2 (get-or cfg "env" nil) (dict))) (cwd (get-or cfg "cwd" nil)))
+    (let ((h (proc/open (append (cons "env" (map-list (fn (k) (str (list k "=" (mcp-expand (get env k))))) (map-keys env)))
+                                (cons (get cfg "command") (map-list mcp-expand (or2 (get-or cfg "args" nil) nil))))
+                        (if (= (type-of cwd) 'string) cwd *project*))))
+      (mcp-put! name (list 'h h))
+      #t))))
+(def mcp-handshake! (fn (name)
+  (mcp-request! name "initialize" (json-emit (dict "protocolVersion" "2025-06-18" "capabilities" (dict "roots" (dict)) "clientInfo" (dict "name" "ultimate-agel" "version" "0.1")))
+    (fn (msg)
+      (if (mcp-refused msg) (mcp-connect-failed name msg)
+          (begin
+            (mcp-put! name (list 'proto (get-or (or2 (get-or msg "result" nil) (dict)) "protocolVersion" "2025-06-18")))
+            (mcp-notify! name "notifications/initialized" nil)
+            (mcp-list-tools! name (fn (r)
+              (if (mcp-refused r) (mcp-connect-failed name r)
+                  (begin (mcp-put! name (list 'state 'connected 'error nil 'attempts 0))
+                         (if (= (mcp-get name 'transport) "http") (mcp-listen! name) nil)
+                         (mcp-settled! name)))))))))))
+; why an answer is no answer, or nil
+(def mcp-refused (fn (msg)
+  (if (has-key? msg "failed") (get msg "failed")
+      (if (some? (get-or msg "error" nil)) (text-of (get-or (get msg "error") "message" "unknown error")) nil))))
+(def mcp-connect-failed (fn (name msg)
+  (if (= (mcp-get name 'state) 'connecting)
+      (let ((err (last (filter (fn (l) (not (= (text/trim l) ""))) (lines (or2 (mcp-get name 'err) ""))))))
+        (mcp-fail! name (str (list (mcp-refused msg) (if err (cat ": " err) "")))))
       nil)))
+(def mcp-list-tools! (fn (name then) (mcp-list-page! name nil nil then)))
+(def mcp-list-page! (fn (name cursor acc then)
+  (mcp-request! name "tools/list" (if cursor (json-emit (dict "cursor" cursor)) "{}")
+    (fn (msg)
+      (if (mcp-refused msg) (then msg)
+          (let ((r (or2 (get-or msg "result" nil) (dict))))
+            (let ((tools (append acc (or2 (get-or r "tools" nil) nil))) (next (get-or r "nextCursor" nil)))
+              (if (if next (< (count tools) 5000) #f) (mcp-list-page! name next tools then)
+                  (begin (mcp-put! name (list 'tools tools)) (then msg))))))))))
 
-(on 'boot (fn (x) (each mcp-start (map-keys (mcp-servers)))))
-(on 'tick (fn (now) (each mcp-pump (map-keys *mcp*))))
+; ---- what servers send on their own
+
+(def mcp-incoming (fn (name msg)
+  (let ((method (get-or msg "method" "")) (id (get-or msg "id" nil)))
+    (if (nil? id)
+        (if (= method "notifications/tools/list_changed") (mcp-list-tools! name (fn (r) nil))
+        (if (= method "notifications/progress")
+            (let ((key (mcp-wait-key name (text-of (get-or (or2 (get-or msg "params" nil) (dict)) "progressToken" "")))))
+              (if (has-key? *mcp-waits* key) (def *mcp-waits* (assoc *mcp-waits* key (list (car (get *mcp-waits* key)) (+ (clock/ms) mcp-timeout-ms)))) nil))
+            nil))
+        (mcp-write! name (json-emit
+          (if (= method "ping") (dict "jsonrpc" "2.0" "id" id "result" (dict))
+          (if (= method "roots/list") (dict "jsonrpc" "2.0" "id" id "result" (dict "roots" (list (dict "uri" (cat "file://" *project*) "name" (basename *project*)))))
+              (dict "jsonrpc" "2.0" "id" id "error" (dict "code" (- 0 32601) "message" (cat "Method not found: " method)))))))))))
+(def mcp-line! (fn (name line)
+  (let ((msg (if (= (text/trim line) "") nil (json-or-nil line))))
+    (if (nil? msg) nil
+        (if (has-key? msg "method") (mcp-incoming name msg)
+            (mcp-answered! (mcp-wait-key name (text-of (get-or msg "id" ""))) msg))))))
+(def mcp-take! (fn (name out err)
+  (if (if (= out "") (= err "") #f) nil
+      (let ((parts (text/split (cat (mcp-get name 'buf) out) "\n")) (all (cat (mcp-get name 'err) err)))
+        (def *mcp* (assoc *mcp* name (fields (get *mcp* name) (list 'buf (last parts) 'err (if (< 4000 (size all)) (text-slice all (char-start all (- (size all) 4000)) (size all)) all)))))
+        (each (fn (line) (mcp-line! name line)) (take parts (- (count parts) 1)))))))
+(def mcp-pump (fn (name)
+  (let ((h (mcp-get name 'h)))
+    (if (nil? h) nil
+        (let ((chunk (proc/read h)))
+          (let ((code (proc/status h)))
+            (mcp-take! name (get chunk 'out) (get chunk 'err))
+            (if (if (some? code) (= h (mcp-get name 'h)) #f)
+                (let ((more (proc/read h)))
+                  (mcp-take! name (cat (get more 'out) "\n") (get more 'err))
+                  (if (= (mcp-get name 'state) 'connected) (mcp-fail! name "Disconnected")
+                      (mcp-connect-failed name (dict "failed" (say (list "The server exited with code " code))))))
+                nil)))))))
+
+(def *mcp-doc* "- (mcp) lists the configured MCP servers; (mcp server) lists a server's tools with their input schemas, or only their names when the schemas are too large; (mcp server match \"regex\") lists only the tools whose names match; (mcp server tool \"{json arguments}\") calls one. In codemode, (tool (list 'mcp ...)) runs many calls and filters their results.")
+(def mcp-start-all! (fn ()
+  (let ((before (mcp-names)))
+    (each (fn (n) (mcp-close! n "Reconnecting")) before)
+    (def *mcp* (mcp-configured))
+    (def *mcp-started* #t)
+    ; the prompt names the servers, so it changes only when the configuration does
+    (def *tools* (assoc *tools* "mcp" (assoc (get *tools* "mcp") 'doc (if (empty? (mcp-names)) *mcp-doc* (str (list *mcp-doc* " Servers: " (text/join (mcp-names) ", ") "."))))))
+    (each mcp-connect! (mcp-names))
+    (each (fn (n) (if (has-key? *mcp* n) nil (mcp-settled! n))) before))))
+(def mcp-housekeeping (fn (now)
+  (each (fn (n) (let ((at (mcp-get n 'retry-at))) (if (if at (<= at now) #f) (mcp-connect! n) nil))) (mcp-names))
+  (each (fn (key) (let ((w (get-or *mcp-waits* key nil)))
+                    (if (if w (< (second w) (clock/ms)) #f) (mcp-answered! key (dict "failed" "No answer in 10 minutes" "broken" #f)) nil)))
+        (map-keys *mcp-waits*))))
+(def mcp-reconnect! (fn (name) (mcp-close! name "Reconnecting") (mcp-put! name (list 'attempts 0)) (mcp-connect! name)))
+(on 'boot (fn (x) (mcp-start-all!)))
+(on 'settings (fn (x) (mcp-start-all!)))
+(on 'secret (fn (secret-name) (each (fn (n) (if (= (mcp-get n 'missing) secret-name) (mcp-reconnect! n) nil)) (mcp-names))))
+(on 'tick (fn (now) (mcp-housekeeping now)))
+(defpump (fn () (filter some? (map-list (fn (n) (mcp-get n 'h)) (mcp-names)))) (fn () (each mcp-pump (mcp-names))))
+(defswitch (fn (on) (if on (mcp-start-all!) (begin (each (fn (n) (mcp-close! n "The mcp extension is off")) (mcp-names)) (def *mcp* (dict))))))
+
+; ---- the tool
 
 (def mcp-result-text (fn (msg)
   (if (has-key? msg "error") (list (cat "MCP error: " (text-of (get-or (get msg "error") "message" "unknown"))) #t)
       (let ((r (get-or msg "result" (dict))))
-        (list (unlines (map-list (fn (c) (if (= (get-or c "type" "") "text") (get c "text") (json-emit c))) (get-or r "content" nil)))
-              (get-or r "isError" #f))))))
+        (let ((parts (map-list mcp-part (or2 (get-or r "content" nil) nil))))
+          (list (unlines (filter some? (map-list car parts))) (get-or r "isError" #f) (filter some? (map-list second parts))))))))
 
-(def mcp-call (fn (name tool args)
-  (let ((s (get *mcp* name)))
-    (if (nil? s) (fail (cat "No MCP server named " (cat name (cat ". Servers: " (text/join (map-keys (mcp-servers)) ", ")))))
-        (let ((id (get s 'next)) (msg (dict "jsonrpc" "2.0" "id" (get s 'next) "method" "tools/call" "params" (dict "name" tool "arguments" args))))
-          (def *mcp* (assoc *mcp* name (assoc s 'next (+ id 1))))
-          (if (= (get s 'state) 'http)
-              (proc-op (curl-argv "POST" (get s 'url) (list "Content-Type: application/json" "Accept: application/json, text/event-stream") "x") nil (json-emit msg)
-                       (fn (out err code)
-                         (let ((r (curl-result out)))
-                           (let ((body (second r)))
-                             ; a streamable-HTTP answer may come as one SSE event
-                             (let ((json (if (contains? body "data: ") (text/trim (first-line (second (split-once body "data: ")))) body)))
-                               (mcp-result-text (with-handler (* p) (dict "error" (dict "message" (cat "unreadable answer: " (clip body 300)))) (json-parse json))))))))
-              (begin
-                (mcp-send name msg)
-                (let ((key (cat name (cat "/" (int->text id)))) (deadline (+ (clock/ms) 300000)))
-                  (pending (dict 'handle (get s 'h)
-                                 'poll (fn () (mcp-pump name)
-                                         (if (has-key? *mcp-answers* key)
-                                             (let ((m (get *mcp-answers* key))) (def *mcp-answers* (dissoc *mcp-answers* key)) (mcp-result-text m))
-                                             (if (< deadline (clock/ms)) (fail "The MCP server did not answer in 5 minutes.") nil)))))))))))))
+; One content item as (text image-name): an image is kept for the model to see.
+(def mcp-part (fn (c)
+  (let ((type (get-or c "type" "")))
+    (if (= type "text") (list (text-of (get-or c "text" "")) nil)
+        (if (if (= type "image") (= (type-of (get-or c "data" nil)) 'string) #f)
+            (let ((r (keep-image-base64 (get c "data"))))
+              (list (if (get r 'name) (if (= (get r 'note) "") nil (get r 'note)) (str (list "[an image the server sent could not be shown: " (get r 'error) "]"))) (get r 'name)))
+            (list (json-emit c) nil))))))
 
-(deftool "mcp" #f "- (mcp) lists MCP servers and their tools; (mcp server tool \"{json arguments}\") calls one."
+(def mcp-schema (fn (t) (json-emit (get-or t "inputSchema" (dict "type" "object")))))
+; tools whose names a regex matches, or (error text): grep -E, any case
+(def mcp-matching (fn (tools match)
+  (if (nil? match) tools
+      (let ((r (proc/run (list "grep" "-n" "-i" "-E" "-e" (if (starts-with? match "(?i)") (text-after match "(?i)") match)) nil (cat (unlines (map-list (fn (t) (text-of (get-or t "name" ""))) tools)) "\n") 5000)))
+        (if (< 1 (get r 'code)) (list 'error (text/trim (get r 'err)))
+            (let ((hits (map-list (fn (l) (text->int (car (split-once l ":")))) (filter (fn (l) (not (= l ""))) (lines (get r 'out))))))
+              (map-list (fn (i) (nth tools (- i 1))) (filter (fn (i) (<= i (count tools))) hits))))))))
+(def mcp-tool-text (fn (t)
+  (str (list "\n" (get t "name") ": " (text/trim (text-of (or2 (get-or t "description" nil) (get-or t "title" "")))) "\n  input: " (mcp-schema t)))))
+(def mcp-listing (fn (name match)
+  (let ((tools (mcp-matching (or2 (mcp-get name 'tools) nil) match)))
+    (if (if (empty? tools) #f (= (car tools) 'error)) (fail (cat "match is not a valid regex: " (second tools)))
+        (let ((head (str (list name ": " (count tools) " tools" (if match (str (list " match /" match "/i")) "") ". Call one with (mcp \"" name "\" tool \"{json arguments}\")."))))
+          (let ((full (unlines (cons head (map-list mcp-tool-text tools)))))
+            (ok (if (if (<= (size full) 51200) (<= (count (lines full)) 2000) #f) full
+                    (unlines (append (list (str (list head " Their input schemas do not fit in one result: pass match, a regex on tool names, to list fewer with their schemas: (mcp \"" name "\" match \"regex\").")) "")
+                                     (map-list (fn (t) (get t "name")) tools)))))))))))
+(def mcp-words (fn (t)
+  (filter (fn (w) (not (= w "")))
+          (text/split (text-from-bytes (map-list (fn (b) (if (if (digit? b) #t (if (< 96 b) (< b 123) #f)) b 32)) (byte-list (lower-ascii t)))) " "))))
+; a guessed name: the listed tools sharing its prefix, most shared words first
+(def mcp-tool-names (fn (name tool)
+  (let ((tools (map-list (fn (t) (get t "name")) (or2 (mcp-get name 'tools) nil))) (prefix (cat (car (text/split tool "_")) "_")) (guessed (mcp-words tool)))
+    (let ((backend (filter (fn (n) (starts-with? n prefix)) tools)))
+      (let ((names (sort-by (fn (n) (- 0 (count (filter (fn (w) (member? w guessed)) (mcp-words n))))) (if (empty? backend) tools backend))))
+        (if (empty? tools) (cat name " lists no tools.")
+            (str (list name " lists no tool " tool ". " (if (empty? backend) "Its tools" (str (list "Its " prefix " tools"))) ": " (text/join (take names 30) ", ")
+                       (if (< 30 (count names))
+                           (str (list ", and " (- (count names) 30) " more: (mcp \"" name "\"" (if (empty? backend) "" (str (list " match \"^" prefix "\""))) ") lists them all."))
+                           ".")))))))))
+; the called tool's schema, or, after listing again, the names near the guess
+(def mcp-hint! (fn (name tool then)
+  (let ((find (fn () (find-first (fn (t) (= (get-or t "name" "") tool)) (or2 (mcp-get name 'tools) nil))))
+        (told (fn (t) (str (list tool " input: " (mcp-schema t))))))
+    (let ((listed (find)))
+      (if listed (then (told listed))
+          (mcp-list-tools! name (fn (r) (let ((t (find))) (then (if t (told t) (mcp-tool-names name tool)))))))))))
+
+(def *mcp-calling* (dict)) ; conversation -> call key
+(def *mcp-sent* (dict))    ; call key -> (server wait-key)
+(def mcp-done! (fn (key result)
+  (def *mcp-sent* (dissoc *mcp-sent* key))
+  (if (has-key? *mcp-results* key) (def *mcp-results* (assoc *mcp-results* key result)) nil)))
+(def mcp-not-connected (fn (name)
+  (fail (if (has-key? *mcp* name) (str (list "MCP server " name " is " (mcp-get name 'state) ": " (or2 (mcp-get name 'error) "not connected")))
+            (cat "No MCP server named " name)))))
+(def mcp-collect (fn (key)
+  (let ((r (get-or *mcp-results* key nil)))
+    (if (nil? r) nil (begin (def *mcp-results* (dissoc *mcp-results* key)) r)))))
+; Runs an operation on a server once it has settled; (work key) finishes
+; with mcp-done!.
+(def mcp-op (fn (c name work)
+  (let ((key (mcp-serial)))
+    (def *mcp-results* (assoc *mcp-results* key nil))
+    (let ((run (fn () (if (= (mcp-get name 'state) 'connected) (work key) (mcp-done! key (mcp-not-connected name))))))
+      (if (= (mcp-get name 'state) 'connecting) (def *mcp-parked* (append *mcp-parked* (list (list name run)))) (run))
+      (let ((now (mcp-collect key)))
+        (if now now
+            (begin
+              (def *mcp-calling* (assoc *mcp-calling* c key))
+              (pending (dict 'handle (mcp-get name 'h) 'keep #t
+                             'poll (fn () (if (ext-on? "mcp") (mcp-pump name) nil) (mcp-collect key)))))))))))
+; a stopped run's call is cancelled at the server; the connection stays
+(on 'stop (fn (c)
+  (let ((key (get-or *mcp-calling* c nil)))
+    (let ((sent (if key (get-or *mcp-sent* key nil) nil)))
+      (def *mcp-calling* (dissoc *mcp-calling* c))
+      (if key (begin (def *mcp-results* (dissoc *mcp-results* key)) (def *mcp-sent* (dissoc *mcp-sent* key))) nil)
+      (if (if sent (has-key? *mcp-waits* (second sent)) #f)
+          (begin (def *mcp-waits* (dissoc *mcp-waits* (second sent)))
+                 (mcp-notify! (car sent) "notifications/cancelled" (str (list "{\"requestId\":" (last (text/split (second sent) "/")) "}"))))
+          nil)))))
+
+; required top-level arguments a call leaves out: the refusal, or nil
+(def mcp-missing (fn (name tool args)
+  (let ((t (find-first (fn (t) (= (get-or t "name" "") tool)) (or2 (mcp-get name 'tools) nil))) (given (or2 (json-or-nil args) (dict))))
+    (let ((need (if t (get-or (or2 (get-or t "inputSchema" nil) (dict)) "required" nil) nil)))
+      (let ((gone (if (= (type-of need) 'list) (filter (fn (k) (not (has-key? given k))) need) nil)))
+        (if (empty? gone) nil
+            (str (list "MCP " name "/" tool " needs " (text/join gone ", ") "; nothing was sent.\n" tool " input: " (mcp-schema t)))))))))
+(def mcp-call (fn (c name tool args)
+  (mcp-op c name (fn (key)
+    (let ((missing (mcp-missing name tool args)))
+      (if missing (mcp-done! key (fail missing)) (mcp-send-call! key name tool args)))))))
+(def mcp-send-call! (fn (key name tool args)
+    (let ((failed (fn (why hint) (mcp-done! key (fail (str (list "MCP " name "/" tool " failed: " (mcp-redact name why) (if hint (cat "\n" hint) ""))))))))
+      (let ((wait (mcp-request! name "tools/call"
+                    (str (list "{\"name\":" (json-emit tool) ",\"arguments\":" args ",\"_meta\":{\"progressToken\":" (+ *mcp-next* 1) "}}"))
+                    (fn (msg)
+                      (if (has-key? msg "failed")
+                          (begin (if (if (get msg "broken") (= (mcp-get name 'state) 'connected) #f) (mcp-reconnect! name) nil)
+                                 (failed (get msg "failed") nil))
+                          (if (some? (get-or msg "error" nil))
+                              (mcp-hint! name tool (fn (hint) (failed (mcp-refused msg) hint)))
+                              (let ((r (mcp-result-text msg)))
+                                (if (second r) (mcp-hint! name tool (fn (hint) (mcp-done! key (list (cat (car r) (cat "\n" hint)) #t))))
+                                    (mcp-done! key r)))))))))
+        (def *mcp-sent* (assoc *mcp-sent* key (list name wait)))))))
+
+(def mcp-describe (fn (n)
+  (let ((s (get *mcp* n)))
+    (str (list n " (" (get s 'transport) ", " (get s 'state) ")"
+               (if (= (get s 'state) 'connected) (str (list ": " (count (get s 'tools)) " tools")) "")
+               (if (get-or s 'error nil) (cat ": " (get s 'error)) ""))))))
+(deftool "mcp" #f *mcp-doc*
   (fn (ctx args)
-    (if (empty? args)
-        (ok (let ((names (map-keys *mcp*)))
-              (if (empty? names) "No MCP servers are configured (settings mcpServers)."
-                  (unlines (map-list (fn (n) (let ((s (get *mcp* n)))
-                                               (str (list n " (" (symbol->text (get s 'state)) ")"
-                                                          (if (empty? (get s 'tools)) "" (cat ":\n" (unlines (map-list (fn (t) (str (list "  - " (get t "name") ": " (clip (text-of (get-or t "description" "")) 200)))) (get s 'tools)))))))))
-                                     names)))))
-        (mcp-call (text-of (car args)) (text-of (second args))
-                  (let ((a (third args))) (if (nil? a) (dict) (if (= (type-of a) 'string) (json-parse a) a)))))))
+    (if *mcp-started* nil (mcp-start-all!))
+    (let ((names (mcp-names)) (name (if (empty? args) nil (text-of (car args)))) (tool (second args)) (given (third args)) (c (get ctx 'conv)))
+      (if (nil? name) (ok (if (empty? names) "No MCP servers are configured (settings mcpServers)." (unlines (map-list mcp-describe names))))
+      (if (not (has-key? *mcp* name)) (fail (str (list "No MCP server named " name ". Configured: " (text/join names ", "))))
+      (if (if (nil? tool) #t (= tool 'match))
+          (let ((match (if (nil? tool) (fourth args) given)))
+            (mcp-op c name (fn (key) (mcp-done! key (mcp-listing name (if match (text-of match) nil))))))
+          (let ((json (if (nil? given) "{}" (if (= (type-of given) 'string) (if (= (text/trim given) "") "{}" given) (json-emit given)))))
+            (if (nil? (json-or-nil json)) (fail (cat "The arguments are not a JSON object: " (clip json 200)))
+                (mcp-call c name (text-of tool) json)))))))))
 (grant "mcp" 'all)
 
+; ---- the status line's chip, its popover, and the actions
+
+(def mcp-status (fn ()
+  (map-list (fn (n) (let ((s (get *mcp* n)))
+                      (fields (dict "name" n "source" (get s 'source) "transport" (get s 'transport) "state" (get s 'state))
+                              (append (if (= (get s 'state) 'connected) (list "tools" (count (get s 'tools))) nil)
+                                      (append (if (get-or s 'error nil) (list "error" (get s 'error)) nil)
+                                              (append (if (get-or s 'missing nil) (list "missing" (get s 'missing)) nil)
+                                                      (if (get-or s 'retry-at nil) (list "retryAt" (get s 'retry-at)) nil)))))))
+            (mcp-names))))
+(defroute "/api/mcp-status" (fn (request) (json-response 200 (dict "servers" (mcp-status)))))
+(defaction "mcp-reconnect" (fn (body page)
+  (let ((name (text-of (or2 (arg body "name") ""))))
+    (if (not (has-key? *mcp* name)) (json-response 404 (dict "error" (cat "No MCP server named " name)))
+        (begin (mcp-reconnect! name) (json-response 200 (dict "servers" (mcp-status))))))))
+(def mcp-row (fn (n)
+  (let ((s (get *mcp* n)))
+    (let ((state (symbol->text (get s 'state))) (tools (count (or2 (get s 'tools) nil))))
+      (str (list "<li class=\"px-2 py-1.5\" data-mcp-server=\"" (e n) "\" data-state=\"" state "\"><div class=\"flex items-center gap-2 text-[12px]\">"
+                 "<span class=\"size-1.5 shrink-0 rounded-full " (if (= state "connected") "bg-success" (if (= state "failed") "bg-error" "bg-muted-foreground/50")) "\"></span>"
+                 "<span class=\"min-w-0 truncate text-foreground/90\">" (e n) "</span><span class=\"shrink-0 text-[10.5px] text-muted-foreground/70\">" (get s 'transport) (if (= (get s 'source) 'project) " · project" "") "</span>"
+                 "<span class=\"ml-auto shrink-0 text-[11px] text-muted-foreground\">" (if (= state "connected") (str (list tools (if (= tools 1) " tool" " tools"))) state) "</span>"
+                 "<button type=\"button\" class=\"btn small\" title=\"Reconnect\" aria-label=\"Reconnect " (e n) "\" data-post=\"/api/mcp-reconnect\"" (attr "data-arg-name" n) (if (= state "connecting") " disabled" "") ">↻</button></div>"
+                 (if (get-or s 'error nil)
+                     (str (list "<p class=\"mt-0.5 pl-3.5 text-[11px] leading-snug break-words text-error/85\">" (e (get s 'error))
+                                (if (get-or s 'retry-at nil) (str (list "<span class=\"text-muted-foreground/70\"> · retry in " (/ (+ 999 (max2 0 (- (get s 'retry-at) (clock/epoch-ms)))) 1000) "s</span>")) "") "</p>")) "")
+                 (if (get-or s 'missing nil) (str (list "<button type=\"button\" class=\"btn small\" style=\"margin-left:14px\" data-post=\"/api/secret-edit\"" (attr "data-arg-name" (get s 'missing)) ">Add " (e (get s 'missing)) "</button>")) "")
+                 "</li>"))))))
+(def mcp-rows (fn () (str (list "<ul class=\"flex flex-col font-mono\">" (str (map-list mcp-row (mcp-names))) "</ul>"))))
+(defdialog "mcp" (fn (page)
+  (popover-box "mcp" "w-80 max-w-[calc(100vw-1rem)] p-1"
+               (str (list (mcp-rows) "<p class=\"border-t border-border/70 px-2 pt-1.5 pb-1 font-mono text-[11px] text-muted-foreground/70\">mcpServers in ~/.ultimate/settings.json or the project's .ultimate/settings.json</p>")))))
 (defstatus (fn ()
-  (let ((names (map-keys *mcp*)))
+  (let ((names (mcp-names)))
     (if (empty? names) ""
-        (let ((ready (count (filter (fn (n) (member? (get (get *mcp* n) 'state) (list 'ready 'http))) names))))
-          (say (list "<span title=\"MCP servers\"" (if (< ready (count names)) " class=\"warn-text\"" "") ">MCP " ready "/" (count names) "</span>")))))))
+        (let ((up (count (filter (fn (n) (= (mcp-get n 'state) 'connected)) names))) (failed (any? (fn (n) (= (mcp-get n 'state) 'failed)) names)))
+          (str (list "<button type=\"button\" aria-label=\"MCP servers\" class=\"" status-chip-class (if failed " text-error" "") "\" data-mcp=\"" (if failed "failed" (if (= up (count names)) "connected" "connecting"))
+                     "\" data-popover-trigger=\"mcp\" data-post=\"/api/dialog\" data-arg-name=\"mcp\">" (icon "plug" "size-3") "mcp " up "/" (count names) "</button>")))))))

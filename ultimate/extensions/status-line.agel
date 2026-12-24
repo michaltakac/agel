@@ -1,0 +1,162 @@
+; status-line: the line under the composer, the rates in the bottom bar and
+; the usage on each message, as the original's.
+;
+; Under the composer: open messages, the folder with its git branch (an
+; amber * while the checkout has changes), tokens, cache hit rate, cost
+; ("(sub)" on a subscription) and the context meter, amber above 70 % of the
+; window and red above 90 %. Hovering shows the usage per model and the exact
+; context. A message's action row shows its context and cost; the last
+; response of a turn adds its model, the turn's duration and cost.
+(defextension "status-line" "The line under the composer, the token rate and each message's usage." #t)
+
+; ---- the checkout
+
+(def sl-git-dir (fn (dir)
+  (if (= dir "") nil
+      (let ((g (path-join dir ".git")))
+        (if (fs/dir? g) g
+            (let ((t (if (fs/exists? g) (fs/read g) nil)))
+              (if t (if (starts-with? t "gitdir: ") (text/trim (text-slice t 8 (size t))) nil)
+                  (let ((parts (text/split dir "/"))) (sl-git-dir (text/join (take parts (max2 0 (- (count parts) 1))) "/"))))))))))
+(def sl-branch (fn (dir)
+  (let ((g (with-handler (* p) nil (sl-git-dir dir))))
+    (let ((head (if g (fs/read (path-join g "HEAD")) nil)))
+      (if (nil? head) nil
+          (if (starts-with? head "ref: refs/heads/") (text/trim (text-slice head 16 (size head))) (text-slice head 0 (min2 7 (size head)))))))))
+; Looked up again when the journal moved, at most every two seconds: a run
+; writes many records, and each look starts a process.
+(def *sl-dirty* (dict))
+(def sl-dirty? (fn (dir)
+  (let ((hit (get-or *sl-dirty* dir nil)))
+    (if (if hit (if (= (car hit) *seq*) #t (< (- (clock/ms) (third hit)) 2000)) #f) (second hit)
+        (let ((v (not (= (text/trim (git-text (list "status" "--porcelain" "--untracked-files=normal") dir)) ""))))
+          (def *sl-dirty* (assoc *sl-dirty* dir (list *seq* v (clock/ms))))
+          v)))))
+
+; ---- usage: a step is (entry time model input cache-read cache-write
+; prompt-versions output micro-dollars model-now)
+
+(def sl-steps (fn (c) (filter (fn (s) (< 7 (count s))) (or2 (conv-field c 'usage-steps) nil))))
+(def sl-prompt (fn (s) (+ (fourth s) (fifth s) (nth s 5))))
+(def sl-model (fn (s) (let ((m (nth s 9))) (if (if (nil? m) #t (= m "")) "default model" m))))
+(def sl-subscription? (fn (c) (member? (conv-provider c) '("claude-code" "codex" "copilot"))))
+(def sl-dollars (fn (micro) (if (< micro 1000000) (dollars micro) (cat "$" (micro->dollars micro)))))
+(def sl-digits (fn (n) (let ((t (int->text n))) (sl-group t (size t) nil))))
+(def sl-group (fn (t end acc) (if (<= end 3) (text/join (cons (text-slice t 0 end) acc) ",") (sl-group t (- end 3) (cons (text-slice t (- end 3) end) acc)))))
+(def sl-model-rows (fn (c)
+  (let ((by (fold (fn (m s) (let ((u (get-or m (sl-model s) (list 0 0 0)))) (assoc m (sl-model s) (list (+ (car u) (sl-prompt s)) (+ (second u) (nth s 7)) (+ (third u) (nth s 8)))))) (dict) (sl-steps c))))
+    (map-list (fn (k) (let ((u (get by k))) (say (list k "  ↑" (kilo (car u)) " ↓" (kilo (second u)) " " (dollars (third u)))))) (map-keys by)))))
+(def sl-tool-rows (fn (c)
+  (let ((by (fold (fn (m k) (if (= (get k 'kind) 'tool) (let ((u (get-or m (get k 'name) (list 0 0)))) (assoc m (get k 'name) (list (+ 1 (car u)) (+ (get k 'ms) (second u))))) m)) (dict) (sys-calls c))))
+    (map-list (fn (n) (let ((u (get by n))) (say (list "tool " n "  ×" (car u) " · " (fmt-duration (second u)))))) (sort-by (fn (n) (- 0 (car (get by n)))) (map-keys by))))))
+
+(def render-status-line (fn (c)
+  (let ((u (or2 (conv-field c 'usage) (list 0 0 0 0 0 0))) (dir (conv-cwd c)) (ws (conv-field c 'workspace)) (w (context-window (conv-model c))) (open (open-messages c)))
+    (let ((prompt (+ (car u) (third u) (fourth u))) (branch (sl-branch dir)) (used (nth u 5)) (last-step (let ((s (last (sl-steps c)))) s))
+          (counts (filter some? (map-list (fn (k) (let ((n (count (get open (car k))))) (if (= n 0) nil (say (list n " " (second k)))))) (list (list 'waiting "waiting") (list 'owed "owed") (list 'delivering "delivering"))))))
+      (let ((permille (/ (* used 1000) (max2 1 w))) (dirty (if branch (sl-dirty? dir) #f)))
+        (str (list "<div class=\"status-line flex items-center gap-3 overflow-hidden pt-1.5 font-mono text-[11px] whitespace-nowrap text-muted-foreground\" id=\"status-line\">"
+                   (if (empty? counts) "" (str (list "<button type=\"button\" data-open-messages data-popover-trigger=\"open-messages\" data-post=\"/api/dialog\" data-arg-name=\"open-messages\" title=\"Open messages\" class=\"flex shrink-0 items-center gap-1.5 transition-colors hover:text-foreground max-md:hidden\">" (icon "hourglass" "size-3 text-amber-700/80 dark:text-amber-300/70") (text/join counts " · ") "</button>")))
+                   "<span class=\"flex min-w-0 items-center gap-1.5\"" (attr "title" (str (list dir (if branch (str (list "\n" branch (if dirty " · uncommitted changes" ""))) "")))) "><span class=\"truncate\">" (e (if ws (say (list "#" c)) (short-path dir))) "</span>"
+                   (if branch (str (list "<span data-git-branch=\"" (e branch) "\" class=\"min-w-0 max-w-96 truncate\">(" (e branch) (if dirty "<span class=\"text-warning\">*</span>" "") ")</span>")) "") "</span>"
+                   (if (= prompt 0) ""
+                       (say (list "<span class=\"flex shrink-0 items-center gap-3 max-md:hidden\" data-usage" (attr "title" (unlines (append (sl-model-rows c) (sl-tool-rows c)))) "><span>↑" (kilo (car u)) "</span><span>↓" (kilo (second u)) "</span><span>R" (kilo (third u)) "</span><span>W" (kilo (fourth u)) "</span>"
+                                  (if last-step (say (list "<span>CH" (percent (fifth last-step) (max2 1 (sl-prompt last-step))) "%</span>")) "") "<span class=\"text-foreground/80\">" (dollars (fifth u)) (if (sl-subscription? c) " <span class=\"text-muted-foreground\">(sub)</span>" "") "</span></span>")))
+                   "<span data-context-meter=\"" (if (< 900 permille) "error" (if (< 700 permille) "warning" "ok")) "\" class=\"ml-auto flex shrink-0 items-center gap-1.5" (if (< 900 permille) " text-error" (if (< 700 permille) " text-warning" "")) "\""
+                   (attr "title" (if (= used 0) "Context size is known after the next response" (say (list (sl-digits used) " of " (sl-digits w) " tokens in context")))) "><span class=\"relative h-1.5 w-8 overflow-hidden rounded-full bg-muted\"><span class=\"absolute inset-y-0 left-0 rounded-full bg-current opacity-70\" style=\"width:" (min2 100 (/ permille 10)) "%\"></span></span>"
+                   (if (= used 0) "?" (cat (percent used w) "%")) "/" (window-text w) "</span></div>")))))))
+
+(defdialog "open-messages" (fn (page)
+  (let ((open (open-messages (or2 (get page 'view) *standing*))) (now (clock/epoch-ms)))
+    (let ((part (fn (title key side)
+                  (let ((ms (get open key)))
+                    (if (empty? ms) ""
+                        (str (list "<div class=\"grid gap-0.5\"><div class=\"px-1.5 section-label\">" title "</div>"
+                                   (str (map-list (fn (m) (let ((who (get m side)))
+                                                            (str (list "<" (if (= who 'user) "div" (cat "a" (nav-attrs who))) " class=\"grid min-w-0 gap-0.5 rounded-sm px-1.5 py-1 hover:bg-accent\"><span class=\"flex min-w-0 items-center gap-1.5\"><span class=\"min-w-0 truncate font-sans\">" (if (= who 'user) "you" (e (if (= who *standing*) "@ultimate" (str (list (conv-title who) " #" who))))) "</span>"
+                                                                       "<span class=\"ml-auto shrink-0 text-muted-foreground\">" (if (get-or m 'at nil) (fmt-ago (get m 'at) now #t) "") "</span></span><span class=\"truncate text-muted-foreground\">" (e (or2 (get m 'text) "")) "</span></" (if (= who 'user) "div" "a") ">"))))
+                                                  ms))
+                                   "</div>")))))))
+      (popover-box "open-messages" "grid w-80 max-w-[calc(100vw-1rem)] gap-2.5 p-1.5 font-mono text-[11px]"
+                   (str (list (part "Waiting on" 'waiting 'who) (part "You owe an answer to" 'owed 'by) (part "Delivering to" 'delivering 'who))))))))
+
+; ---- the usage on a message
+
+(def sl-input? (fn (en) (member? (entry-role en) '(user report))))
+; (steps start-ms) of the turn that ends at entry id: back to its input.
+(def sl-turn (fn (c id)
+  (let ((input-entry (find-first (fn (en) (if (< (entry-id en) id) (sl-input? en) #f)) (conv-field c 'entries))))
+    (if (nil? input-entry) nil
+        (list (filter (fn (s) (if (< (entry-id input-entry) (car s)) (<= (car s) id) #f)) (sl-steps c)) (entry-time (entry-id input-entry)))))))
+(def sl-ctx-text (fn (c s) (say (list (percent (sl-prompt s) (context-window (model-id (or2 (nth s 9) "")))) "% ctx"))))
+(def sl-ctx-tip (fn (c s) (say (list (sl-digits (sl-prompt s)) " of " (sl-digits (context-window (model-id (or2 (nth s 9) "")))) " tokens"))))
+(def sl-response-usage (fn (c entry)
+  (let ((id (entry-id entry)))
+    (let ((s (find-first (fn (s) (= (car s) id)) (reverse (sl-steps c)))))
+      (if (nil? s) ""
+          (let ((ended (empty? (second (entry-payload entry)))))
+            (let ((turn (if ended (sl-turn c id) nil)))
+              (let ((many (if turn (if (< 1 (count (car turn))) turn nil) nil)))
+                (let ((took (if many (fmt-duration (max2 0 (- (or2 (second s) 0) (or2 (second many) 0)))) "")) (cost (if many (sum (map-list (fn (x) (nth x 8)) (car many))) (nth s 8))))
+                  (str (list "<span data-message-usage=\"" id "\" class=\"min-w-0 truncate\""
+                             (attr "title" (unlines (filter some? (list (say (list "Response  ↑" (kilo (sl-prompt s)) " ↓" (kilo (nth s 7)) " · " (sl-dollars (nth s 8))))
+                                                                        (if many (say (list "Turn  " (count (car many)) " responses · ↑" (kilo (sum (map-list sl-prompt (car many)))) " ↓" (kilo (sum (map-list (fn (x) (nth x 7)) (car many)))) " · " (sl-dollars cost) " · " took)) nil)
+                                                                        (cat "Context  " (sl-ctx-tip c s)) (cat "Model  " (sl-model s))))))
+                             ">" (e (text/join (filter some? (list (if ended (sl-model s) nil) (sl-ctx-text c s) (if many (cat "turn " took) nil) (if (< 0 cost) (sl-dollars cost) nil))) " · ")) "</span>")))))))))))
+; An input shows the context it was sent into, once the response tells it.
+(def sl-step-after (fn (c id) (let ((later (filter (fn (s) (< id (car s))) (sl-steps c)))) (if (empty? later) nil (car later)))))
+(def sl-input-usage (fn (c entry)
+  (let ((s (sl-step-after c (entry-id entry))))
+    (if (nil? s) "" (str (list "<span data-message-usage=\"" (entry-id entry) "\" class=\"sl-input-usage\"" (attr "title" (cat "Sent into a context of " (sl-ctx-tip c s))) ">" (sl-ctx-text c s) "</span>"))))))
+; A user entry's block changes once, when the response after it reports.
+(def sl-waits-usage? (fn (c entry)
+  (if (= (entry-role entry) 'user) (if (nil? (sl-step-after c (entry-id entry))) (= (entry-id entry) (entry-id (or2 (find-first sl-input? (conv-field c 'entries)) entry))) #f) #f)))
+
+; ---- the global rates: the last ten seconds, read every second
+
+(def sl-rate-ms 10000)
+(def *sl-samples* nil)       ; output tokens a second, newest first, at most 30
+(def *sl-rates* (list 0 0 0 0))
+; A reply that still streams counts by its text (3.5 characters a token).
+(def sl-streaming (fn (mono)
+  (sum (map-list (fn (c) (let ((op (get *inflight* c)))
+                           (if (nil? op) 0 (/ (* (/ (* 2 (size (get *live* c))) 7) (min2 1000 (/ (* sl-rate-ms 1000) (max2 1 (- mono (get op 'started)))))) 1000))))
+                 (map-keys *live*)))))
+(def sl-sample (fn (now)
+  (let ((recent (fold (fn (acc c) (sl-recent (reverse (sl-steps c)) (- now sl-rate-ms) acc)) (list 0 0 0 0) (filter (fn (c) (some? (conv-field c 'usage-steps))) (conv-ids)))))
+    (let ((seconds (/ sl-rate-ms 1000)))
+      (list (/ (car recent) seconds) (/ (+ (second recent) (sl-streaming (clock/ms))) seconds) (/ (third recent) seconds) (/ (fourth recent) seconds))))))
+(def sl-recent (fn (steps since acc)
+  (if (empty? steps) acc
+      (let ((s (car steps)))
+        (if (< (or2 (second s) 0) since) acc
+            (sl-recent (cdr steps) since (list (+ (car acc) (fourth s)) (+ (second acc) (nth s 7)) (+ (third acc) (fifth s)) (+ (fourth acc) (nth s 5)))))))))
+(on 'tick (fn (now)
+  (def *sl-rates* (sl-sample now))
+  (def *sl-samples* (take (cons (second *sl-rates*) *sl-samples*) 30))))
+(def sl-sparkline (fn ()
+  (let ((xs (reverse *sl-samples*)) (top (fold max2 1 *sl-samples*)))
+    (if (if (< (count xs) 2) #t (all? (fn (x) (= x 0)) xs)) ""
+        (str (list "<svg data-rate-sparkline=\"" (count xs) "\" aria-hidden=\"true\" viewBox=\"0 0 58 10\" class=\"h-2.5 w-14 shrink-0 text-brand max-md:hidden\"><polyline fill=\"none\" stroke=\"currentColor\" stroke-width=\"1\" points=\""
+                   (text/join (map-list (fn (i) (say (list (* 2 (+ i (- 30 (count xs)))) "," (- 9 (/ (* 8 (nth xs i)) top))))) (range 0 (count xs))) " ") "\"></polyline></svg>"))))))
+(def sl-rate-html (fn ()
+  (str (list "<span class=\"flex items-center gap-1.5\"" (attr "title" (say (list "Input ↑" (car *sl-rates*) " · Output ↓" (second *sl-rates*) "\nCache read " (third *sl-rates*) " · Cache write " (fourth *sl-rates*)
+                                                                                  "\nModel tokens per second across all conversations over the last 10 seconds.\nA streaming reply counts by its text until the provider reports.")))
+             "><span aria-label=\"Output token rate\">↓" (second *sl-rates*) " tok/s</span>" (sl-sparkline) "</span>"))))
+
+; ---- the connection: generation, build and the builds before it
+
+(def *sl-build* nil)
+(def sl-build (fn () (if (nil? *sl-build*) (def *sl-build* (build-sha)) nil) (text-slice *sl-build* 0 (min2 7 (size *sl-build*)))))
+(def *sl-history* nil)
+(def sl-history (fn ()
+  (if (nil? *sl-history*)
+      (def *sl-history* (list (let ((forms (with-handler (* p) nil (agel/read (or2 (fs/read (path-join *home* "changes.agel")) "")))))
+                                (unlines (map-list (fn (f) (cut (text-of f) 160)) (reverse (take-last forms 5)))))))
+      nil)
+  (car *sl-history*)))
+(def sl-connection-html (fn ()
+  (str (list "<span class=\"flex items-center gap-1.5\" data-build=\"" (e (sl-build)) "\"" (attr "title" (str (list (or2 *url* "") "\ngeneration " (generation) (if (= (sl-build) "") "" (cat " · build " (sl-build))) (if (= (sl-history) "") "" (cat "\nRecent builds:\n" (sl-history))))))
+             "><span class=\"live-dot size-1.5 rounded-full bg-success\"></span><span id=\"conn-label\">live</span><span class=\"text-muted-foreground/70 max-md:hidden\">gen " (generation) (if (= (sl-build) "") "" (cat " · " (sl-build))) "</span></span>"))))
+
+(defcss ".sl-input-usage{display:block;text-align:right;font:11px var(--font-mono);color:var(--muted-foreground);opacity:0;transition:opacity .15s}.entry:hover>.sl-input-usage,.sl-input-usage:focus-visible{opacity:.8}@media(pointer:coarse){.sl-input-usage{opacity:.8}}")

@@ -1,0 +1,5 @@
+{
+  "provider": "openai",
+  "openai": { "baseUrl": "http://gateway:4800/v1", "model": "default" },
+  "summaryModel": "off"
+}

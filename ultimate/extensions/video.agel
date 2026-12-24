@@ -1,7 +1,16 @@
-; video: asks Gemini questions about a video (a YouTube URL or a local
-; file under 20 MB), whatever model the agent itself runs on. Needs the
-; GEMINI_API_KEY secret; the model is settings "videoModel".
-(defextension "video" "Ask Gemini about a video (YouTube URL or local file); needs GEMINI_API_KEY." #t)
+; video: two ways to ask about a video, whatever model the agent runs on.
+;
+; `watch_video` (the original's) shows a local clip, a browser recording or
+; one attached in the composer, to gpt-6.3-astra: through the ChatGPT login,
+; else with the OPENAI_API_KEY secret. A plain call is a quick first look of
+; about a minute that says what it did not see; `full #t` watches closely.
+; The questions and answers with the service run in a process of their own
+; (video-watch.agel).
+;
+; `video` asks Gemini about a YouTube URL or a local file under 20 MB. Needs
+; the GEMINI_API_KEY secret; the model is settings "videoModel".
+(defextension "video" "watch_video shows a recording or attached clip to GPT-6.3 Astra; video asks Gemini about a URL or file." #t)
+(defsecret "OPENAI_API_KEY" "Fallback OpenAI platform key for watch_video when there is no ChatGPT login" "https://platform.openai.com/api-keys")
 (defsecret "GEMINI_API_KEY" "Gemini API key for video_ask (billed per question)" "https://aistudio.google.com/apikey")
 
 (def video-mime (fn (p) (if (ends-with? p ".mov") "video/quicktime" (if (ends-with? p ".webm") "video/webm" "video/mp4"))))
@@ -29,3 +38,46 @@
                              (let ((cands (get-or (json-parse (second r)) "candidates" nil)))
                                (ok (text/join (map-list (fn (p) (text-of (get-or p "text" ""))) (get-or (get-or (car cands) "content" (dict)) "parts" nil)) ""))))))))))))
 (grant "video" 'all)
+
+; Only a browser recording or a composer attachment may be uploaded; a link
+; in those folders that leads elsewhere may not. The real path, or a signal.
+(def watchable-path (fn (path)
+  (let ((real (fn (p) (text/trim (get (proc/run (list "perl" "-MCwd=realpath" "-e" "my $p = realpath(shift); print $p if defined $p && -e $p" p) nil nil 5000) 'out)))) (roots (list (recordings-dir) (attach-dir))))
+    (if (not (any? (fn (r) (starts-with? path (cat r "/"))) roots))
+        (signal 'tool/arguments (str (list "Only browser recordings and composer attachments can be watched: pass the Video: path under " (car roots) " or an uploaded clip under " (second roots) ".")))
+        (let ((found (real path)))
+          (if (= found "") (signal 'tool/arguments (cat "No such clip: " path))
+          (if (not (any? (fn (r) (let ((rr (real r))) (if (= rr "") #f (starts-with? found (cat rr "/"))))) roots))
+              (signal 'tool/arguments (str (list path " links to " found ", outside the recordings and attachments folders, so it is not uploaded. Pass the clip itself, not a link to it.")))
+              found)))))))
+(def seconds? (fn (v) (if (= (type-of v) 'int) (<= 0 v) (if (= (type-of v) 'string) (some? (text->int (text/replace-all v "." ""))) #f))))
+(def video-micro (fn (v) (decimal->micro (if (= (type-of v) 'int) v (text-of v)))))
+(def watch-key-missing "watch_video needs a ChatGPT login (Logins) or an OPENAI_API_KEY in the Secrets panel (⌘K → Secrets).")
+(def watch-route (fn ()
+  (let ((cred (with-handler (* p) nil (codex-cred))) (key (secret "OPENAI_API_KEY")))
+    (if (if cred (some? (get-or cred "accountId" nil)) #f)
+        (dict "route" "codex" "token" (get cred "access") "account" (get cred "accountId") "base" (setting-or "codexBaseUrl" "https://chatgpt.com/backend-api"))
+        (if key (dict "route" "api" "token" key "base" (or2 (env/get "ULTIMATE_OPENAI_TEST_URL") "https://api.openai.com/v1")) nil)))))
+(deftool "watch_video" #f "- (watch_video path question [full #t effort low|medium|high start 3 end \"7.5\" timeoutMs n]): ask GPT-6.3 Astra about a recorded browser clip (the Video: path of a browser call with (\"record\")) or a video attached in the composer. By default a quick first look: a sparse skim of about a minute with a short timestamped answer, or a clear failure when none is ready in time. full #t skims, then zooms into short windows at high frame rates (flicker, animation, timing); start and end (seconds) limit either to a part. Uses the ChatGPT plan, else bills OPENAI_API_KEY; each call uploads the clip again."
+  (fn (ctx args)
+    (let ((path (arg-text args 0 "watch_video")) (question (arg-text args 1 "watch_video")) (o (option-args "watch_video" (drop args 2) (list "full" "effort" "start" "end" "timeoutMs"))))
+      (let ((full (= (get-or o "full" #f) #t)) (from (get-or o "start" nil)) (to (get-or o "end" nil)) (file (watchable-path path)))
+        (if (not (video-file? file)) (fail "watch_video takes an mp4, mov, m4v or webm clip.")
+        (if (if (if from (not (seconds? from)) #f) #t (if to (not (seconds? to)) #f)) (fail "watch_video: start and end are seconds")
+        (if (if from (if to (<= (video-micro to) (video-micro from)) #f) #f) (fail "watch_video needs start before end; pass the seconds to look between.")
+        (if (not (member? (text-of (get-or o "effort" "low")) (list "low" "medium" "high"))) (fail "watch_video: effort is low, medium or high")
+            (let ((route (watch-route)) (dir (path-join *home* (cat "watch/" (text/replace-all (text-of (get ctx 'call)) "/" "_")))))
+              (if (nil? route) (fail watch-key-missing)
+                  (begin
+                    (fs/mkdir dir)
+                    (proc-op (append (filter (fn (x) (not (= x ""))) (text/split (or2 (env/get "AGEL_HOST") (path-join (path-join *clone* "..") "target/release/agel-host")) " "))
+                                     (map-list (fn (f) (path-join *clone* f)) (list "prelude.agel" "json.agel" "http.agel" "extensions/video-watch.agel")))
+                             nil
+                             (cat (json-emit (fields route (list "path" file "dir" dir "question" question "look" (not full) "effort" (text-of (get-or o "effort" (if full "medium" "low")))
+                                                                 "start" from "end" to "timeoutMs" (get-or o "timeoutMs" nil) "mime" (video-mime file)))) "\n")
+                             (fn (out err code)
+                               (fs/remove dir)
+                               (let ((j (json-or-nil out)))
+                                 (if (nil? j) (fail (cat "watch_video stopped: " (clip (text/trim (cat out err)) 600)))
+                                     (if (= (get j "ok") #t) (ok (get j "text")) (fail (text-of (get j "error")))))))))))))))))))
+(grant "watch_video" 'all)

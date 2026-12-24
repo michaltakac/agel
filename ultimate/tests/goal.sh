@@ -62,4 +62,25 @@ wait_for 'Goal 1 report · met' "$j"
 wait_for 'auto-drop "A1"' "$j"
 grep -q 'Which default? → world (it matches the old output) · #2' "$j" || fail "the report lacks the decision"
 curl -s "$url/api/status" | grep -q '"goal":null' || fail "the goal is still open"
+printf '%s' "$(curl -s "$url/?conversation=2")" | grep -q 'data-goal-report="1"' || fail "no report card"
+
+# ---- 4. the ledger of a branch: tasks, checks, a worker that reads it
+post /api/submit '{"text": "Ship the greeting.", "mode": "steer"}'
+wait_for 'One criterion is left.' "$j"
+grep -q 'Goal 1 is still open; finish or end it first' "$j" || fail "a second goal opened"
+grep -q 'Task 2: Review it (todo)' "$j" || fail "no second task"
+grep -q 'No task 9; there are 2' "$j" || fail "a missing task was updated"
+grep -q 'status must be one of todo, in_progress, done, blocked, canceled' "$j" || fail "a bad status was taken"
+grep -q 'pause is only for a hands-off goal' "$j" || fail "a branch paused its goal"
+grep -q 'Only @ultimate proposes a hands-off goal' "$j" || fail "a branch proposed a goal"
+grep -q 'tool "[^"]*" "goal" "Goal 1 of #3: Greet by name' "$j" || fail "the worker did not read its coordinator's goal"
+grep -q 'No goal is open in this conversation; start one with' "$j" || fail "the worker edited it"
+page=$(curl -s "$url/?conversation=3")
+printf '%s' "$page" | grep -q 'data-goal-pill="1"' || fail "no goal pill"
+printf '%s' "$page" | grep -q 'Goal 1 · 1/2 · Greet by name' || fail "the pill lacks the progress"
+post /api/submit '{"text": "Go on.", "conversation": 3, "mode": "steer"}'
+wait_for 'Goal 1 finished: met.' "$j"
+grep -q '1. \[done\] Write it (#4)' "$j" || fail "the note lacks the linked task"
+wait_for 'No goal is open here or in the conversations that own this one' "$j"
+printf '%s' "$(curl -s "$url/?conversation=3")" | grep -q 'data-goal-pill' && fail "the pill stayed after the goal ended"
 echo "goal: ok"

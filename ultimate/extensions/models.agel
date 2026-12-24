@@ -28,6 +28,61 @@
                             *model-groups*))
              "</select>"))))
 
+; ---- what the catalogue says of a model: (context reasoning input output),
+; prices in thousandths of a dollar per million tokens; nil when unknown.
+; Claude Code, ChatGPT, Copilot and the Claude API have no rows of their own,
+; so theirs come from any provider that lists the same model.
+(def *model-ids* nil)
+(def model-ids (fn ()
+  (if (nil? *model-ids*)
+      (def *model-ids* (fold (fn (m p) (fold (fn (m r) (if (has-key? m (car r)) m (assoc m (car r) r))) m (fifth p))) (dict) pi-catalog)) nil)
+  *model-ids*))
+(def model-row-of (fn (provider id)
+  (if (prov-catalog? provider) (prov-model provider id)
+      (get-or (model-ids) (if (= provider "claude-code") (window-id (if (= id "") "opus" id)) (if (starts-with? id "claude-") (text/replace-all id "." "-") id)) nil))))
+(def model-facts (fn (provider id)
+  (let ((cloud (if (= provider "bedrock") (catalog-row bedrock-catalog id) (if (= provider "vertex") (catalog-row vertex-catalog id) nil))))
+    (if cloud (list nil nil (third cloud) (fourth cloud))
+        (let ((r (model-row-of provider id))) (if r (list (nth r 7) (nth r 9) (fourth r) (fifth r)) nil))))))
+
+; The thinking levels a model takes, lowest first; nil for one that does
+; not think. A level chosen for another model is brought down to the
+; highest this one has.
+(def effort-levels (list "low" "medium" "high" "xhigh" "max"))
+(def supported-levels (fn (full)
+  (let ((p (model-provider full)) (id (model-id full)))
+    (if (member? p (list "scripted" "openai" "acp")) effort-levels
+    (if (if (= p "claude-code") #t (contains? id "claude")) (if (contains? id "haiku") (take effort-levels 3) effort-levels)
+    (if (= p "codex") (take effort-levels 4)
+        (let ((facts (model-facts p id)))
+          (if (if facts (= (second facts) 0) #f) nil (take effort-levels 3)))))))))
+(def clamp-effort (fn (full level)
+  (if (= (or2 level "") "") ""
+      (let ((levels (supported-levels full)))
+        (if (empty? levels) ""
+        (if (member? level levels) level
+            (let ((at (or2 (index-of level effort-levels) 0)))
+              (or2 (last (filter (fn (l) (< (index-of l effort-levels) at)) levels)) (car levels)))))))))
+
+; A model its provider no longer lists: (name replacement-value), else nil.
+; Only for the providers whose lists are refreshed from pi.dev.
+(def gone-model (fn (c)
+  (let ((full (conv-model-full c)))
+    (let ((p (model-provider full)) (id (model-id full)))
+      (if (if (= id "") #t (not (prov-catalog? p))) nil
+          (let ((listed ((third (model-group p)))))
+            (if (if (empty? listed) #t (some? (find-first (fn (m) (= (car m) id)) listed))) nil
+                (list (str (list (prov-pi-id p) "/" id)) (model-value p (closest-id id (map-list car listed)))))))))))
+(def shared-prefix (fn (a b i) (if (if (< i (size a)) (< i (size b)) #f) (if (= (text-byte a i) (text-byte b i)) (shared-prefix a b (+ i 1)) i) i)))
+(def closest-id (fn (id ids) (car (fold (fn (best x) (let ((n (shared-prefix id x 0))) (if (< (second best) n) (list x n) best))) (list (car ids) -1) ids))))
+(defheader (fn (c)
+  (let ((gone (if (= (conv-field c 'kind) 'root) nil (gone-model c))))
+    (if (nil? gone) ""
+        (str (list "<div class=\"gone-model\" role=\"alert\"><span class=\"warn-text\">" (e (car gone)) " no longer exists. Pick a model.</span>"
+                   "<button type=\"button\" class=\"btn small\" data-post=\"/api/set-model\" data-arg-conversation=\"" c "\" data-arg-effort=\"*\"" (attr "data-arg-model" (second gone)) ">→ " (e (model-label (second gone))) "</button>"
+                   "<button type=\"button\" class=\"btn small ghost\" data-post=\"/api/dialog\" data-arg-name=\"model-other\">Other model…</button></div>"))))))
+(defcss ".gone-model{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;font-size:13px}")
+
 (def model-chip (fn (c)
   (let ((m (conv-model-full c)) (eff (conv-effort c)) (fam (conv-family c)))
     (str (list "<button type=\"button\" class=\"chip flex h-7 max-w-56 items-center gap-1.5 rounded-md px-2 font-mono text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground data-open:bg-accent data-open:text-foreground min-w-0 shrink\" aria-label=\"Model and thinking\"" (attr "title" (cat (cat (if fam (family-title fam) "") " · ") (cat (model-label m) " · Model and effort (⌘ M)"))) " data-popover-trigger=\"model\" data-post=\"/api/dialog\" data-arg-name=\"model\">"
@@ -38,7 +93,6 @@
 ;; The model popover, as the original's (extensions/models/toolbar): the
 ;; families that run on a model, "Other model…" (the full list), and the
 ;; thinking level as a segmented control; Shift+Tab cycles it.
-(def effort-levels (list "low" "medium" "high" "xhigh" "max"))
 (def family-model (fn (n) (if (= n "default") *model* (car (family-runs n)))))
 (def shown-families (fn () (filter (fn (n) (some? (family-model n))) (third (families)))))
 (def model-row-class "flex h-7 w-full items-center justify-start gap-2 rounded-sm px-2 text-left text-[12px] font-normal hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-50")
@@ -59,13 +113,14 @@
                (if (if (nil? fam) m #f) (icon "check" "size-3.5 shrink-0 text-brand") (icon "search" "size-3.5 shrink-0"))
                "<span class=\"shrink-0\">Other model…</span>"
                (if (if (nil? fam) m #f) (str (list "<span class=\"ml-auto truncate pl-3 text-[11px] text-brand\">" (e (model-id m)) "</span>")) "")
-               "</button>"
+               "</button>" (fast-switch-html c)
                "<div class=\"mt-1 border-t border-border/70 px-2 pt-2 pb-1.5 section-label\">Thinking</div>"
+               (if (empty? (supported-levels (conv-model-full c))) "<div class=\"px-2 pb-1.5 text-[11px] text-muted-foreground\">This model does not think.</div>" "")
                "<div class=\"px-1 pb-1\"><div role=\"radiogroup\" aria-label=\"Thinking level\" class=\"flex shrink-0 items-center rounded-md border border-border/70 p-0.5 w-full\">"
                (str (map-list (fn (l) (str (list "<button type=\"button\" role=\"radio\" aria-checked=\"" (if (= l eff) "true" "false") "\"" (if (= l eff) " data-checked=\"\"" "")
                                                  " aria-label=\"" l " effort\" class=\"flex h-6 items-center gap-1 rounded-sm px-1.5 font-mono text-[11px] text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-accent data-checked:text-foreground flex-1 justify-center\""
                                                  " data-post=\"/api/set-effort\" data-arg-conversation=\"" c "\" data-arg-effort=\"" l "\">" l "</button>")))
-                              effort-levels))
+                              (supported-levels (conv-model-full c))))
                "</div></div>"
                "<div class=\"mt-1 flex items-center gap-1.5 border-t border-border/70 px-2 pt-1.5 pb-1 text-[11px] text-muted-foreground\">"
                "<kbd data-slot=\"kbd\" class=\"pointer-events-none inline-flex h-5 w-fit min-w-5 items-center justify-center gap-1 rounded-sm bg-muted px-1 font-sans text-xs font-medium text-muted-foreground select-none\">⇧ Tab</kbd> cycles thinking</div>")))))
@@ -79,22 +134,47 @@
 (defaction "cycle-effort" (fn (body page)
   (let ((c (get page 'view)))
     (if (nil? c) nil
-        (let ((at (index-of (conv-effort c) effort-levels)))
-          (choose! (cat "effort:" (int->text c)) (nth effort-levels (if (nil? at) 0 (if (< at (- (count effort-levels) 1)) (+ at 1) 0)))))))))
+        (let ((levels (supported-levels (conv-model-full c))))
+          (if (empty? levels) nil
+              (let ((at (index-of (conv-effort c) levels)))
+                (choose! (cat "effort:" (int->text c)) (nth levels (if (nil? at) 0 (if (< at (- (count levels) 1)) (+ at 1) 0)))))))))))
 (defkey "shift+tab" "post:/api/cycle-effort")
 
-;; "Other model…": every provider's models, as the original's picker.
+;; "Other model…": every provider's models in one searchable list, each with
+;; its context window, whether it thinks and its price per million tokens.
+(def price-text (fn (milli) (let ((cents (/ (+ milli 5) 10))) (str (list "$" (/ cents 100) (let ((r (rem-of cents 100))) (if (= r 0) "" (str (list "." (zero-pad r 2))))))))))
+(def facts-text (fn (facts)
+  (if (nil? facts) ""
+      (text/join (filter some? (list (if (if (car facts) (< 0 (car facts)) #f) (window-text (car facts)) nil) (if (= (second facts) 1) "thinks" nil)
+                                     (if (= (+ (third facts) (fourth facts)) 0) nil (str (list (price-text (third facts)) " / " (price-text (fourth facts)))))))
+                 " · "))))
+(def pick-row (fn (c value label note facts chosen)
+  (str (list "<button type=\"button\" class=\"item model-row\"" (if chosen " aria-current=\"true\"" "") " data-post=\"/api/set-model\" data-arg-conversation=\"" c "\" data-arg-effort=\"*\"" (attr "data-arg-model" value) ">"
+             (icon "check" (if chosen "size-3.5 shrink-0 text-brand" "size-3.5 shrink-0 opacity-0")) "<span class=\"t\">" (e label) (if (= note "") "" (str (list " <small>" (e note) "</small>"))) "</span><span class=\"facts\">" (e facts) "</span></button>"))))
+(def model-list-html (fn (c chosen)
+  (str (list "<input class=\"model-search\" placeholder=\"Search models\" aria-label=\"Search models\" autocomplete=\"off\" autofocus data-filter=\"#model-list\"><div id=\"model-list\" class=\"model-list\">"
+             (pick-row c "*" (str (list "Instance's (" (model-label *model*) ")")) "" "" (= chosen "*"))
+             (str (map-list (fn (g) (let ((st ((fourth g))) (ms ((third g))))
+                                      (if (empty? ms) ""
+                                          (str (list "<div class=\"group\">" (e (second g)) "<small" (if (car st) "" " class=\"warn-text\"") ">" (e (second st)) "</small></div>"
+                                                     (str (map-list (fn (m) (let ((v (model-value (car g) (car m))))
+                                                                              (pick-row c v (second m) (if (= (car m) (second m)) "" (car m)) (facts-text (model-facts (car g) (car m))) (= chosen v))))
+                                                                    ms)))))))
+                            *model-groups*))
+             "</div>"))))
+(defcss ".model-search{width:100%;margin:8px 0}.model-list{max-height:46vh;overflow-y:auto}.model-list .group{padding:8px 6px 2px;font-size:11px;color:var(--muted-foreground)}.model-list .group small{margin-left:8px}
+.model-row{display:flex;width:100%;align-items:center;gap:8px;padding:5px 6px;border:0;border-radius:4px;background:none;color:inherit;font-size:13px;text-align:left;cursor:pointer}.model-row[hidden]{display:none}.model-row:hover,.model-row.active{background:var(--accent)}.model-row .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.model-row small{color:var(--muted-foreground)}.model-row .facts{font:11px var(--font-mono);color:var(--muted-foreground);white-space:nowrap}")
 (defdialog "model-other" (fn (page)
   (let ((c (get page 'view)))
     (dialog-frame "set-model" "Model" (str (list "For " (conv-title c) ". Leave on the instance's to follow Get ready."))
                   (str (list "<input type=\"hidden\" name=\"conversation\"" (attr "value" (int->text c)) ">"
                              "<div class=\"steps-box\"><div class=\"row\"><span class=\"t\">Family<small>A role with its own model and thinking. <a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"families\">Edit families</a></small></span>"
                              (select-html "family" (cons (list "" "None: the model below") (map-list (fn (n) (list n (family-title n))) (third (families)))) (or2 (conv-family c) ""))
-                             "</div><div class=\"row\"><span class=\"t\">Model</span>"
-                             (model-select "model" (choice (cat "model:" (int->text c)) "*") (list "*" (str (list "Instance's (" (model-label *model*) ")"))))
-                             "</div><div class=\"row\"><span class=\"t\"><small>Not logged in? <a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"logins\">Log in</a></small></span>"
+                             "</div><input type=\"hidden\" name=\"model\"" (attr "value" (or2 (choice (cat "model:" (int->text c)) nil) "*")) ">"
+                             (model-list-html c (or2 (choice (cat "model:" (int->text c)) nil) "*"))
+                             "<div class=\"row\"><span class=\"t\"><small>Not logged in? <a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"logins\">Log in</a></small></span>"
                              "</div><div class=\"row\"><span class=\"t\">Effort<small>How long the model thinks before it answers.</small></span>"
-                             (select-html "effort" (cons (list "*" "Instance's") (effort-options)) (choice (cat "effort:" (int->text c)) "*"))
+                             (select-html "effort" (cons (list "*" "Instance's") (filter (fn (o) (if (= (car o) "") #t (member? (car o) (supported-levels (conv-model-full c))))) (effort-options))) (choice (cat "effort:" (int->text c)) "*"))
                              "</div></div>"))
                   "Use"))))
 

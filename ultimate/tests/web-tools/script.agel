@@ -1,0 +1,12 @@
+; Replies for tests/web-tools.sh (the scripted provider), one per input.
+(ultimate
+  "```call\n(search \"What is Agel?\")\n(fetch \"BASE/plain\")\n(fetch (\"https://a.example/1\" \"https://a.example/2\"))\n```"
+  "Without a key."
+  "```call\n(search \"What is Agel?\" searchQueries (\"agel language\" \"agel lisp\") maxResults 5 afterDate \"2026-01-31\")\n(fetch (\"https://a.example/1\" \"https://a.example/2\") \"the syntax\")\n(fetch \"BASE/plain\")\n(search \"limited\")\n(search \"broken\")\n(search \"x\" maxResults 50)\n(search \"x\" depth 3)\n(fetch \"ftp://a.example\")\n```"
+  "With a key."
+  "```call\n(search \"What is Agel?\")\n```"
+  "With a bad key."
+  "```call\n(codemode \"(def q (dict \\\"spam\\\" (dict \\\"type\\\" \\\"noul\\\" \\\"instructions\\\" \\\"Is it?\\\"))) (classify (dict \\\"t\\\" 1) q) (def f (tool (list 'read \\\"a.txt\\\"))) (classify (dict \\\"t\\\" 2) q) f\")\n(codemode \"(def q (dict \\\"spam\\\" (dict \\\"type\\\" \\\"noul\\\" \\\"instructions\\\" \\\"Is it?\\\"))) (def go (fn (n) (if (= n 0) nil (begin (classify (dict \\\"t\\\" 3) q) (go (- n 1)))))) (go LIMIT)\")\n```"
+  "Classified."
+  "```call\n(codemode \"(classify (dict \\\"t\\\" 4) (dict \\\"spam\\\" (dict \\\"type\\\" \\\"noul\\\" \\\"instructions\\\" \\\"Is it?\\\")))\")\n(codemode \"(classify (dict \\\"t\\\" 5) (dict \\\"spam\\\" (dict \\\"type\\\" \\\"noul\\\" \\\"instructions\\\" \\\"Is it?\\\")))\")\n```"
+  "Paused.")

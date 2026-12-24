@@ -15,6 +15,7 @@
 
 (def deftool (fn (name safe doc run)
   (def *tools* (assoc *tools* name (dict 'run run 'safe safe 'doc doc)))
+  (if (member? name *tool-order*) nil (offer! 'tool name))
   (if (member? name *tool-order*) nil (def *tool-order* (append *tool-order* (list name))))))
 
 (def ok (fn (output) (list output #f)))
@@ -67,17 +68,24 @@
 
 ; ---- read
 
-(deftool "read" #t "- (read path [offset limit]): a file's text from line offset (1-based), up to limit lines (2000)."
+(deftool "read" #t "- (read path [offset limit]): a file's text from line offset (1-based), up to limit lines (2000). A PNG, JPEG, GIF or WebP comes back as an image you see."
   (fn (ctx args)
+    (if (any? (fn (s) (starts-with? (lower-ascii (arg-text args 0 "read")) s)) '("http://" "https://"))
+        (fail (str (list "read takes a file path; fetch the page with (fetch \"" (car args) "\")")))
     (let ((path (resolve-path ctx (arg-text args 0 "read")))
           (offset (max2 1 (or2 (second args) 1))) (limit (or2 (third args) 2000)))
-      (let ((text (fs/read path)))
+      (let ((text (if (image-file? path) (if (fs/exists? path) "" nil) (fs/read path))))
         (if (nil? text) (fail (cat "No such file: " path))
+        (if (image-file? path) (read-image path)
             (let ((all (lines text)))
               (let ((shown (take (drop all (- offset 1)) limit)) (after (- (count all) (+ offset limit -1))))
                 (ok (clip (cat (unlines shown)
                                (if (< 0 after) (say (list "\n[" after " more lines; read again with offset " (+ offset limit) "]")) ""))
-                          51200)))))))))
+                          51200)))))))))))
+(def read-image (fn (path)
+  (let ((r (keep-image path)))
+    (if (nil? (get r 'name)) (fail (say (list path ": " (get r 'error))))
+        (ok-images (str (list "Read image file [" (image-type (get r 'name)) "]" (if (= (get r 'note) "") "" "\n") (get r 'note))) (list (get r 'name)))))))
 
 ; ---- write
 
@@ -155,7 +163,7 @@
                 (def *tool-live* (dissoc *tool-live* call))
                 (let ((shown (if (< 51200 (size output)) (save-full-output ctx output) output)))
                   (if (nil? code)
-                      (fail (say (list shown "\n[timed out after " seconds " s; the output above is the last the command printed]")))
+                      (fail (say (list shown "\n[timed out after " seconds " s; the output above is the last the command printed. For a server or watcher use (bash command background); for long work give a longer timeout as the second argument]")))
                       (list (say (list shown (if (ends-with? shown "\n") "" (if (= shown "") "" "\n")) "[exit " code "]"))
                             (not (= code 0)))))))))))))
 
@@ -171,10 +179,12 @@
 ; and this prelude plus `(entries id)`, `(recent id n)` and `(search text)`, which
 ; read the committed journal. Its answer is the last value.
 
+(def *codemode-now* (dict))   ; the ctx of the script being run
 (def codemode-library (fn ()
   (str (list (fs/read (path-join *clone* "prelude.agel")) "\n"
              (fs/read (path-join *clone* "codemode-lib.agel")) "\n"
              "(def *journal* " (agel/print *journal*) ")\n"
+             "(def *this* " (or2 (get *codemode-now* 'conv) 0) ")\n(def *store* (journal-decode (quote " (agel/print (journal-encode (codemode-store (get *codemode-now* 'conv)))) ")))\n"
              (str (map-list (fn (f) (cat (f) "\n")) (live-fns *codemode-extras*)))))))
 ; Source extensions add to codemode's sandbox: (defcodemode (fn () source)).
 (def *codemode-extras* nil)
@@ -194,22 +204,24 @@
 ;; The script's last value, then *tool-request*: a request the script's own
 ;; with-handler caught still shows there.
 (def codemode-run (fn (source results)
-  (let ((r (agel/eval (str (list (codemode-library) "\n(def *tool-results* (quote " (agel/print results) "))\n" codemode-tool-lib source "\n*tool-request*")) 50000000)))
+  (let ((r (agel/eval (str (list (codemode-library) "\n(def *tool-results* (quote " (agel/print results) "))\n" codemode-tool-lib source "\n*store-writes*\n*tool-request*")) 50000000)))
     (if (get r 'ok)
         (let ((request (last (get r 'values))))
           (if (some? request) (dict 'ok #f 'kind "codemode/tool" 'message request)
-              (assoc r 'values (reverse (cdr (reverse (get r 'values)))))))
+              (let ((vs (cdr (reverse (get r 'values))))) (assoc (assoc r 'values (reverse (cdr vs))) 'writes (car vs)))))
         r))))
 
 (def codemode-call (fn (ctx text)
   (let ((form (with-handler (* p) nil (car (agel/read text)))))
     (if (if (= (type-of form) 'list) (not (empty? form)) #f)
         (let ((name (text-of (car form))) (c (get ctx 'conv)))
+          (if (= name "ultimate:read") (codemode-introspect c (cdr form))
+          (if (= name "ultimate:action") (codemode-action c (cdr form))
           (if (= name "codemode") (fail "codemode cannot call itself")
               (if (nil? (get *tools* name)) (fail (cat "Unknown tool " name))
                   (if (not (member? name (agent-tools (agent-def (conv-field c 'agent))))) (fail (cat name " is not one of your tools"))
                       (with-handler (* problem) (fail (say (list (get problem 'kind) ": " (get problem 'message))))
-                        ((get (get *tools* name) 'run) (dict 'conv c 'call (cat (get ctx 'call) (say (list ".t" (count (get ctx 'done))))) 'cwd (get ctx 'cwd)) (cdr form)))))))
+                        ((get (get *tools* name) 'run) (dict 'conv c 'call (cat (get ctx 'call) (say (list ".t" (count (get ctx 'done))))) 'cwd (get ctx 'cwd)) (cdr form)))))))))
         (fail (cat "tool takes a call as a list, e.g. (tool (list 'read \"a.txt\")), not " text))))))
 
 (def codemode-value (fn (r)
@@ -217,15 +229,25 @@
     (ok (clip (if (= (type-of value) 'string) value (agel/print value)) 51200)))))
 
 ;; one step: run the script; answer, fail, or start the next call
+; (defcodemode-end (fn (call) text)): what a finished script's answer adds
+; (classify's usage line). *codemode-call* is the running script's call id.
+(def *codemode-call* nil)
+(def *codemode-ends* nil)
+(def defcodemode-end (fn (f) (def *codemode-ends* (append *codemode-ends* (list (owned f))))))
+(def codemode-end (fn (ctx answer)
+  (list (cat (car answer) (str (map-list (fn (f) (f (get ctx 'call))) (live-fns *codemode-ends*)))) (second answer))))
+
 (def codemode-step (fn (ctx source results)
+  (def *codemode-now* ctx)
+  (def *codemode-call* (get ctx 'call))
   (let ((r (codemode-run source results)))
-    (if (get r 'ok) (codemode-value r)
+    (if (get r 'ok) (begin (codemode-stored! (get ctx 'conv) (get r 'writes)) (codemode-end ctx (codemode-value r)))
         (if (= (text-of (get r 'kind)) "codemode/tool")
             (if (< 199 (count results)) (fail "codemode: more than 200 tool calls in one script")
-                (let ((called (codemode-call (assoc ctx 'done results) (get r 'message))))
+                (let ((called (begin (codemode-asked! (get ctx 'call) (get r 'message)) (codemode-call (assoc ctx 'done results) (get r 'message)))))
                   (if (pending? called) (list 'waiting (second called) results)
                       (codemode-step ctx source (append results (list called))))))
-            (fail (say (list (get r 'kind) ": " (get r 'message)))))))))
+            (codemode-end ctx (fail (say (list (get r 'kind) ": " (get r 'message))))))))))
 
 ;; the tool's operation: steps until the script answers, polling each
 ;; asynchronous call it waits on
@@ -250,5 +272,5 @@
                        nil)
                 (begin (def *codemode-states* (dissoc *codemode-states* key)) next))))))))
 
-(deftool "codemode" #f "- (codemode source): run Agel source in a sandbox with (entries id), (recent id n), (search text), (conversations), the host words and (tool (list 'name arg ...)), which calls one of your tools and returns its output (a failed call signals tool/failed); the last value comes back. Chain, loop over and filter tool calls in one script."
+(deftool "codemode" #f "- (codemode source): run Agel source in a sandbox with (entries id), (recent id n), (search text), (conversations), the host words and (tool (list 'name arg ...)), which calls one of your tools and returns its output (a failed call signals tool/failed); the last value comes back. Chain, loop over and filter tool calls in one script. It also looks into Ultimate: (system) (projects) (ui-state) (extensions) (catalogue) (apis) (api name) (trace opts) (trace-tree id) (task-graph) (models) (agents) (events opts) (doc kind) (doc-of kind id) (entries-of id opts) (search-in text opts) (conversations-of opts); opts is (dict \"limit\" 20 ...), and a \"project\" there reads another running project. (action name (dict ...)) does what a UI action does. (store key value) keeps a value for this conversation's later scripts, (load key) reads it."
   (fn (ctx args) (codemode-start ctx (arg-text args 0 "codemode"))))

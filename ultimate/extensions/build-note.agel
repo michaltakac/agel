@@ -17,7 +17,9 @@
 ;; ((path hash) ...) for AGENTS.md, docs/*.md and agents/*.md in the clone
 (def build-hashes (fn ()
   (let ((r (proc/run (list "sh" "-c" "cd \"$1\" && for f in AGENTS.md docs/*.md agents/*.md; do [ -f \"$f\" ] && printf '%s %s\\n' \"$(cksum < \"$f\" | tr -d ' ')\" \"$f\"; done; true" "sh" *clone*) nil nil 10000)))
-    (filter some? (map-list (fn (l) (let ((hp (split-once l " "))) (if (second hp) (list (second hp) (car hp)) nil))) (lines (or2 (get r 'out) "")))))))
+    ; cut short on a slow machine, the listing is no evidence of a change
+    (if (get r 'timed-out) (third (get-or *build-seen* *standing* (list nil nil nil)))
+    (filter some? (map-list (fn (l) (let ((hp (split-once l " "))) (if (second hp) (list (second hp) (car hp)) nil))) (lines (or2 (get r 'out) ""))))))))
 (def build-now (fn (c) (list (build-sha) (build-generation) (if (= c *standing*) (build-hashes) nil))))
 (def see-build! (fn (c now) (commit (cons 'build-seen (cons c now)))))
 

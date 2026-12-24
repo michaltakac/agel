@@ -1,0 +1,108 @@
+; showme-tester: ShowMe's tester half, as the original's. The `tester` agent
+; (agents/tester.md) takes one visible finding and a preview URL, records the
+; route with (browser … ("record")) at the brief's width and its neighbours,
+; has watch_video judge each clip, and calls showme_verdict. That writes a
+; verdict card into its owner's conversation: hit, not_hit, fixed or
+; inconclusive, why, one clip per layout opened at its first moment, the
+; moments that prove it and the routes tried. The model never sees the card;
+; the tester reports in words too. A rerun after a fix names the earlier
+; card (before), and a clip pairs with the earlier one that hit at the same
+; width and sidebar state.
+;
+; Beside showme.agel because it works without ShowMe's recordings. The clips
+; need a ChatGPT login or OPENAI_API_KEY (watch_video).
+(defextension "showme-tester" "The tester agent's verdict cards: whether a user can hit a finding, shown on recorded clips." #t)
+
+(def verdict-outcomes (list "hit" "not_hit" "fixed" "inconclusive"))
+(def verdict-refuse (fn (parts) (signal 'showme/verdict (str parts))))
+(def verdict-need-text (fn (m k) (let ((v (get-or m k nil))) (if (if (= (type-of v) 'string) (not (= (text/trim v) "")) #f) v (verdict-refuse (list "showme_verdict needs " k "."))))))
+(def verdict-outcome (fn (m) (let ((v (get-or m "verdict" nil))) (if (member? v verdict-outcomes) v (verdict-refuse (list "verdict is one of " (text/join verdict-outcomes ", ") ", not " (text-of v) "."))))))
+(def verdict-moments (fn (clip k)
+  (let ((ms (or2 (get-or clip k nil) nil)))
+    (map-list (fn (m) (if (if (= (type-of m) 'map) (if (some? (get-or m "from" nil)) (= (type-of (get-or m "what" nil)) 'string) #f) #f)
+                          (fields (dict "from" (get m "from") "what" (get m "what")) (if (some? (get-or m "to" nil)) (list "to" (get m "to")) nil))
+                          (verdict-refuse (list "each of a clip's " k " is {\"from\": seconds, \"to\": seconds, \"what\": \"…\"}."))))
+              ms))))
+(def verdict-clip (fn (clip)
+  (let ((width (get-or clip "width" nil)) (sidebar (get-or clip "sidebar" nil)))
+    (if (not (if (= (type-of width) 'int) (< 0 width) #f)) (verdict-refuse (list "each clip needs its width in pixels."))
+    (if (not (member? sidebar (list nil "docked" "closed"))) (verdict-refuse (list "a clip's sidebar is docked or closed."))
+        (dict "path" (watchable-path (verdict-need-text clip "path")) "width" width "sidebar" sidebar "verdict" (verdict-outcome clip)
+              "evidence" (verdict-moments clip "evidence") "unexpected" (verdict-moments clip "unexpected")))))))
+
+(deftool "showme_verdict" #f "- (showme_verdict \"{json}\"): show the user your judgment of one finding as a card in your owner's conversation. json: {\"finding\", \"verdict\": hit|not_hit|fixed|inconclusive, \"why\", \"clips\": [{\"path\", \"width\", \"sidebar\": docked|closed, \"verdict\", \"evidence\": [{\"from\", \"to\", \"what\"}], \"unexpected\": [...]}], \"routes\": [\"…\"], \"slow\", \"cost\", \"before\"}. One clip per layout you recorded; evidence holds the moments, in seconds, that prove its verdict; routes the routes you tried. before: the entry id of the earlier card on this finding, for the rerun after a fix; verdict fixed only with before."
+  (fn (ctx args)
+    (with-handler (showme/verdict p) (fail (get p 'message))
+      (let ((c (get ctx 'conv)) (m (or2 (json-or-nil (arg-text args 0 "showme_verdict")) (dict))))
+        (let ((owner (conv-field c 'owner)) (clips (map-list verdict-clip (or2 (get-or m "clips" nil) nil))) (before (get-or m "before" nil)) (routes (map-list text-of (or2 (get-or m "routes" nil) nil))))
+          (if (nil? owner) (verdict-refuse (list "showme_verdict shows the card to whoever started you; only a tester a coordinator started can use it."))
+          (if (empty? routes) (verdict-refuse (list "showme_verdict needs the routes you tried."))
+          (if (if (nil? before) (any? (fn (x) (= (verdict-outcome x) "fixed")) (cons m clips)) #f)
+              (verdict-refuse (list "fixed is the verdict of a rerun after a fix: pass before with the earlier card entry id, or use hit or not_hit."))
+              (let ((was (if (= (type-of before) 'int) (entry-by-id owner before) nil)))
+                (if (if (some? before) (if was (not (= (entry-role was) 'verdict)) #t) #f)
+                    (verdict-refuse (list "Entry " (text-of before) " is not a verdict card in #" owner "; pass the entry id the earlier showme_verdict card has there, or leave before out."))
+                    (let ((id (add-entry owner 'verdict
+                                (list (json-emit (fields (dict "finding" (verdict-need-text m "finding") "verdict" (verdict-outcome m) "why" (verdict-need-text m "why") "clips" clips "routes" routes "tester" c)
+                                                         (append (if (= (type-of (get-or m "slow" nil)) 'int) (list "slow" (get m "slow")) nil)
+                                                         (append (if (some? (get-or m "cost" nil)) (list "cost" (get m "cost")) nil)
+                                                                 (if was (let ((old (json-or-nil (car (entry-payload was))))) (list "before" (dict "entry" before "verdict" (get old "verdict") "clips" (get-or old "clips" nil)))) nil)))))))))
+                      (ok (say (list "The card is in #" owner ", entry " id ". Report the verdict to your owner too, with that entry id: for a rerun after a fix it is what you pass as before."))))))))))))))
+
+; ---- the card
+
+(def verdict-words (fn (v again)
+  (if (= v "hit") (if again "Not fixed: the rerun still hits it" "A user can hit this")
+  (if (= v "not_hit") "Could not hit this"
+  (if (= v "fixed") "Fixed: the rerun no longer hits it" "Inconclusive")))))
+(def verdict-tone (fn (v) (if (= v "hit") "text-error" (if (= v "fixed") "text-success" (if (= v "inconclusive") "warn-text" "muted")))))
+(def verdict-layout (fn (clip) (str (list (get clip "width") " px" (if (get clip "sidebar") (cat " · sidebar " (get clip "sidebar")) "")))))
+(def clip-html (fn (clip label)
+  (let ((at (if (empty? (get clip "evidence")) "0" (text-of (get (car (get clip "evidence")) "from")))) (name (basename (get clip "path"))))
+    (str (list "<figure class=\"verdict-clip\"><figcaption>" (if label (str (list "<b>" label "</b> · ")) "") "<span class=\"" (verdict-tone (get clip "verdict")) "\">" (text/replace-all (get clip "verdict") "_" " ") "</span> <span class=\"muted\">" (e (verdict-layout clip)) "</span></figcaption>"
+               (if (fs/exists? (get clip "path")) (str (list "<video controls muted playsinline preload=\"none\"" (attr "data-clip" (get clip "path")) (attr "data-at" at) (attr "aria-label" (str (list (or2 label "Recorded") " clip at " (verdict-layout clip)))) "></video>"))
+                   "<div class=\"muted\">This recording is no longer stored.</div>") "</figure>")))))
+(def verdict-rows (fn (title clips key)
+  (let ((rows (flatten1 (map-list (fn (clip) (map-list (fn (m) (list clip m)) (or2 (get-or clip key nil) nil))) clips))))
+    (if (empty? rows) ""
+        (str (list "<div class=\"verdict-moments\"><span class=\"muted\">" title "</span><ul>"
+                   (str (map-list (fn (r) (let ((m (second r)))
+                                            (str (list "<li><span class=\"mono " (if (= key "evidence") (verdict-tone (get (car r) "verdict")) "warn-text") "\">" (if (< 1 (count clips)) (str (list (get (car r) "width") " · ")) "")
+                                                       (e (text-of (get m "from"))) (if (some? (get-or m "to" nil)) (cat "–" (e (text-of (get m "to")))) "") " s</span> " (e (get m "what")) "</li>")))) rows))
+                   "</ul></div>"))))))
+(defrole 'verdict (fn (c entry)
+  (let ((v (or2 (json-or-nil (car (entry-payload entry))) (dict))))
+    (let ((clips (or2 (get-or v "clips" nil) nil)) (before (get-or v "before" nil)) (routes (or2 (get-or v "routes" nil) nil)))
+      (str (list "<div class=\"card entry verdict\" data-showme-verdict=\"" (e (get-or v "verdict" "")) "\"" (attr "id" (say (list "b" (entry-id entry)))) "><div class=\"card-head\"><b class=\"" (verdict-tone (get-or v "verdict" "")) "\">" (verdict-words (get-or v "verdict" "") (some? before)) "</b>"
+                 "<span class=\"muted\">tester <a class=\"mention\"" (nav-attrs (get-or v "tester" 2)) ">#" (get-or v "tester" "") "</a> · entry " (entry-id entry)
+                 (if (get-or v "slow" nil) (str (list " · CPU " (get v "slow") "× slower")) "") (if (some? (get-or v "cost" nil)) (str (list " · $" (e (text-of (get v "cost"))))) "") "</span></div><div class=\"card-body\">"
+                 "<p>" (e (get-or v "finding" "")) "</p><p class=\"muted\">" (e (get-or v "why" "")) "</p>"
+                 (if (empty? clips) ""
+                     (str (list "<div class=\"verdict-clips\">"
+                                (str (map-list (fn (clip)
+                                                 (let ((old (if before (find-first (fn (b) (if (= (get b "verdict") "hit") (if (= (get b "width") (get clip "width")) (= (get-or b "sidebar" nil) (get-or clip "sidebar" nil)) #f) #f)) (or2 (get-or before "clips" nil) nil)) nil)))
+                                                   (if old (str (list "<div class=\"verdict-pair\">" (clip-html old "Before") (clip-html clip "After") "</div>")) (clip-html clip nil))))
+                                               clips)) "</div>")))
+                 (verdict-rows "What the clips show" clips "evidence") (verdict-rows "Also unexpected" clips "unexpected")
+                 "<details><summary class=\"muted\">" (if (= (count routes) 1) "Route tried" (say (list (count routes) " routes tried"))) "</summary><ol>" (str (map-list (fn (r) (str (list "<li>" (e r) "</li>"))) routes)) "</ol></details>"
+                 "</div></div>"))))))
+; A clip's bytes as base64 text (the server sends text only); the page makes
+; them a video when its card comes into view.
+(defpostroute "/api/clip" (fn (request)
+  (let ((path (let ((b (json-or-nil (get request 'body)))) (if b (text-of (get-or b "path" "")) ""))))
+    (with-handler (tool/arguments p) (json-response 404 (dict "error" (get p 'message)))
+      (let ((file (watchable-path path)))
+        (let ((r (proc/run (list "sh" "-c" (str (list "mkdir -p " (sh-quote (path-join *home* "clips")) " && base64 < " (sh-quote file) " | tr -d '\\n' > " (sh-quote (path-join *home* "clips/last.b64"))))) nil nil 30000)))
+          (json-response 200 (dict "mime" (video-mime file) "data" (or2 (fs/read (path-join *home* "clips/last.b64")) "")))))))))
+(defclient "(() => {
+  const load = async (v) => { v.dataset.loaded = '1';
+    const r = await fetch('/api/clip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: v.dataset.clip }) }).then((x) => x.json()).catch((e) => ({ error: String(e) }));
+    if (r.error) { v.title = r.error; return; }
+    v.addEventListener('loadedmetadata', () => { v.currentTime = parseFloat(v.dataset.at) || 0; }, { once: true });
+    v.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0))], { type: r.mime })); };
+  const seen = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { seen.unobserve(e.target); load(e.target); } }));
+  const find = () => document.querySelectorAll('video[data-clip]:not([data-loaded]):not([data-watched])').forEach((v) => { v.dataset.watched = '1'; seen.observe(v); });
+  Ultimate.onPatch(find); find();
+})();")
+(defcss ".verdict-clips{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin:8px 0}.verdict-pair{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:8px}.verdict-clip{margin:0;min-width:0;font-size:11px}.verdict-clip video{display:block;width:100%;height:12rem;margin-top:4px;border:1px solid var(--border);border-radius:4px;background:#000;object-fit:contain}
+.verdict-moments ul{margin:4px 0 8px;padding:0;list-style:none;font-size:13px}.verdict-moments .mono{font-size:11px;margin-right:6px}.card.verdict .card-head{display:flex;gap:8px;align-items:center}")

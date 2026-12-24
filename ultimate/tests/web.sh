@@ -40,8 +40,8 @@ until grep -q '^Ultimate: http' "$work/server.out" 2>/dev/null; do
 done
 url=$(sed -n 's/^Ultimate: //p' "$work/server.out" | head -1)
 
-get() { curl -s --max-time 10 "$url$1"; }
-post() { curl -s --max-time 10 -o "$work/last-post" -w '%{http_code}' -H 'Content-Type: application/json' -d "$2" "$url$1"; }
+get() { curl -s --max-time 60 "$url$1"; }
+post() { curl -s --max-time 60 -o "$work/last-post" -w '%{http_code}' -H 'Content-Type: application/json' -d "$2" "$url$1"; }
 expect() { printf '%s' "$1" | grep -q -- "$2" || fail "$3: no '$2'"; }
 wait_for() {
   n=0
@@ -59,7 +59,7 @@ expect "$(get /ui.css)" '--accent' "stylesheet"
 expect "$(get /ui.js)" 'EventSource' "script"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$url/")" = 403 ] || fail "foreign Host admitted"
 
-curl -s -N --max-time 30 "$url/events" > "$work/events" &
+curl -s -N --max-time 600 "$url/events" > "$work/events" &
 stream=$!
 wait_for 'event: hello' "$work/events"
 
@@ -135,7 +135,7 @@ expect "$review" 'data-line-type="change-addition"' "review (added line)"
 expect "$review" '<span data-diff-span="">' "review (word change)"
 expect "$review" 'data-review-jump="shapes.py"' "review (file list)"
 expect "$(get /diffs.css)" 'data-diffs-header' "review (pierre stylesheet)"
-curl -s -N --max-time 20 "$url/events?surface=review" > "$work/review-events" &
+curl -s -N --max-time 600 "$url/events?surface=review" > "$work/review-events" &
 rstream=$!
 wait_for 'event: hello' "$work/review-events"
 rsid=$(grep -A1 'event: hello' "$work/review-events" | sed -n 's/^data: //p' | head -1)

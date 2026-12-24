@@ -1,19 +1,22 @@
-; goal: hands-off goals (the original's). Put @ultimate on a goal and go
-; away: it decides what it would ask you, records each decision with its
-; reason, and leaves a report.
+; goal: one ledger per conversation of what done means, the work toward it
+; and the decisions taken on the way (the original's). A coordinator keeps
+; its feature as its goal, a worker reads its coordinator's with show, and
+; @ultimate's hands-off goal is hands-off mode: it decides what it would ask
+; the user, records each decision with its reason, and leaves a report.
 ;
-; The user starts goal N from ⌘K "Go hands-off…" or presses "Start this
-; goal" on one @ultimate proposed. While it is open, @ultimate's input
-; carries a goal note (the goal, its criteria with their state, the rule)
-; when it would read differently or a reminder fires; it is never a
-; system-prompt section, so the prompt cache holds. @ultimate keeps the goal
-; with its `goal` tool: criteria, decide, met, failed (a criterion is
-; blocked after 3 failed tries), finish, pause, resume, propose. A "Goal
-; reminder · goal N" automation wakes @ultimate every 30 minutes while the
-; goal is open and not paused. The goal ends when @ultimate finishes it or
-; the user presses End hands-off; a report goes into @ultimate's
-; conversation, and from then on it asks as usual.
-(defextension "goal" "Hands-off goals: @ultimate decides what it would ask you, records each decision and leaves a report." #t)
+; A goal holds its text, criteria (open, met, or blocked after 3 failed
+; tries), tasks (todo in_progress done blocked canceled, with a description,
+; a verdict and the child working on it) and decisions; a conversation has at
+; most one open. The input that starts a run carries a goal note when it
+; would read differently or the context was compacted since; it is never a
+; system-prompt section, so the prompt cache holds.
+;
+; Hands-off: the user starts goal N from ⌘K "Go hands-off…" or presses "Start
+; this goal" on one @ultimate proposed. A "Goal reminder · goal N" automation
+; wakes @ultimate every 30 minutes while it is open and not paused. It ends
+; when @ultimate finishes it or the user presses End hands-off; a report goes
+; into @ultimate's conversation, and from then on it asks as usual.
+(defextension "goal" "One goal per conversation: criteria, tasks and decisions; @ultimate's hands-off goal decides in your place and leaves a report." #t)
 
 ; ---- records (the first three are the old ones, kept for replay)
 
@@ -31,8 +34,27 @@
 (defrecord 'goal-reminder (fn (args) (let ((g (st 'goal))) (if g (set-st 'goal (assoc g 'reminder (car args))) nil))))
 (defrecord 'goal-noted (fn (args) (set-st 'goal-noted (car args))))
 
+(defrecord 'goal-tasks (fn (args) (let ((g (st 'goal))) (if g (set-st 'goal (assoc g 'tasks (car args))) nil))))
+;; a conversation's own goal, and the ones it ended
+(defrecord 'conv-goal (fn (args) (set-conv (car args) 'goal (second args))))
+(defrecord 'conv-goal-end (fn (args)
+  (let ((c (car args)) (g (conv-field (car args) 'goal)))
+    (if g (begin (update-conv c 'goals-ended (fn (l) (append (or2 l nil) (list (fields g (list 'outcome (second args) 'summary (third args) 'ended (fourth args)))))))
+                 (set-conv c 'goal nil)) nil))))
+(defrecord 'conv-goal-noted (fn (args) (set-conv (car args) 'goal-noted (second args))))
+
 (def goal-active? (fn () (if (ext-on? "goal") (some? (st 'goal)) #f)))
 (def goal-n (fn () (get (st 'goal) 'n)))
+;; c's open goal: @ultimate's hands-off one, else its own
+(def hands-off? (fn (c) (if (= c *standing*) (goal-active?) #f)))
+(def open-goal (fn (c) (if (ext-on? "goal") (if (hands-off? c) (st 'goal) (conv-field c 'goal)) nil)))
+(def goal-put! (fn (c key value)
+  (if (hands-off? c) (commit (list (if (= key 'criteria) 'goal-criteria 'goal-tasks) value))
+      (commit (list 'conv-goal c (assoc (conv-field c 'goal) key value))))))
+;; the nearest open goal at c or above it, as (conversation goal)
+(def goal-above (fn (c)
+  (let ((g (open-goal c)) (o (conv-field c 'owner)))
+    (if g (list c g) (if (if o (conv-exists? o) #f) (goal-above o) nil)))))
 
 ; ---- the reminder: an automation, kept in line with the goal
 
@@ -80,67 +102,141 @@
   (let ((g (st 'goal)))
     (drop-reminder!)
     (commit (list 'goal-end summary outcome (clock/epoch-ms)))
-    (add-entry *standing* 'system (list (goal-report g outcome summary))))))
+    (add-entry *standing* 'goal-report (list (goal-report g outcome summary) (fields g (list 'outcome outcome 'summary summary 'ended (clock/epoch-ms))))))))
+;; the report card; the model reads its first part as a system note
+(defrole 'goal-report (fn (c entry)
+  (let ((g (second (entry-payload entry))))
+    (let ((outcome (get g 'outcome)))
+      (str (list "<div class=\"entry\"" (attr "id" (say (list "b" (entry-id entry)))) "><section data-goal-report=\"" (get g 'n) "\" class=\"rounded-md border border-border bg-card px-3 py-2 text-[13px]\">"
+                 "<div class=\"flex items-center gap-2 font-mono text-[11.5px] text-muted-foreground\"><span class=\"" (if (= outcome "met") "text-success" (if (= outcome "blocked") "text-warning" "text-foreground")) "\">" (if (= outcome "met") "met" (if (= outcome "blocked") "stuck" "ended by you")) "</span><span>Goal " (get g 'n) " report</span><span class=\"ml-auto\">" (clock-time (get g 'ended)) "</span></div>"
+                 "<p class=\"mt-1 font-medium\">" (e (get g 'text)) "</p><div class=\"markdown mt-1\">" (md (text-of (get g 'summary))) "</div>"
+                 (goal-criteria-html g) (goal-tasks-html g)
+                 (if (empty? (get g 'decisions)) "<p class=\"mt-2 text-muted-foreground\">No decisions.</p>"
+                     (str (list "<ol data-goal-decisions class=\"mt-2 grid gap-2\">" (str (map-list goal-decision-html (get g 'decisions))) "</ol>")))
+                 "</section></div>"))))))
+(def goal-decision-html (fn (d)
+  (if (= (type-of d) 'string) (str (list "<li>" (e d) "</li>"))
+      (str (list "<li class=\"border-l-2 border-border pl-2\"><div class=\"flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-muted-foreground\"><time>" (clock-time (get d "at")) "</time>"
+                 (if (get d "conversation") (str (list "<a" (nav-attrs (get d "conversation")) " class=\"hover:underline\">#" (get d "conversation") "</a>")) "") "<span>" (e (get d "question")) "</span></div>"
+                 "<div><b class=\"font-medium\">" (e (get d "picked")) "</b> <span class=\"text-muted-foreground\">" (e (get d "reason")) "</span></div></li>")))))
+(def goal-criteria-html (fn (g)
+  (if (empty? (get g 'criteria)) ""
+      (str (list "<ol class=\"goal-criteria\">" (str (map-list (fn (c) (str (list "<li class=\"" (e (get c "state")) "\">" (if (= (get c "state") "met") "✓ " (if (= (get c "state") "blocked") "✗ " "○ ")) (e (get c "text"))
+                                                                                  (if (< 0 (get-or c "fails" 0)) (say (list " <span class=\"muted\">(" (get c "fails") " failed)</span>")) "") "</li>")))
+                                                        (get g 'criteria))) "</ol>")))))
+(def goal-tasks-html (fn (g)
+  (if (empty? (get-or g 'tasks nil)) ""
+      (str (list "<ul data-goal-tasks class=\"mt-1 grid gap-0.5\">" (str (map-list (fn (t) (str (list "<li class=\"flex min-w-0 items-baseline gap-2\" data-goal-task=\"" (e (get t "status")) "\">" (status-dot (get t "status")) "<span class=\"min-w-0 flex-1\">" (e (get t "title"))
+                                                                                    (if (get-or t "verdict" nil) (str (list "<span class=\"block text-[12px] text-muted-foreground\">" (e (get t "verdict")) "</span>")) "") "</span>"
+                                                                                    (if (get-or t "child" nil) (str (list "<a class=\"mention shrink-0\"" (nav-attrs (get t "child")) ">#" (get t "child") "</a>")) "")
+                                                                                    "<span class=\"shrink-0 font-mono text-[10.5px] text-muted-foreground\">" (e (text/replace-all (get t "status") "_" " ")) "</span></li>")))
+                                                              (get g 'tasks))) "</ul>")))))
 
 ; ---- the goal note, with @ultimate's input
 
-(def goal-note (fn (reminder)
-  (let ((g (st 'goal)))
-    (str (list "<goal>\nGoal " (get g 'n) " (hands-off): " (get g 'text)
-               (if (empty? (get g 'criteria)) "\nNo criteria yet: write what done means with (goal criteria (\"…\" \"…\"))."
-                   (cat "\nCriteria:\n" (unlines (map-list (fn (i) (criterion-text i (nth (get g 'criteria) i))) (range 0 (count (get g 'criteria)))))))
-               (if (get g 'paused) (cat "\nPaused, waiting on the user: " (cat (get g 'paused) ". Resume with (goal resume) once you can go on; an answer alone does not resume it.")) "")
-               "\nThe user is away: decide instead of asking, record each decision with (goal decide question picked reason [conversation]), and keep going. Mark criteria with (goal met n) or (goal failed n); end with (goal finish \"met\" summary) or (goal finish \"blocked\" summary)."
-               (if reminder "\nReminder: check the goal's branches are moving, the lander queue and watchdog reports; nudge or fix what is stuck; record a decide only when it changed something, else stay quiet." "")
-               "\n</goal>")))))
+(def task-line-text (fn (i t) (say (list (+ i 1) ". [" (get t "status") "] " (get t "title") (if (get-or t "child" nil) (say (list " (#" (get t "child") ")")) "")))))
+(def numbered (fn (f xs) (unlines (map-list (fn (i) (f i (nth xs i))) (range 0 (count xs))))))
+(def goal-note (fn (g hands-off reminder)
+  (str (list "<goal>\nGoal " (get g 'n) (if hands-off " (hands-off)" "") ": " (get g 'text)
+             (if (empty? (get g 'criteria)) "\nNo criteria yet: write what done means with (goal criteria (\"…\" \"…\"))."
+                 (cat "\nCriteria:\n" (numbered criterion-text (get g 'criteria))))
+             (if (empty? (get-or g 'tasks nil)) "" (cat "\nTasks:\n" (numbered task-line-text (get g 'tasks))))
+             (if (get g 'paused) (cat "\nPaused, waiting on the user: " (cat (get g 'paused) ". Resume with (goal resume) once you can go on; an answer alone does not resume it.")) "")
+             (if hands-off
+                 "\nThe user is away: decide instead of asking, record each decision with (goal decide question picked reason [conversation]), and keep going. Force pushes stay theirs. Mark criteria with (goal met n) or (goal failed n); end with (goal finish \"met\" summary) or (goal finish \"blocked\" summary)."
+                 "\nMark criteria with (goal met n) or (goal failed n) as you verify them (blocked after 3 failed tries), keep tasks current with (goal task n 1 status \"done\"), and end with (goal finish \"met\" summary) once every criterion is met.")
+             (if reminder "\nReminder: check the goal's branches are moving, the lander queue and watchdog reports; nudge or fix what is stuck; record a decide only when it changed something, else stay quiet." "")
+             "\n</goal>"))))
+;; what was noted last, with the compaction it was noted under
+(def noted-key (fn (c note) (cat note (agel/print (conv-field c 'compacted)))))
 (on 'input (fn (c)
-  (if (if (goal-active?) (= c *standing*) #f)
-      (let ((last (last-entry c)))
-        (let ((reminder (if last (let ((t (text-of (car (entry-payload last))))) (if (contains? t "[automations.fired]") (contains? t "Goal reminder") #f)) #f)))
-          (let ((note (goal-note #f)))
-            (if (if reminder #t (not (= note (st 'goal-noted))))
-                (begin (commit (list 'goal-noted note)) (add-entry c 'note (list 0 (goal-note reminder))))
-                nil))))
-      nil)))
+  (let ((g (open-goal c)) (last-input (last-entry c)))
+    (if (nil? g) nil
+        (let ((reminder (if (if (hands-off? c) last-input #f) (let ((t (text-of (car (entry-payload last-input))))) (if (contains? t "[automations.fired]") (contains? t "Goal reminder") #f)) #f)))
+          (let ((key (noted-key c (goal-note g (hands-off? c) #f))))
+            (if (if reminder #t (not (= key (conv-field c 'goal-noted))))
+                (begin (commit (list 'conv-goal-noted c key)) (add-entry c 'note (list 0 (goal-note g (hands-off? c) reminder))))
+                nil)))))))
 
-; ---- the tool, for @ultimate
+; ---- the tool
 
+(def goal-statuses '("todo" "in_progress" "done" "blocked" "canceled"))
+(def goal-text (fn (v label)
+  (let ((t (text/trim (text-of (or2 v "")))))
+    (if (= t "") (signal 'tool/arguments (cat label " must be nonempty"))
+        (if (< 2000 (js-length t)) (signal 'tool/arguments (cat label " must be at most 2000 characters")) t)))))
+(def goal-index (fn (v) (if (= (type-of v) 'int) v (text->int (text-of (or2 v ""))))))
+(def set-nth (fn (xs n x) (map-list (fn (i) (if (= i n) x (nth xs i))) (range 0 (count xs)))))
+(def set-criteria! (fn (c texts)
+  (let ((old (get (open-goal c) 'criteria)) (cs (map-list (fn (t) (goal-text t "A criterion")) texts)))
+    (if (empty? cs) (fail "criteria needs a list of checkable criteria")
+        (begin (goal-put! c 'criteria (map-list (fn (t) (or2 (find-first (fn (o) (= (get o "text") t)) old) (dict "text" t "state" "open" "fails" 0))) cs))
+               (ok (say (list "Criteria written: " (count cs)))))))))
+(def goal-start-op (fn (c text criteria)
+  (if (open-goal c) (fail (say (list "Goal " (get (open-goal c) 'n) " is still open; finish or end it first")))
+      (let ((n (+ 1 (count (or2 (conv-field c 'goals-ended) nil)))))
+        (commit (list 'conv-goal c (dict 'n n 'text (goal-text text "The goal") 'started (clock/epoch-ms) 'criteria nil 'tasks nil 'decisions nil)))
+        (if (empty? criteria) nil (set-criteria! c criteria))
+        (ok (say (list "Goal " n " started.")))))))
+(def goal-task-op (fn (c kv)
+  (let ((tasks (or2 (get-or (open-goal c) 'tasks nil) nil)) (n (if (has-key? kv "n") (goal-index (get kv "n")) nil)) (status (if (has-key? kv "status") (text-of (get kv "status")) nil)))
+    (if (if status (not (member? status goal-statuses)) #f) (fail (cat "status must be one of " (text/join goal-statuses ", ")))
+    (if (if n (if (< n 1) #t (< (count tasks) n)) #f) (fail (say (list "No task " n "; there are " (count tasks))))
+        (let ((base (if n (nth tasks (- n 1)) (dict "title" (goal-text (get kv "title") "title") "status" "todo"))) (child (if (has-key? kv "child") (child-id (get kv "child")) nil)))
+          (let ((t (fold (fn (acc k) (if (has-key? kv k) (assoc acc k (goal-text (get kv k) k)) acc)) (if child (assoc base "child" child) base) (list "title" "description" "status" "verdict")))
+                (others (if child (map-list (fn (x) (if (= (get-or x "child" nil) child) (dissoc x "child") x)) tasks) tasks)))
+            (goal-put! c 'tasks (if n (set-nth others (- n 1) t) (append others (list t))))
+            (ok (say (list "Task " (or2 n (+ 1 (count tasks))) ": " (get t "title") " (" (get t "status") ")"))))))))))
+(def goal-show (fn (c)
+  (let ((found (goal-above c)))
+    (if (nil? found) (ok "No goal is open here or in the conversations that own this one.")
+        (let ((g (second found)))
+          (ok (str (list "Goal " (get g 'n) " of #" (car found) (if (hands-off? (car found)) " (hands-off)" "") ": " (get g 'text)
+                         (if (empty? (get g 'criteria)) "\nNo criteria yet." (cat "\nCriteria:\n" (numbered criterion-text (get g 'criteria))))
+                         (if (empty? (get-or g 'tasks nil)) "" (cat "\nTasks:\n" (numbered (fn (i t) (str (list (task-line-text i t) (if (get-or t "description" nil) (cat "\n   " (get t "description")) "") (if (get-or t "verdict" nil) (cat "\n   verdict: " (get t "verdict")) "")))) (get g 'tasks))))
+                         (if (empty? (get g 'decisions)) "" (cat "\nDecisions:\n" (unlines (map-list (fn (d) (cat "- " (decision-text d))) (get g 'decisions)))))))))))))
 (def goal-op (fn (caller op args)
-  (if (not (= caller *standing*)) (fail "only @ultimate keeps the goal")
-  (if (= op "propose") (let ((text (text-of (second args))))
-                         (if (= (text/trim text) "") (fail "propose needs the goal's text")
-                             (ok (say (list "Proposed. The user starts it from the card" (if (goal-active?) (say (list "; goal " (goal-n) " is still open")) "") ".")))))
-  (if (not (goal-active?)) (fail "There is no open goal; ask the user as usual.")
-  (let ((g (st 'goal)))
-    (if (= op "criteria")
-        (let ((cs (map-list text-of (if (= (type-of (second args)) 'list) (second args) (cdr args)))))
-          (if (empty? cs) (fail "criteria needs a list of checkable criteria")
-              (begin (commit (list 'goal-criteria (map-list (fn (t) (dict "text" t "state" "open" "fails" 0)) cs)))
-                     (ok (say (list "Criteria written: " (count cs)))))))
+  (if (= op "show") (goal-show (or2 (if (< 1 (count args)) (child-id (second args)) nil) caller))
+  (if (= op "start") (goal-start-op caller (second args) (if (< 2 (count args)) (third args) nil))
+  (if (= op "propose") (if (not (= caller *standing*)) (fail "Only @ultimate proposes a hands-off goal.")
+                           (begin (goal-text (second args) "text")
+                                  (ok (say (list "Proposed. The user starts it from the card" (if (open-goal caller) (say (list "; goal " (get (open-goal caller) 'n) " is still open")) "") ".")))))
+  (if (nil? (open-goal caller)) (fail (if (= caller *standing*) "There is no open goal; ask the user as usual." "No goal is open in this conversation; start one with (goal start text criteria), or report to the conversation whose goal it is."))
+  (let ((g (open-goal caller)) (away (hands-off? caller)))
+    (if (= op "criteria") (set-criteria! caller (if (= (type-of (second args)) 'list) (second args) (cdr args)))
+    (if (= op "task") (goal-task-op caller (kv-args (cdr args) (dict)))
     (if (= op "decide")
         (if (< (count args) 4) (fail "decide needs question, picked and reason")
-            (begin (commit (list 'goal-decision (dict "at" (clock/epoch-ms) "question" (text-of (second args)) "picked" (text-of (third args))
-                                                      "reason" (text-of (fourth args)) "conversation" (if (< 4 (count args)) (child-id (nth args 4)) nil))))
-                   (ok (say (list "Recorded decision " (count (get (st 'goal) 'decisions)))))))
+            (let ((d (dict "at" (clock/epoch-ms) "question" (goal-text (second args) "question") "picked" (goal-text (third args) "picked")
+                           "reason" (goal-text (fourth args) "reason") "conversation" (if (< 4 (count args)) (child-id (nth args 4)) nil))))
+              (if away (commit (list 'goal-decision d)) (goal-put! caller 'decisions (append (get g 'decisions) (list d))))
+              (ok (say (list "Recorded decision " (count (get (open-goal caller) 'decisions)))))))
     (if (if (= op "met") #t (= op "failed"))
-        (let ((n (if (= (type-of (second args)) 'int) (second args) (text->int (text-of (second args))))))
-          (if (if (nil? n) #t (if (< n 1) #t (< (count (get g 'criteria)) n))) (fail (say (list "there are " (count (get g 'criteria)) " criteria")))
+        (let ((n (goal-index (second args))) (total (count (get g 'criteria))))
+          (if (if (nil? n) #t (if (< n 1) #t (< total n))) (fail (say (list "there are " total " criteria")))
               (let ((c (nth (get g 'criteria) (- n 1))))
                 (let ((c2 (if (= op "met") (assoc c "state" "met")
                               (let ((fails (+ 1 (get-or c "fails" 0)))) (assoc (assoc c "fails" fails) "state" (if (< 2 fails) "blocked" "open"))))))
-                  (commit (list 'goal-criteria (map-list (fn (i) (if (= i (- n 1)) c2 (nth (get g 'criteria) i))) (range 0 (count (get g 'criteria))))))
+                  (goal-put! caller 'criteria (set-nth (get g 'criteria) (- n 1) c2))
                   (ok (say (list "Criterion " n ": " (get c2 "state") (if (= (get c2 "state") "blocked") "; go on with the others" ""))))))))
     (if (= op "finish")
-        (let ((outcome (text-of (second args))))
+        (let ((outcome (text-of (or2 (second args) ""))) (summary (text-of (or2 (third args) ""))))
           (if (not (member? outcome '("met" "blocked"))) (fail "finish takes met or blocked, then the summary")
-              (begin (end-goal! outcome (text-of (or2 (third args) ""))) (ok "The goal is closed; the user sees your report. From now on, ask as usual."))))
+              (if away (begin (end-goal! outcome summary) (ok "The goal is closed; the user sees your report. From now on, ask as usual."))
+                  (begin (commit (list 'conv-goal-end caller outcome summary (clock/epoch-ms))) (ok (say (list "Goal " (get g 'n) " finished: " outcome ".")))))))
+    (if (if (member? op '("pause" "resume")) (not away) #f) (fail (cat op " is only for a hands-off goal"))
     (if (= op "pause") (begin (commit (list 'goal-paused (text-of (or2 (second args) "waiting on you")))) (sync-reminder!) (ok "Paused; the reminder sleeps until (goal resume)."))
     (if (= op "resume") (begin (commit (list 'goal-paused nil)) (sync-reminder!) (ok "Resumed; the reminder wakes you every 30 minutes."))
-        (fail (cat "goal takes criteria, decide, met, failed, finish, pause, resume or propose, not " op))))))))))))))
+        (fail (cat "goal takes start, criteria, task, decide, met, failed, finish, show, pause, resume or propose, not " op)))))))))))))))))
 
-(deftool "goal" #f "- (goal op ...): keep a hands-off goal (@ultimate only). (goal criteria (\"…\" \"…\")) writes what done means; (goal decide question picked reason [conversation]) records a decision you took for the user; (goal met n) / (goal failed n) mark criteria (blocked after 3 failed tries); (goal finish \"met\"|\"blocked\" summary) ends it; (goal pause reason) when truly blocked on the user, (goal resume) after; (goal propose text) offers the user a goal to start."
+(deftool "goal" #f "- (goal op ...): this conversation's goal, what done means and the work toward it. (goal start text (\"criterion\" …)) opens it (one at a time); (goal criteria (\"…\" \"…\")) rewrites the criteria; (goal task title \"…\" [description \"…\"] [child 12]) adds a task and (goal task n 1 [status \"in_progress\"] [verdict \"…\"] [child 12]) updates one (todo in_progress done blocked canceled); (goal decide question picked reason [conversation]) records a decision; (goal met n) / (goal failed n) mark criteria (blocked after 3 failed tries); (goal finish \"met\"|\"blocked\" summary) ends it; (goal show [conversation]) reads the open goal here or, from a child, its coordinator's. @ultimate also has (goal propose text), which offers the user a hands-off goal, and on one (goal pause reason) when truly blocked on the user and (goal resume) after."
   (fn (ctx args) (goal-op (get ctx 'conv) (text-of (car args)) args)))
-(grant "goal" '("ultimate"))
+(grant "goal" '("ultimate" "coordinator" "worker" "designer" "reviewer"))
+(defagentaction "goal" "start" "text \"…\": start a hands-off goal of @ultimate" (fn (ctx args)
+  (if (open-goal *standing*) (signal 'tool/arguments (say (list "Goal " (get (open-goal *standing*) 'n) " is still open")))
+      (begin (start-goal! (goal-text (get args "text") "text") nil) (dict "goal" (goal-n) "text" (get (st 'goal) 'text))))))
+(defagentaction "goal" "end" ": end the open hands-off goal" (fn (ctx args)
+  (if (goal-active?) (let ((n (goal-n))) (end-goal! "ended" "Ended by an agent.") (dict "goal" n)) (signal 'tool/arguments "No hands-off goal is open"))))
 ;; the old names, kept for scripts written against them
 (deftool "decide" #f "- (decide text): on a hands-off goal, record a decision you took instead of asking the user, with the reason."
   (fn (ctx args)
@@ -177,21 +273,28 @@
 
 (def goal-summary-html (fn (g)
   (str (list "<div class=\"md\"><p>" (e (get g 'text)) "</p>"
-             (if (empty? (get g 'criteria)) "<p class=\"muted\">No criteria yet.</p>"
-                 (str (list "<ol class=\"goal-criteria\">" (str (map-list (fn (c) (str (list "<li class=\"" (e (get c "state")) "\">" (if (= (get c "state") "met") "✓ " (if (= (get c "state") "blocked") "✗ " "○ ")) (e (get c "text"))
-                                                                                       (if (< 0 (get-or c "fails" 0)) (say (list " <span class=\"muted\">(" (get c "fails") " failed)</span>")) "") "</li>")))
-                                                             (get g 'criteria))) "</ol>")))
+             (if (empty? (get g 'criteria)) "<p class=\"muted\">No criteria yet.</p>" (goal-criteria-html g)) (goal-tasks-html g)
              "<p class=\"muted\">" (count (get g 'decisions)) " decision" (if (= (count (get g 'decisions)) 1) "" "s")
-             (if (get g 'paused) (cat " · Waiting on you: " (e (get g 'paused))) " · waking every 30 minutes") "</p>"
+             (if (get g 'paused) (cat " · Waiting on you: " (e (get g 'paused))) (if (if (st 'goal) (= (get g 'started) (get (st 'goal) 'started)) #f) " · waking every 30 minutes" "")) "</p>"
              (if (empty? (get g 'decisions)) ""
                  (str (list "<ul>" (str (map-list (fn (d) (str (list "<li>" (e (decision-text d)) "</li>"))) (take-last (get g 'decisions) 3))) "</ul>")))
              "</div>"))))
 
 (defstatus (fn () (if (goal-active?) "<span><a href=\"#\" data-post=\"/api/dialog\" data-arg-name=\"goal\">◎ Hands-off</a></span>" "")))
-(defcomposer (fn (c page)
-  (if (if (goal-active?) (= c *standing*) #f)
-      (str (list "<span class=\"chip goal-chip\" title=\"" (e (get (st 'goal) 'text)) "\">◎ goal " (goal-n) " · " (count (get (st 'goal) 'decisions)) " decisions</span>"))
-      "")))
+;; one pill above the composer while the shown conversation has a goal
+(def goal-pill (fn (c)
+  (let ((g (open-goal c)))
+    (if (nil? g) ""
+        (str (list "<button type=\"button\" data-goal-pill=\"" (get g 'n) "\" data-popover-trigger=\"goal-ledger\" data-post=\"/api/dialog\" data-arg-name=\"goal-ledger\" class=\"goal-pill\"" (attr "title" (get g 'text)) ">◎ <span class=\"truncate\">"
+                   (if (hands-off? c) "Hands-off · " (say (list "Goal " (get g 'n) " · ")))
+                   (count (filter (fn (x) (= (get x "state") "met")) (get g 'criteria))) "/" (count (get g 'criteria)) " · " (e (cut (first-line (get g 'text)) 120)) "</span></button>"))))))
+(defdialog "goal-ledger" (fn (page)
+  (let ((c (or2 (get page 'view) *standing*)))
+    (let ((g (open-goal c)))
+      (if (nil? g) ""
+          (popover-box "goal-ledger" "w-[26rem] max-w-[calc(100vw-1rem)] max-h-[60vh] overflow-y-auto p-3 text-[13px]"
+                       (str (list "<div class=\"section-label\">" (if (hands-off? c) "Hands-off goal " "Goal ") (get g 'n) "</div>" (goal-summary-html g)
+                                  (if (hands-off? c) "<div class=\"mt-2 flex justify-end\"><button type=\"button\" class=\"btn\" data-post=\"/api/goal-end\">End hands-off</button></div>" "")))))))))
 (defdialog "goal" (fn (page)
   (if (goal-active?)
       (let ((g (st 'goal)))
@@ -208,4 +311,4 @@
   (if (goal-active?) (end-goal! "ended" "Ended by the user.") nil)
   (set-page page 'dialog "")))
 (defcommand "Work" "Go hands-off…" "post:/api/dialog?name=goal" "")
-(defcss ".goal-chip{color:var(--brand)} .goal-criteria{list-style:none;margin:6px 0;padding:0} .goal-criteria li.met{color:var(--success,#4D9375)} .goal-criteria li.blocked{color:var(--destructive)}")
+(defcss ".goal-pill{display:flex;max-width:100%;align-items:center;gap:6px;margin:2px 0 6px;font:11.5px var(--font-mono);color:var(--brand);text-align:left}.goal-pill:hover{color:var(--foreground)} .goal-criteria{list-style:none;margin:6px 0;padding:0} .goal-criteria li.met{color:var(--success,#4D9375)} .goal-criteria li.blocked{color:var(--destructive)}")

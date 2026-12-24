@@ -82,20 +82,21 @@
     (if (= api "c")
         (list (cat base "/chat/completions") (cons "accept: text/event-stream" (prov-auth p key))
               (json-emit (fields (dict "model" id "stream" #t "stream_options" (dict "include_usage" #t) "max_tokens" max
-                                       "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" prompt)))
+                                       "messages" (list (dict "role" "system" "content" system) (dict "role" "user" "content" (chat-content c prompt))))
                                  (if (if effort (= (nth row 9) 1) #f) (list "reasoning_effort" effort) nil)))
               (chat-event prices))
     (if (= api "a")
         (list (cat base "/v1/messages") (list (cat "x-api-key: " key) (cat "Authorization: Bearer " key) "anthropic-version: 2023-06-01")
               (json-emit (dict "model" id "max_tokens" max "stream" #t
                                "system" (list (dict "type" "text" "text" system "cache_control" (dict "type" "ephemeral")))
-                               "messages" (list (dict "role" "user" "content" (list (dict "type" "text" "text" prompt "cache_control" (dict "type" "ephemeral")))))))
+                               "messages" (list (dict "role" "user" "content" (anthropic-content c prompt)))))
               (messages-event prices))
     (if (= api "r")
         (list (cat base "/responses") (cons "accept: text/event-stream" (prov-auth p key))
-              (json-emit (fields (dict "model" id "stream" #t "store" #f "instructions" system "max_output_tokens" max
-                                       "input" (list (dict "type" "message" "role" "user" "content" (list (dict "type" "input_text" "text" prompt)))))
-                                 (if (if effort (= (nth row 9) 1) #f) (list "reasoning" (dict "effort" effort)) nil)))
+              (json-emit (fields (fields (dict "model" id "stream" #t "store" #f "instructions" system "max_output_tokens" max
+                                       "input" (list (dict "type" "message" "role" "user" "content" (responses-content c prompt))))
+                                 (if (if effort (= (nth row 9) 1) #f) (list "reasoning" (dict "effort" effort)) nil))
+                                 (fast-tier c)))
               (responses-event prices))
         (list (str (list base "/models/" id ":streamGenerateContent?alt=sse")) (list (cat "x-goog-api-key: " key))
               (gemini-body c system prompt max)
@@ -277,7 +278,8 @@
         (let ((cost (if (= (type-of cost) 'map) cost (dict))))
           (list (get m "id") (if (= (type-of (get-or m "name" nil)) 'string) (get m "name") (get m "id")) c
                 (milli (get-or cost "input" 0)) (milli (get-or cost "output" 0)) (milli (get-or cost "cacheWrite" 0)) (milli (get-or cost "cacheRead" 0))
-                (num-or (get-or m "contextWindow" 0) 0) (min2 (num-or (get-or m "maxTokens" 8192) 8192) 64000) (if (= (get-or m "reasoning" #f) #t) 1 0)))
+                (num-or (get-or m "contextWindow" 0) 0) (min2 (num-or (get-or m "maxTokens" 8192) 8192) 64000) (if (= (get-or m "reasoning" #f) #t) 1 0)
+                (let ((in (get-or m "input" nil))) (if (= (type-of in) 'list) (if (member? "image" in) 1 0) nil))))
         nil))))
 ; Providers are parsed for up to 100 ms a pass (the next pass comes at
 ; once while some are left); at the end the overlay is saved.

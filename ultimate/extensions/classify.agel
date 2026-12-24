@@ -58,21 +58,57 @@
 
 ; In codemode: (classify state questions) answers the parsed result, e.g.
 ;   (get (get (get (classify (dict "text" t) (dict "spam" (dict "type" "noul" "instructions" "Is `text` spam?"))) "answers") "spam") "noul")
+; The sandbox calls the service itself and writes each call as a line of the
+; script's log (answered? status body), which does three things: a replay of the
+; script (after a tool call, or a restart) reads its earlier answers there
+; instead of paying for them again; the script stops at 1,000 calls; and the
+; host reads it at the end for the usage line and for a 401, 402 or 403,
+; which pauses calls with the key as the service path does.
+(def classify-log (fn (call) (path-join *home* (str (list "classify/" (text/replace-all (text-of call) "/" "_") ".agel")))))
 (def classify-sandbox
-  '((def classify (fn (state questions)
-      (if (= (second *typesafe*) "") (signal 'classify/failed "Jev is not set up: ask the user to add TYPESAFE_API_KEY in the Secrets panel.")
-          (let ((r (proc/run (list "curl" "-sS" "--max-time" "60" "-X" "POST" "-H" (cat "Authorization: Bearer " (second *typesafe*))
-                                   "-H" "Content-Type: application/json" "--data-binary" "@-" "-w" "\n%{http_code}" (car *typesafe*))
-                             nil (json-emit (dict "model" (third *typesafe*) "state" state "questions" questions)) 70000)))
-            (let ((out (get r 'out)))
-              (let ((i (classify-last-nl out (- (size out) 1))))
-                (let ((status (text->int (text/trim (text-slice out (+ i 1) (size out))))) (body (text-slice out 0 i)))
-                  (if (= status 200) (json-parse body) (signal 'classify/failed (cat "TypeSafe " (cat (int->text status) (cat ": " body))))))))))))
+  '((def *classify-n* 0)
+    (def *classify-log* (let ((t (fs/read (nth *typesafe* 3)))) (if (nil? t) nil (agel/read t))))
+    (def classify (fn (state questions)
+      (let ((body (json-emit (dict "model" (third *typesafe*) "state" state "questions" questions))) (n *classify-n*))
+        (let ((hit (nth *classify-log* n)))
+          (def *classify-n* (+ n 1))
+          (if (if hit (= (car hit) body) #f) (classify-result (second hit) (third hit))
+          (if (= (second *typesafe*) "") (signal 'classify/failed "Jev is not set up: ask the user to add TYPESAFE_API_KEY in the Secrets panel.")
+          (if (nth *typesafe* 4) (signal 'classify/failed (nth *typesafe* 4))
+          (if (< 999 n) (signal 'classify/failed "at most 1000 classify calls per script")
+              (let ((r (classify-post body)))
+                (fs/append-sync (nth *typesafe* 3) (cat (agel/print (cons body r)) "\n"))
+                (if (member? (car r) (list 401 402 403)) (def *typesafe* (append (take *typesafe* 4) (list (cat "TypeSafe " (cat (int->text (car r)) ": calls with this key are paused for 15 min"))))) nil)
+                (classify-result (car r) (second r)))))))))))
+    (def classify-result (fn (status body)
+      (if (= status 200) (json-parse body) (signal 'classify/failed (cat "TypeSafe " (cat (int->text status) (cat ": " body)))))))
+    (def classify-post (fn (body)
+      (let ((r (proc/run (list "curl" "-sS" "--max-time" "60" "-X" "POST" "-H" (cat "Authorization: Bearer " (second *typesafe*))
+                               "-H" "Content-Type: application/json" "--data-binary" "@-" "-w" "\n%{http_code}" (car *typesafe*))
+                         nil body 70000)))
+        (let ((out (get r 'out)))
+          (let ((i (classify-last-nl out (- (size out) 1))))
+            (list (or2 (text->int (text/trim (text-slice out (+ i 1) (size out)))) 0) (text-slice out 0 i)))))))
     (def classify-last-nl (fn (t i) (if (< i 0) 0 (if (= (text-slice t i (+ i 1)) "\n") i (classify-last-nl t (- i 1))))))))
 (defcodemode (fn ()
-  (str (list (fs/read (path-join *clone* "json.agel")) "\n"
-             "(def *typesafe* (quote " (agel/print (list (typesafe-url) (or2 (typesafe-key) "") jev-model)) "))\n"
-             (str (map-list (fn (f) (cat (agel/print f) "\n")) classify-sandbox))))))
+  (let ((key (typesafe-key)))
+    (str (list (fs/read (path-join *clone* "json.agel")) "\n"
+               "(def *typesafe* (quote " (agel/print (list (typesafe-url) (or2 key "") jev-model (classify-log *codemode-call*) (if key (classify-paused key) nil))) "))\n"
+               (str (map-list (fn (f) (cat (agel/print f) "\n")) classify-sandbox)))))))
+; $0.042 per million input tokens; output is free.
+(def classify-usage (fn (rows)
+  (let ((done (filter (fn (r) (= (second r) 200)) rows)))
+    (let ((tokens (sum (map-list (fn (r) (let ((n (get-or (or2 (get-or (or2 (json-or-nil (third r)) (dict)) "usage" nil) (dict)) "input_tokens" 0))) (if (= (type-of n) 'int) n 0))) done))))
+      (str (list "\n[classify: " (count done) " call" (if (= (count done) 1) "" "s") " · " tokens " input tokens · ~$" (micro->decimal (/ (* tokens 42) 1000)) "]"))))))
+(defcodemode-end (fn (call)
+  (let ((file (classify-log call)))
+    (let ((t (fs/read file)))
+      (if (nil? t) ""
+          (let ((rows (agel/read t)) (key (typesafe-key)))
+            (let ((bad (find-first (fn (r) (member? (second r) (list 401 402 403))) rows)))
+              (if (if bad (if key (nil? (classify-paused key)) #f) #f) (commit (list 'classify-pause (key-id key) (second bad) (+ (clock/epoch-ms) 900000))) nil))
+            (fs/remove file)
+            (classify-usage rows)))))))
 
 (defprompt (fn (c)
   (if (member? "codemode" (agent-tools (agent-def (conv-field c (quote agent)))))

@@ -27,7 +27,7 @@
         (if (starts-with? l "@@")
             (parse-hunks (cdr ls) (list (hunk-old-start l) (hunk-start l) nil) (if cur (cons (finish-hunk cur) acc) acc))
             (if (nil? cur) (parse-hunks (cdr ls) cur acc)
-                (let ((kind (if (starts-with? l "+") 'add (if (starts-with? l "-") 'del (if (starts-with? l " ") 'ctx (if (= l "") 'ctx nil))))))
+                (let ((kind (if (starts-with? l "+") 'add (if (starts-with? l "-") 'del (if (starts-with? l " ") 'ctx nil)))))
                   (if (nil? kind) (parse-hunks (cdr ls) cur acc)
                       (parse-hunks (cdr ls) (list (car cur) (second cur) (cons (list kind (if (= l "") "" (text-slice l 1 (size l)))) (third cur))) acc)))))))))
 (def finish-hunk (fn (h) (list (car h) (second h) (reverse (third h)))))

@@ -190,7 +190,7 @@ ultimate/ultimate run --provider claude-code --model haiku --input "..."
 ### Not ported
 
 - TLS in the hosts: HTTPS goes through `curl` as a child process.
-- The extensions marked missing in the table under Web UI.
+- What the [parity audit](ultimate-parity-audit.md) lists as partial or not done.
 
 The port also has modes the original lacks: `serve` (a terminal prompt,
 one input at a time) and `run` (one input, headless); the original is the
@@ -221,7 +221,20 @@ actions, prompt text, hooks (`boot`, `tick`, `input`, `turn-end`,
 renderers, and browser code. The Extensions panel turns any of them off
 live; their UI, prompt text and hooks drop out, their records stay.
 
-Parity with the TypeScript Ultimate (`c6c568f`), its 76 extensions by name
+The [parity audit](ultimate-parity-audit.md) is the current ledger, item by
+item, against the original at `c6c568f` and at `a67c6034` (v2026.12.2). Of
+its 106 gaps 85 are closed, 6 partial and 15 moot; of the 73 changes since, 51
+are closed, 16 partial and 4 not done. New since the table below was written:
+threads, the Diff tab, the Settings page, the launcher and projects rail,
+goals for every conversation, one Inbox with to-dos and failures, images as
+image blocks on every provider, `watch_video`, ShowMe's tester agent, release
+channels, one `message` tool, the landing lock and draining restarts.
+**Programs** ([`extensions/programs.agel`](../ultimate/extensions/programs.agel))
+is the port's own: a small application grown on request, checked before it is
+live, undoable, and unable to reach files, the network or the system
+([how](agel-os.md#how-it-changes-itself)).
+
+The table: the TypeScript Ultimate at `c6c568f`, its 76 extensions by name
 (done: does what the original's README says; partial: the note says what
 is left; missing: not ported):
 

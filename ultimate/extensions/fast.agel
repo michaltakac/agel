@@ -1,8 +1,40 @@
-; fast: for the OpenAI-compatible and Anthropic providers, models named in
-; settings "fastModels" run on the faster service tier (OpenAI's priority
-; tier; the Claude API's fast mode).
-(defextension "fast" "Models in fastModels run on the provider's faster tier." #t)
-(def fast-model? (fn (m) (member? m (get-or *settings* "fastModels" nil))))
+; fast: chosen OpenAI models, model families or single agents run on the
+; priority service tier, about twice the output speed, as the original's.
+;   {"fastModels": ["openai-codex/gpt-6.1-sol"]}
+; in the user's settings.json, or a trusted project's, which replaces the
+; user's list. "openai-codex/" is the ChatGPT login, "openai/" the API key.
+; The model popover's Fast mode switch adds the shown model to the user's
+; list or removes it. A family with fast on (its editor) and a definition
+; with `fast: true` ask for it too, for their own conversations only. Fast
+; costs more: 2.5 times the plan usage, twice the API price.
+;
+; A bare id is the port's own addition: on the local OpenAI-compatible
+; endpoint it asks for the priority tier, on the Claude API for fast mode.
+; Any other provider's entry turns fast mode off, with a notice.
+(defextension "fast" "Chosen OpenAI models, families and agents run on the priority tier, about twice the speed." #t)
+
+(def fast-entry? (fn (x)
+  (if (not (= (type-of x) 'string)) #f
+      (let ((at (text/find x "/" 0))) (if (nil? at) #t (member? (text-slice x 0 at) (list "openai-codex" "openai")))))))
+(def fast-models (fn ()
+  (let ((v (get-or *settings* "fastModels" nil)))
+    (if (if (nil? v) #t (if (= (type-of v) 'list) (all? fast-entry? v) #f)) v
+        (begin
+          (notice! 'error (str (list "Invalid fastModels " (json-emit v) ": expected [\"openai-codex/<id>\" or \"openai/<id>\", …]; fast mode is off")))
+          nil)))))
+(def fast-model? (fn (m) (member? m (fast-models))))
+; A model on one of the two OpenAI providers, under the original's name for it.
+(def fast-name (fn (full)
+  (let ((p (model-provider full)) (id (model-id full)))
+    (if (= p "codex") (cat "openai-codex/" (if (= id "") "gpt-6.1-sol" id)) (if (= p "openai-api") (cat "openai/" id) nil)))))
+(def fast-definition? (fn (c) (let ((d (get-or *agents* (or2 (conv-field c 'agent) "") nil))) (if d (member? (text-of (get-or d "fast" #f)) (list "#t" "true")) #f))))
+(def fast-family? (fn (c) (let ((f (conv-family c))) (if f (= (get-or (or2 (family-spec f) (dict)) "fast" #f) #t) #f))))
+(def runs-fast? (fn (c)
+  (let ((name (if (ext-on? "fast") (fast-name (conv-model-full c)) nil)))
+    (if (nil? name) #f (if (fast-model? name) #t (if (fast-definition? c) #t (fast-family? c)))))))
+; What a request on those providers adds.
+(def fast-tier (fn (c) (if (runs-fast? c) (list "service_tier" "priority") nil)))
+
 (def *anthropic-body* anthropic-body)
 (def anthropic-body (fn (c system prompt)
   (let ((b (*anthropic-body* c system prompt)))
@@ -11,3 +43,42 @@
 (def openai-body (fn (c system prompt)
   (let ((b (*openai-body* c system prompt)))
     (if (if (ext-on? "fast") (fast-model? (conv-model c)) #f) (text/replace-all b "\"stream\":true" "\"stream\":true,\"service_tier\":\"priority\"") b))))
+
+; ---- the switch in the model popover
+(def fast-by-project? (fn () (if *trusted* (has-key? (settings-at (path-join *project* ".ultimate")) "fastModels") #f)))
+(def fast-switch-html (fn (c)
+  (let ((name (if (ext-on? "fast") (fast-name (conv-model-full c)) nil)))
+    (if (nil? name) ""
+        (let ((on (fast-model? name)) (fixed (fast-by-project?)) (id (second (split-once name "/"))))
+          (str (list "<button type=\"button\" role=\"switch\" aria-label=\"Fast mode\" aria-checked=\"" (if on "true" "false") "\" class=\"" model-row-class "\"" (if fixed " disabled" "")
+                     " data-post=\"/api/fast-set\"" (attr "data-arg-model" name) " data-arg-on=\"" (if on "no" "yes") "\""
+                     (attr "title" (if fixed "Fast models are set by project settings"
+                                       (if on (str (list "Fast for every " id " request · uses plan limits 2.5× faster · click for Standard")) (str (list "Standard speed · click to run every " id " request fast"))))) ">"
+                     (icon "zap" (if on "size-3.5 shrink-0 text-brand" "size-3.5 shrink-0")) "<span>Fast mode</span><span class=\"ml-auto text-[11px] text-muted-foreground\">" (if on "on" "off") "</span></button>")))))))
+; The user's settings.json with only the list changed: the rest of the
+; file's text stays as the user wrote it.
+(def settings-with-fast (fn (text entries)
+  (let ((list-text (if (empty? entries) "[]" (json-emit entries))) (at (text/find text "\"fastModels\"" 0)))
+    (let ((open (if at (text/find text "[" at) nil)))
+      (let ((close (if open (text/find text "]" open) nil)))
+        (if close (str (list (text-slice text 0 open) list-text (text-slice text (+ close 1) (size text))))
+            (let ((brace (text/find text "{" 0)))
+              (if (nil? brace) (str (list "{\"fastModels\": " list-text "}\n"))
+                  (let ((rest (text-slice text (+ brace 1) (size text))))
+                    (str (list (text-slice text 0 (+ brace 1)) "\"fastModels\": " list-text (if (starts-with? (text/trim rest) "}") "" ", ") rest)))))))))))
+(def set-user-fast! (fn (entries)
+  (let ((file (path-join *user-dir* "settings.json")))
+    (fs/write file (settings-with-fast (or2 (fs/read file) "") entries))
+    (def *settings* (load-settings))
+    (def *settings-gen* (+ *settings-gen* 1)))))
+(defaction "fast-set" (fn (body page)
+  (let ((name (text-of (or2 (arg body "model") ""))) (on (= (arg body "on") "yes")))
+    (if (if (contains? name "/") (fast-entry? name) #f)
+        (if (fast-by-project?) (json-response 409 (dict "error" "Fast models are set by project settings; edit that file to change them"))
+            (begin
+              (let ((v (get-or (settings-at *user-dir*) "fastModels" nil)))
+                (let ((kept (filter (fn (x) (not (= x name))) (if (= (type-of v) 'list) (filter fast-entry? v) nil))))
+                  (set-user-fast! (if on (append kept (list name)) kept))))
+              (repaint!)
+              (if (has-key? page 'id) (set-page page 'dialog "model") nil)))
+        (json-response 400 (dict "error" "Expected model \"openai-codex/<id>\" or \"openai/<id>\"."))))))

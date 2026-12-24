@@ -1,0 +1,10 @@
+# Agel OS: what env/get answers.
+HOME=/home
+USER=operator
+TMPDIR=/tmp
+ULTIMATE_CLONE=/ultimate
+ULTIMATE_HOME=/home/ultimate
+ULTIMATE_HOST_NAME=agel-os
+ULTIMATE_NO_OPEN=1
+# Who may connect: addresses, `gateway`, or `any`.
+AGEL_OS_ALLOW=gateway

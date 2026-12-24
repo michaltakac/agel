@@ -1,0 +1,13 @@
+; Replies for tests/self.sh (the scripted provider).
+(ultimate
+  "```call\n(bash \"sleep 8; echo done-bash\")\n```"
+  "After the restart."
+  "```call\n(bash \"sleep 200; echo never\")\n```"
+  "Going on."
+  "```call\n(branch \"Change info.\" \"Change info\" #t)\n```"
+  "Started."
+  "It landed."
+  "Noted." "Noted.")
+(coordinator
+  "```call\n(bash \"echo '; landed' >> ultimate/extensions/info.agel && git commit -qam 'Change info again'\")\n(workspace \"submit\" \"None\")\n```"
+  "Submitted.")

@@ -254,7 +254,7 @@ printf '\\n%s\\n' \"$manifest\"
 (def *tailnet* (list 0 nil))
 (def tailnet-address (fn ()
   (if (< (- (clock/epoch-ms) (car *tailnet*)) 60000) (second *tailnet*)
-      (let ((t (with-handler (* p) nil (ts-name)))) (def *tailnet* (list (clock/epoch-ms) t)) t))))
+      (let ((t (if (= (ts-get 'state) "ready") (ts-get 'host) nil))) (def *tailnet* (list (clock/epoch-ms) t)) t))))
 (def cloud-commit (fn (m key p url force started done parent retried)
   (let ((last (manifest-last m)))
     (let ((body (json-emit (fields (dict "key" key "name" (basename *project*) "chapter" (dict "name" (active-chapter) "number" (chapter-number (active-chapter)))

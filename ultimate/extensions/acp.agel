@@ -231,7 +231,7 @@
                         (dict 'poll (fn () (let ((x (with-handler (* p) (fail (str (list "The tool failed: " (get p 'message) ". Check for partial effects before retrying."))) ((get op 'poll)))))
                                              (if (nil? x) nil (acp-tool-result id x))))))
                       (acp-tool-result id r)))))
-          (response 200 "application/json" (json-emit (dict "jsonrpc" "2.0" "id" id "error" (dict "code" -32601 "message" "unknown method")))))))))))))
+          (response 200 "application/json" (json-emit (dict "jsonrpc" "2.0" "id" id "error" (dict "code" -32601 "message" "unknown method"))) nil))))))))))
 
 ; ---- the antigravity tool: a delegated ACP conversation, nested under the caller
 (deftool "antigravity" #f "- (antigravity task): hand a task to Antigravity in its own conversation and get its answer."

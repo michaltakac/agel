@@ -24,10 +24,18 @@
 
 (def *extensions* nil)
 (def *settings-gen* 0)
+; What each extension registers, newest first: (extension kind name). The
+; Extensions panel shows it when a row is opened.
+(def *offers* nil)
+(def offer! (fn (kind name) (if (nil? *current-ext*) nil (def *offers* (cons (list *current-ext* kind name) *offers*)))))
+; The file a user or project extension came from; nil for a built-in.
+(def *ext-files* (dict))
+(def *ext-file* nil)
 ; What the registrations after it belong to, until the next defextension.
 (def *current-ext* nil)
 (def defextension (fn (name description on)
   (def *current-ext* name)
+  (def *ext-files* (assoc *ext-files* name *ext-file*))
   (def *extensions* (append (filter (fn (x) (not (= (car x) name))) *extensions*) (list (list name description on))))
   (def *settings-gen* (+ *settings-gen* 1))))
 ; Turned on or off from the Extensions panel (a choice), else its default.
@@ -45,11 +53,19 @@
 (def ext-on-now? (fn (name)
   (if (nil? name) #t
   (let ((x (find-first (fn (x) (= (car x) name)) *extensions*)))
-    (let ((chosen (choice (cat "ext:" name) nil)))
-      (if (some? chosen) chosen
-          (let ((listed (fn (k) (let ((ex (get-or (if (= (type-of *settings*) 'map) *settings* (dict)) "extensions" nil)))
-                                  (if (= (type-of ex) 'map) (member? name (or2 (get-or ex k nil) nil)) #f)))))
-            (if (listed "enable") #t (if (listed "disable") #f (if x (third x) #t))))))))))
+    (let ((d (ext-decision name))) (if (some? (second d)) (second d) (if x (third x) #t)))))))
+; (layer on): what decides whether an extension runs. The manager is always
+; on; a project's extension needs the project's setup; then this instance's
+; own switch, then the project's, then the user's extensions.enable/disable
+; lists, else the default (on is nil).
+(def ext-decision (fn (name)
+  (let ((file (get-or *ext-files* name nil)) (chosen (choice (cat "ext:" name) nil))
+        (listed (find-first (fn (l) (if (member? name (second l)) #t (member? name (third l)))) *ext-lists*)))
+    (if (= name "manager") (list 'core #t)
+    (if (if file (if *trusted* #f (starts-with? file (path-join *project* ".ultimate/"))) #f) (list 'project #f)
+    (if (some? chosen) (list 'here chosen)
+    (if listed (list (car listed) (member? name (second listed)))
+        (list (if file 'folder 'default) nil))))))))
 ;; Extensions beside the built-in ones: every `*.agel` in the user
 ;; directory's `extensions/`, then the trusted project's
 ;; `.ultimate/extensions/`, each form evaluated into the running world after
@@ -64,13 +80,26 @@
                     (append acc (map-list (fn (f) (path-join dir f)) (sort-names (filter (fn (f) (ends-with? f ".agel")) (fs/list dir)))))
                     acc))))
         nil (layers))))
+;; A form read from text holds nil where the source had (), and eval refuses
+;; nil as a parameter list; so (fn () body) goes in as a call that makes one.
+(def thunk-of (fn (f) (fn () (f nil))))
+(def thunked (fn (form)
+  (if (not (= (type-of form) 'list)) form
+      (if (= (car form) 'quote) form
+          (let ((parts (map-list thunked form)))
+            (if (if (= (car form) 'fn) (if (< 2 (count form)) (nil? (second form)) #f) #f)
+                (list 'thunk-of (cons 'fn (cons (list 'ignored) (cdr (cdr parts)))))
+                parts))))))
+(def eval-form (fn (form) (eval (thunked form))))
 (def load-layer-extensions (fn ()
   (def *ext-load-errors* nil)
   (each (fn (path)
           (let ((forms (with-handler (* p) (begin (def *ext-load-errors* (append *ext-load-errors* (list (list path (cat "does not read: " (get p 'message)))))) nil)
                          (agel/read (or2 (fs/read path) "")))))
             (def *current-ext* nil)
-            (each (fn (form) (with-handler (* p) (def *ext-load-errors* (append *ext-load-errors* (list (list path (get p 'message))))) (eval form))) forms)))
+            (def *ext-file* path)
+            (each (fn (form) (with-handler (* p) (def *ext-load-errors* (append *ext-load-errors* (list (list path (get p 'message))))) (eval-form form))) forms)
+            (def *ext-file* nil)))
         (layer-extension-files))))
 
 ; Registrations carry their extension; one turned off drops out.
@@ -79,17 +108,20 @@
 
 (def *panel-tabs* nil)
 (def defpanel (fn (key label render)
+  (offer! 'panel label)
   (def *panel-tabs* (append (filter (fn (t) (not (= (car t) key))) *panel-tabs*) (list (list key label render *current-ext*))))))
 (def live-panels (fn () (filter (fn (t) (ext-on? (fourth t))) *panel-tabs*)))
 
 (def *ext-surfaces* nil)
 (def defsurface (fn (name render)
+  (offer! 'surface name)
   (def *ext-surfaces* (append (filter (fn (t) (not (= (car t) name))) *ext-surfaces*) (list (list name render *current-ext*))))))
 (def live-surfaces (fn () (filter (fn (t) (ext-on? (third t))) *ext-surfaces*)))
 
 (def *ext-commands* nil)
 (def defcommand (fn (group label run keys)
-  (def *ext-commands* (append *ext-commands* (list (list group label run keys))))
+  (offer! 'command label)
+  (def *ext-commands* (append *ext-commands* (list (list group label run keys *current-ext*))))
   (def *palette-html* nil)))
 
 (def *ext-keys* (dict))
@@ -124,13 +156,13 @@
 (def defabove (fn (render) (def *entry-above* (append *entry-above* (list (owned render))))))
 
 (def *ext-actions* (dict))
-(def defaction (fn (name f) (def *ext-actions* (assoc *ext-actions* name f))))
+(def defaction (fn (name f) (offer! 'action name) (def *ext-actions* (assoc *ext-actions* name f))))
 
 (def *ext-routes* (dict))
-(def defroute (fn (path f) (def *ext-routes* (assoc *ext-routes* path f))))
+(def defroute (fn (path f) (offer! 'document path) (def *ext-routes* (assoc *ext-routes* path f))))
 
 (def *prompt-parts* nil)
-(def defprompt (fn (render) (def *prompt-parts* (append *prompt-parts* (list (owned render))))))
+(def defprompt (fn (render) (offer! 'prompt "a prompt section") (def *prompt-parts* (append *prompt-parts* (list (owned render))))))
 
 (def *client-js* nil)
 (def defclient (fn (js) (def *client-js* (append *client-js* (list js)))))
@@ -138,7 +170,7 @@
 (def defcss (fn (css) (def *client-css* (append *client-css* (list css)))))
 
 (def *hooks* (dict))
-(def on (fn (event f) (def *hooks* (assoc *hooks* event (append (get-or *hooks* event nil) (list (owned f)))))))
+(def on (fn (event f) (offer! 'hook (text-of event)) (def *hooks* (assoc *hooks* event (append (get-or *hooks* event nil) (list (owned f)))))))
 ; A notice for the Activity feed: a (feed ...) record, the same text at most
 ; once in ten minutes.
 (def *notice-seen* (dict))
@@ -150,10 +182,14 @@
 ; A failing handler is reported on standard error and as a notice, and does
 ; not stop the others.
 (def fire (fn (event arg)
-  (each (fn (f) (with-handler (* problem) (begin (io/eprint (say (list "extension hook " event ": " (get problem 'message) "\n")))
-                                                  (notice! 'error (say (list "hook " event ": " (get problem 'message)))))
-                  (f arg)))
-        (live-fns (get-or *hooks* event nil)))))
+  (each (fn (x)
+          (let ((start (clock/ms)))
+            (with-handler (* problem) (begin (io/eprint (say (list "extension hook " event ": " (get problem 'message) "\n")))
+                                             (with-handler (* p) nil (trace-reactor! event (car x) (- (clock/ms) start) (get problem 'message)))
+                                             (notice! 'error (say (list "hook " event ": " (get problem 'message)))))
+              ((second x) arg)
+              (if (< 19 (- (clock/ms) start)) (trace-reactor! event (car x) (- (clock/ms) start) nil) nil))))
+        (filter (fn (x) (ext-on? (car x))) (get-or *hooks* event nil)))))
 
 ; Joined pieces, each rendered safely: one broken extension renders as nothing.
 (def ext-render (fn (fs args)
@@ -164,6 +200,7 @@
 
 (def *ext-dialogs* nil)
 (def defdialog (fn (name render)
+  (offer! 'dialog name)
   (def *ext-dialogs* (append (filter (fn (t) (not (= (car t) name))) *ext-dialogs*) (list (list name render))))))
 (def ext-dialog (fn (name page)
   (let ((d (find-first (fn (t) (= (car t) name)) *ext-dialogs*)))
@@ -176,7 +213,24 @@
       (each (fn (id) (let ((page (get *pages* id)))
                        (if page (net/send (get page 'conn) (patch "event" name (text-of data))) nil)))
             (map-keys *pages*)))))
-(def toast! (fn (text) (if (nil? *pages*) nil (each (fn (id) (net/send (get (get *pages* id) 'conn) (patch "toast" "" text))) (map-keys *pages*)))))
+; A toast answers the action of the page that asked (5 s, a warning 9 s, an
+; error 15 s). What the server notices on its own is no toast but a notice.
+(def toast! (fn (text) (toast-level! (toast-level text) text)))
+(def toast-level (fn (text) (let ((t (lower-ascii text))) (if (any? (fn (w) (contains? t w)) (list "failed" "error" "could not")) "error" (if (any? (fn (w) (contains? t w)) (list "must be" " first" "no such" "gave no" "no longer" "still working" "cannot" "is not")) "warning" "info")))))
+(def *acting-page* nil)      ; the page whose action runs
+; An action that answers later keeps the page that asked: (answer-page page f)
+; is f, run as that page's action.
+(def answer-page (fn (page f)
+  (let ((id (get-or (or2 page (dict)) 'id nil)))
+    (fn (x) (let ((before *acting-page*))
+      (def *acting-page* id)
+      (let ((out (with-handler (* p) (begin (def *acting-page* before) (signal (get p 'kind) (get p 'message))) (f x))))
+        (def *acting-page* before)
+        out))))))
+(def toast-level! (fn (level text)
+  (if (nil? *pages*) nil
+      (if (if *acting-page* (has-key? *pages* *acting-page*) #f) (net/send (get (get *pages* *acting-page*) 'conn) (patch "toast" level text))
+          (if *request* nil (notice! (if (= level "error") 'error (if (= level "warning") 'warning 'info)) text))))))
 
 ; A dialog's frame: a form posting to action, with a close button.
 (def dialog-frame (fn (action title subtitle body button)
@@ -245,7 +299,7 @@
 (def *jobs* nil)
 (def start-job (fn (argv cwd stdin done)
   (let ((h (proc/spawn argv cwd stdin)))
-    (def *jobs* (cons (dict 'h h 'out "" 'err "" 'done done) *jobs*))
+    (def *jobs* (cons (dict 'argv argv 'at (clock/ms) 'h h 'out "" 'err "" 'done done) *jobs*))
     h)))
 ; A done callback may start the next job (a backup's commit after its
 ; upload): jobs started while polling join the ones still running.
@@ -263,7 +317,7 @@
 ; it (a Claude Code process answering control requests).
 (def start-open-job (fn (argv cwd watch done)
   (let ((h (proc/open argv cwd)))
-    (def *jobs* (cons (dict 'h h 'out "" 'err "" 'done done 'watch watch) *jobs*))
+    (def *jobs* (cons (dict 'argv argv 'at (clock/ms) 'h h 'out "" 'err "" 'done done 'watch watch) *jobs*))
     h)))
 (def poll-job (fn (j)
   (let ((chunk (proc/read (get j 'h))))
@@ -278,7 +332,20 @@
               (with-handler (* problem) (io/eprint (say (list "job: " (get problem 'message) "\n")))
                 ((get j 'done) (cat (get j2 'out) (get rest 'out)) (cat (get j2 'err) (get rest 'err)) code))
               nil)))))))
-(def job-handles (fn () (map-list (fn (j) (get j 'h)) *jobs*)))
+(def job-handles (fn () (append (map-list (fn (j) (get j 'h)) *jobs*) (pump-handles))))
+; Long-lived processes an extension reads itself (MCP servers):
+; (defpump handles work): the loop also waits on (handles), and runs (work)
+; on every pass.
+(def *pumps* nil)
+(def defpump (fn (handles work) (def *pumps* (append *pumps* (list (list *current-ext* handles work))))))
+(def live-pumps (fn () (filter (fn (x) (ext-on? (car x))) *pumps*)))
+(def pump-handles (fn () (fold (fn (acc x) (append acc (or2 (with-handler (* p) nil ((second x))) nil))) nil (live-pumps))))
+(def run-pumps (fn () (each (fn (x) (with-handler (* p) (io/eprint (say (list "pump: " (get p 'message) "\n"))) ((third x)))) (live-pumps))))
+; (defswitch (fn (on) ...)): told when its extension is turned on or off
+; live (its hooks no longer run once it is off).
+(def *switches* nil)
+(def defswitch (fn (f) (def *switches* (append *switches* (list (list *current-ext* f))))))
+(def switched! (fn (name on) (each (fn (x) (if (= (car x) name) (with-handler (* p) (io/eprint (say (list "switch " name ": " (get p 'message) "\n"))) ((second x) on)) nil)) *switches*)))
 
 ; HTTPS through curl (the hosts speak plain TCP only). headers is a list of
 ; "Name: value" lines; body text or nil. The answer is the curl argv.
@@ -309,7 +376,10 @@
 ;; secrets an extension declares: (name description url ext); the Secrets
 ;; panel lists them and the status line warns while one is missing
 (def *declared-secrets* nil)
-(def defsecret (fn (name description url) (def *declared-secrets* (append *declared-secrets* (list (list name description url *current-ext*))))))
+(def defsecret (fn (name description url) (offer! 'secret name) (def *declared-secrets* (append *declared-secrets* (list (list name description url *current-ext*))))))
+;; secrets known only at run time: (fn () ((name description url) ...))
+(def *secret-sources* nil)
+(def defsecrets (fn (f) (def *secret-sources* (append *secret-sources* (list (list *current-ext* f))))))
 (def read-secrets-now (fn ()
   (let ((p (path-join *user-dir* "secrets.json")))
     (with-handler (* problem) (dict) (let ((m (json-parse (fs/read p)))) (if (= (type-of m) 'map) m (dict)))))))
@@ -339,6 +409,15 @@
 (def definbox (fn (items) (def *inbox-providers* (append *inbox-providers* (list (owned items))))))
 (def provided-inbox-items (fn () (fold (fn (acc f) (append acc (or2 (with-handler (* p) nil (f)) nil))) nil (live-fns *inbox-providers*))))
 
+; (defheadend (fn (c) html)): at the right of the conversation's header.
+; (defcomposertop (fn (c page) html)): above the composer.
+; (defcomposernote (fn (c page) html)): a line under it.
+(def *head-ends* nil)
+(def defheadend (fn (render) (def *head-ends* (append *head-ends* (list (owned render))))))
+(def *composer-tops* nil)
+(def defcomposertop (fn (render) (def *composer-tops* (append *composer-tops* (list (owned render))))))
+(def *composer-notes* nil)
+(def defcomposernote (fn (render) (def *composer-notes* (append *composer-notes* (list (owned render))))))
 (def *conv-headers* nil)
 (def defheader (fn (render) (def *conv-headers* (append *conv-headers* (list (owned render))))))
 

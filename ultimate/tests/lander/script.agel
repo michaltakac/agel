@@ -1,0 +1,9 @@
+; Replies for tests/lander.sh (the scripted provider): one branch that adds
+; a.txt, touches AGENTS.md, runs the project's test when it has one, and
+; submits.
+(ultimate
+  "```call\n(branch \"Add a.\" \"Add a\" #t)\n```"
+  "Started." "Noted." "Noted." "Noted.")
+(coordinator
+  "```call\n(bash \"pwd -P; date +%s%N > a.txt; echo '# x' >> AGENTS.md; git add -A && git commit -qm 'Add a'\")\n(test \"sh run-test.sh\" #t)\n(workspace \"submit\" \"None\")\n```"
+  "Submitted." "Stopped here." "Stopped here.")

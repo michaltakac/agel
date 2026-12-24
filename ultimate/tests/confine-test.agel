@@ -32,4 +32,4 @@
 (finish (run-tool "bash" (list (cat "touch " (sh-quote (cat out "/t.txt"))))))
 (check "bash cannot write outside" #f (fs/exists? (cat out "/t.txt")))
 (check "bash reads outside" "keep\n[exit 0]" (text/trim (car (finish (run-tool "bash" (list (cat "cat " (sh-quote (cat out "/e.txt")))))))))
-(check-report "confine")
+(def main (fn (args) (check-report "confine")))

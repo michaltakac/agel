@@ -1,0 +1,31 @@
+[package]
+name = "agel-os"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+description = "Agel OS: UltimateAgel over protection domains on an unmodified seL4 kernel."
+
+[features]
+# Exactly one board: QEMU's `virt` machine or the Raspberry Pi 4.
+board-virt = []
+board-raspi4 = []
+
+[dependencies]
+agel-core = { path = "../../crates/agel-core", default-features = false }
+agel-words = { path = "../../crates/agel-words" }
+agel-store = { path = "../../crates/agel-store", default-features = false }
+agel-microkit = { path = "../microkit" }
+dlmalloc = "0.2.14"
+smoltcp = { version = "0.14.0", default-features = false, features = ["medium-ethernet", "proto-ipv4", "socket-tcp", "socket-dhcpv4", "socket-dns", "auto-icmp-echo-reply"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+
+[profile.dev]
+panic = "abort"
+
+[workspace]

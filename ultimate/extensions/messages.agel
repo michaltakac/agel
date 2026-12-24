@@ -1,0 +1,119 @@
+; messages: what goes beyond the message tool in forest.agel, as the
+; original's messages and lineage extensions: one-way messages between
+; projects' @ultimates, the conversations.answered event, the Handoff card
+; a branch starts with, dismissed cards that can still be answered, the
+; compact tool, and the Memory surface's rows.
+(defextension "messages" "Messages to other projects, the handoff card, late answers to dismissed cards, compact, memory rows." #t)
+
+; ---- another project's @ultimate
+;
+; (message "project:<name>" text) posts the target's messages-remote
+; action. The call is the key, so a repeated post delivers once. One-way:
+; an answer comes back as the other side's own message.
+
+(def message-project (fn (caller name text how)
+  (if (not (= caller *standing*)) (fail "only @ultimate messages another project's @ultimate")
+      (with-handler (* p) (fail (str (list "Not delivered: " (get p 'message))))
+        (let ((url (project-url name (get how 'machine))))
+          (if (= url *url*) (fail "That is this project; message @ultimate or a conversation here.")
+              (let ((r (ask-instance url "messages-remote" (dict "key" (str (list (home-hash) "/" (get how 'call))) "text" text "reply" #f
+                                                                 "from" (dict "project" (basename *project*) "machine" (machine-name))))))
+                (if (has-key? r "error") (fail (cat "Not delivered: " (text-of (get r "error"))))
+                    (ok (str (list "Sent to @ultimate of project " name " (message " (text-of (get-or r "message" "?")) "). It is one-way: an answer, if any, arrives as its own message.")))))))))))
+(defrecord 'remote-message (fn (args) (put-in 'remote-messages (car args) (second args))))
+(defaction "messages-remote" (fn (body page)
+  (let ((key (text-of (or2 (arg body "key") ""))) (text (text/trim (text-of (or2 (arg body "text") "")))) (from (or2 (arg body "from") (dict))))
+    (json-response 200
+      (if (= (arg body "reply") #t) (dict "error" "takes only one-way messages: update Ultimate on the sending machine, or send with reply: false.")
+      (if (if (= key "") #t (if (= text "") #t (not (= (type-of from) 'map)))) (dict "error" "a remote message needs key, text and from")
+      (if (has-key? (map-of 'remote-messages) key) (dict "message" (get (map-of 'remote-messages) key))
+          (let ((id (st 'next-entry)) (project (text-of (get-or from "project" "?"))))
+            (commit (list 'remote-message key id))
+            (with-sender (str (list "[Message from @ultimate@" project " on " (text-of (get-or from "machine" "?")) " (another project's Ultimate, not the user); answer, if it needs one, with (message \"project:" project "\" text)]"))
+                         (fn () (submit! *standing* text "steer")))
+            (dict "message" id)))))))))
+
+; ---- a conversation answered: (automation create name "…" event
+; "conversations.answered" where "conversation=12" once #t) wakes once
+(on 'turn-end (fn (c)
+  (let ((a (if (conv-exists? c) (final-answer c) nil)))
+    (if a (domain-event! "conversations.answered" (dict "conversation" c "title" (conv-title c) "answer" (clip a 1500))) nil))))
+
+; ---- the Handoff card: a branch's first input is all it starts from
+(def handoff-entry? (fn (c entry)
+  (if (= (conv-field c 'kind) 'branch) (if (conv-field c 'starter) (= (entry-id entry) (entry-id (find-first (fn (x) (= (entry-role x) 'user)) (entries-of c)))) #f) #f)))
+(def handoff-card (fn (c entry id)
+  (let ((text (text-of (car (entry-payload entry)))) (from (conv-field c 'starter)) (memories (count (map-keys (or2 (conv-field (root-of c) 'memory) (dict)))))
+        (first-step (car (or2 (conv-field c 'usage-steps) nil))) (prompt (with-handler (* p) nil (ctx-tokens (system-prompt c)))))
+    (str (list "<details class=\"card handoff entry\" data-handoff" (attr "id" id) "><summary class=\"card-head\">⇢ Handoff from <a class=\"mention\"" (nav-attrs from) ">#" from "</a> · starts fresh"
+               (entry-meta (entry-id entry) "") "</summary><div class=\"card-body\"><dl class=\"info\"><dt>system prompt</dt><dd>" (if prompt (str (list "about " (kilo prompt) " tokens")) "unknown") "</dd>"
+               "<dt>memory</dt><dd>" memories (if (= memories 1) " memory" " memories") " it can read on demand</dd>"
+               "<dt>context at start</dt><dd>" (if first-step (str (list (kilo (+ (fourth first-step) (fifth first-step) (nth first-step 5))) " tokens")) (if prompt (str (list "about " (kilo (+ prompt (ctx-tokens text))) " tokens")) "unknown")) "</dd></dl>"
+               "<div class=\"bubble\">" (e (strip-brief text)) "</div></div></details>")))))
+(defcss ".handoff>summary{cursor:pointer;list-style:none}.handoff .bubble{margin-top:8px}")
+
+; ---- a dismissed card stays answerable; the answer is a new input
+(def dismissed-card? (fn (result) (contains? (text-of (third result)) "The user dismissed the card without answering.")))
+(defrecord 'late-answer (fn (args) (put-in 'late-answers (car args) (second args))))
+(def late-answer-html (fn (call) (let ((a (get (map-of 'late-answers) call))) (if a (str (list "<div class=\"markdown mt-1.5 text-[13px]\" data-late-answer>Answered later: " (md a) "</div>")) ""))))
+(def reopen-form (fn (c id qs)
+  (if (get (map-of 'late-answers) id) (late-answer-html id)
+      (str (list "<details class=\"mt-1.5\" data-reopen-card><summary class=\"font-mono text-[11px] text-muted-foreground\">answer it after all</summary><form data-form=\"/api/late-answer\"" (attr "data-arg-conversation" c) (attr "data-arg-call" id) ">"
+                 (str (map-list (fn (i) (question-body id i (nth qs i) nil)) (range 0 (count qs))))
+                 "<textarea name=\"note\" rows=\"1\" placeholder=\"Note\"></textarea><button class=\"btn small\">Send</button></form></details>")))))
+(defaction "late-answer" (fn (body page)
+  (let ((c (arg-int body "conversation")) (id (text-of (arg body "call"))))
+    (let ((call (if (if c (conv-exists? c) #f) (find-call c id) nil)))
+      (if (if (nil? call) #t (if (has-key? (map-of 'late-answers) id) #t (not (dismissed-answer? c id)))) (toast! "That card takes no late answer.")
+          (let ((qs (ask-questions (cdr (second call)))) (note (text/trim (text-of (or2 (arg body "note") "")))))
+            (let ((lines (filter some? (map-list (fn (i) (let ((a (card-answer body i (nth qs i)))) (if (nil? a) nil (answer-line (+ i 1) (nth qs i) a)))) (range 0 (count qs))))))
+              (let ((text (text/join (append lines (if (= note "") nil (list (cat "Note: " note)))) "\n\n")))
+                (if (= text "") nil
+                    (begin (commit (list 'late-answer id text))
+                           (redraw-call! c id)
+                           (submit! c (str (list "Answer to the card you asked earlier, which I had dismissed (“" (get (car qs) 'q) "”):\n" text)) "steer")))))))))))
+(def dismissed-answer? (fn (c id)
+  (any? (fn (en) (if (= (entry-role en) 'tool) (if (= (car (entry-payload en)) id) (dismissed-card? (entry-payload en)) #f) #f)) (conv-field c 'entries))))
+
+; ---- compact: an agent compacts its own context and is woken after
+(deftool "compact" #f "- (compact): summarize your own context so far, then go on: once the summary is in place you are woken with a reminder to read the memory and your open loops again. Call it alone, at the end of a piece of work. Not for subagents."
+  (fn (ctx args)
+    (let ((c (get ctx 'conv)))
+      (if (= (conv-field c 'kind) 'subagent) (fail "a subagent's context is not compacted; report and let your parent go on")
+          (begin (commit (list 'compact-asked c #t)) (ok "Your context is summarized before your next turn."))))))
+(grant "compact" 'all)
+(defrecord 'compact-asked (fn (args) (set-conv (car args) 'compact-asked (second args))))
+(defbefore (fn (c)
+  (if (not (conv-field c 'compact-asked)) nil
+      (let ((op (start-compaction c "asked for by the agent")))
+        (commit (list 'compact-asked c #f))
+        (let ((done (get op 'done)))
+          (assoc op 'done (fn (result)
+            (done result)
+            (if (= (car result) 'failed) nil
+                (add-entry c 'system (list "You compacted your context: above is its summary. Read the memory index with (memory) and check your open loops (to-dos, running branches, unanswered questions), then go on.")))
+            (if (conv-field c 'ready) nil (commit (list 'ready c #t))))))))))
+; @ultimate's summary keeps what the project needs from it
+(def compaction-focus (fn (c)
+  (if (= (conv-field c 'kind) 'standing) "Keep the project's idea and principles, the standing decisions with their reasons, the open work, and for every branch its id, intent, outcome and landed commits."
+      (if (= (conv-field c 'kind) 'branch) "Focus on this branch's intent and its progress: what is done, committed and verified, and what is left." ""))))
+
+; ---- the Memory surface: a filter, rows that open to body and source, forget
+(def memory-filter (fn (m)
+  (if (empty? (map-keys m)) ""
+      (str (list "<div class=\"flex items-center gap-3 py-2\"><input data-filter=\"#memory-list\" aria-label=\"Filter memories\" placeholder=\"Filter memories\" autocomplete=\"off\" class=\"min-w-0 flex-1 rounded-md border border-border bg-transparent px-2 py-1 text-[12.5px]\">"
+                 "<span data-memory-count class=\"font-mono text-[11px] text-muted-foreground\">" (count (map-keys m)) (if (= 1 (count (map-keys m))) " memory" " memories") " · " (kilo (ctx-tokens (memory-index *root*))) " tokens in the index</span></div>")))))
+(def memory-row (fn (slug entry shown)
+  (str (list "<details class=\"item memory-item border-b border-border/50 py-2.5\" data-memory=\"" (e slug) "\"" (attr "id" (cat "memory-" slug)) (if shown " data-shown open" "") "><summary class=\"flex items-baseline gap-2\"><span class=\"slug font-mono text-[11px] text-muted-foreground\">" (e slug) "</span>"
+             "<span class=\"text-[13px] font-medium text-foreground\">" (e (second entry)) "</span>"
+             "<span class=\"ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground/70\">" (e (fourth entry)) "</span>"
+             "<button type=\"button\" title=\"Forget this memory\" aria-label=\"Forget " (e slug) "\" data-post=\"/api/forget\"" (attr "data-arg-slug" slug) " class=\"shrink-0 text-muted-foreground hover:text-error\">" (icon "trash-2" "size-3") "</button></summary>"
+             "<div class=\"markdown mt-1 text-[13px] leading-relaxed text-foreground/85\">" (md (third entry)) "</div>"
+             (if (fifth entry) (str (list "<div class=\"font-mono text-[10.5px] text-muted-foreground\" data-memory-source>from " (let ((n (text->int (car (text/split (text-after (cat (fifth entry) " ") "#") "/"))))) (if (if n (conv-exists? n) #f) (str (list "<a class=\"mention\"" (nav-attrs n) ">" (e (fifth entry)) "</a>")) (e (fifth entry)))) "</div>")) "")
+             "</details>"))))
+(defaction "forget" (fn (body page)
+  (let ((slug (text-of (or2 (arg body "slug") ""))))
+    (if (has-key? (conv-field *root* 'memory) slug)
+        (begin (commit (list 'memory *root* (list (list 'delete slug)) (today))) (toast! (cat "Forgot " slug)))
+        (toast! (cat "No memory " slug))))))
+(defcss "details.memory-item>summary{list-style:none;cursor:pointer}details.memory-item>summary::-webkit-details-marker{display:none}")

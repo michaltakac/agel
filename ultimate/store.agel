@@ -15,7 +15,8 @@
 ;   memos       key -> value: decisions a rerun must repeat
 ;   subs        submission id -> submission map (the lander's queue)
 ;   queue       submission ids waiting for the lander, oldest first
-;   swap        #t once a core swap is requested (swap-by: who asked),
+;   swap        #t once a core swap is requested (swap-by: who asked,
+;               swapped-by: who asked for the last one that ran),
 ;               until the new core records swap-done
 
 (def *journal* nil)
@@ -56,14 +57,14 @@
     (if (= kind 'submit) (apply-submit args)
     (if (= kind 'landing) (apply-landing args)
     (if (= kind 'swap) (begin (set-st 'swap #t) (set-st 'swap-by (car args)))
-    (if (= kind 'swap-done) (begin (set-st 'swap #f) (set-st 'swap-by nil))
+    (if (= kind 'swap-done) (begin (set-st 'swap #f) (set-st 'swapped-by (st 'swap-by)) (set-st 'swap-by nil))
     (if (= kind 'compacted) (set-conv (car args) 'compacted (second args))
         (let ((applier (get *appliers* kind))) (if applier (applier args) nil))))))))))))))))))))
 
 ; Record kinds added by other files (usage, questions, to-dos, plans, ...):
 ; (defrecord 'kind (fn (args) ...)) applies them on commit and on replay.
 (def *appliers* (dict))
-(def defrecord (fn (kind applier) (def *appliers* (assoc *appliers* kind applier))))
+(def defrecord (fn (kind applier) (offer! 'event (text-of kind)) (def *appliers* (assoc *appliers* kind applier))))
 
 ; (conv id kind agent title parent owner starter cwd)
 (def apply-conv (fn (args)
@@ -88,7 +89,7 @@
   (update-conv root 'memory
     (fn (m) (fold (fn (acc op)
                     (if (= (car op) 'delete) (dissoc acc (second op))
-                        (assoc acc (second op) (list (third op) (fourth op) (fifth op) day))))
+                        (assoc acc (second op) (append (list (third op) (fourth op) (fifth op) day) (if (nth op 5) (list (text-of (nth op 5))) nil)))))
                   m ops)))))
 
 (def apply-watch (fn (watcher target wake)

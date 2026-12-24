@@ -82,7 +82,8 @@
   (each (fn (c) (if (if (startable? c) (< (busy-slots) *concurrency*) #f) (step c) nil)) (startable-ids))))
 
 (def web-loop (fn (last-tick last-beat)
-  (if (if (st 'swap) #t *restart-requested*) (begin (close-everything) 75)
+  (if *quit-requested* (begin (close-everything) 0)
+  (if (swap-now?) (begin (close-everything) 75)
       (let ((handles (cons *listener* (append (map-keys *conns*) (append (inflight-handles) (job-handles)))))
             ; a job's exit status can trail its last output: look again soon
             (timeout (if (if (held?) #t (if (empty? (startable-ids)) (empty? (st 'queue)) #f)) (if (empty? *jobs*) 1000 20) 0)))
@@ -92,6 +93,7 @@
           (each read-conn (filter (fn (h) (has-key? *conns* h)) ready))
           (poll-inflight)
           (if (empty? *jobs*) nil (poll-jobs))
+          (run-pumps)
           (if (empty? (map-keys *held*)) nil (poll-held))
           (deliver-queued)
           (run-some)
@@ -99,9 +101,12 @@
             (if tick (begin (tick-automations (clock/epoch-ms)) (fire 'tick (clock/epoch-ms))) nil)
             (push-updates tick)
             (if (< 15000 (- now last-beat)) (heartbeat) nil)
-            (web-loop (if tick now last-tick) (if (< 15000 (- now last-beat)) now last-beat))))))))
+            (web-loop (if tick now last-tick) (if (< 15000 (- now last-beat)) now last-beat)))))))))
+; the launcher stops an instance: the loop ends with 0, which ends the supervisor too
+(def *quit-requested* #f)
 
 (def close-everything (fn ()
+  (fire 'closing nil)
   (with-handler (* p) nil (fs/remove (path-join *home* "storage.lock")))
   (each (fn (h) (net/close h)) (map-keys *conns*))
   (net/close *listener*)))
@@ -170,6 +175,7 @@
 (def defpostroute (fn (path f) (def *ext-post-routes* (assoc *ext-post-routes* path f))))
 
 (def route (fn (h request)
+  (if (has-key? *hooks* 'request) (fire 'request request) nil)
   (let ((method (get request 'method)) (path (get request 'path)))
     (if (not (admitted? request)) (json-response 403 (dict "error" "Forbidden"))
     (if (has-key? *static* path) (let ((s (get *static* path))) (response 200 (car s) (second s) "Cache-Control: max-age=3600\r\n"))
@@ -183,16 +189,21 @@
           (if (not (= (type-of body) 'map)) (json-response 400 (dict "error" "The body must be a JSON object"))
           (let ((page (get *pages* (text->int (text-of (get-or body "stream" "0"))))))
             (def *request* (fields request (list 'tz (get-or body "tz" nil))))
-            (let ((result (with-handler (* problem) (begin (def *request* nil) (signal (get problem 'kind) (get problem 'message)))
-                                        (action (text-after path "/api/") body (or2 page (dict))))))
+            (def *acting-page* (if page (get page 'id) nil))
+            (let ((result (with-handler (* problem) (begin (toast-level! "error" (text-of (get problem 'message))) (def *request* nil) (def *acting-page* nil) (signal (get problem 'kind) (get problem 'message)))
+                                        (traced-action (text-after path "/api/") body (or2 page (dict))))))
               (def *request* nil)
+              (def *acting-page* nil)
               (if (if (= (type-of result) 'string) (starts-with? result "HTTP/") #f) result (response 204 "text/plain" "" nil))))))
         (text-response 404 "Unknown endpoint"))))))))))))
 
 ; ---- pages
 
+; "onboarding": false in the user's settings: no Get ready on its own and no
+; start input; the palette's Get ready… and Walk me through still work
+(def onboarding-off? (fn () (= (get-or (user-settings) "onboarding" #t) #f)))
 (def default-dialog (fn ()
-  (if (choice "ready-done" #f) "" (if (option "--provider") "" "getready"))))
+  (if (if (choice "ready-done" #f) #t (onboarding-off?)) "" (if (option "--provider") "" "getready"))))
 
 (def page-from-query (fn (page q)
   (let ((c (text->int (get-or q "conversation" ""))) (s (get-or q "surface" nil)))
@@ -388,15 +399,18 @@
 (def start-onboarding (fn ()
   (choose! "onboarded" #t)
   (input *standing* (onboarding-prompt))))
+(def start-walkthrough (fn ()
+  (submit! *standing* (str (list "[onboarding] Walkthrough only: the user asked to be walked through Ultimate again. Read the how-ultimate-works skill and run its five beats, without the project setup.\nModel: "
+                                 (let ((m (conv-model *standing*))) (if (= m "") "default" m)) " (context window " (context-window (conv-model *standing*)) " tokens)")) "followUp")))
 
 (def action (fn (name body page)
   (if (= name "view") (let ((id (get page 'id))) (if (has-key? *pages* id) (begin (def *pages* (assoc *pages* id (fields (page-from-query (get *pages* id) body) (list 'version -1)))) (fire 'navigate (get *pages* id))) nil))
-  (if (= name "submit") (let ((text (text/trim (text-of (arg body "text"))))) (if (= text "") nil (submit! (page-conv body page) text (arg body "mode"))))
+  (if (= name "submit") (let ((text (body-message body))) (if (= text "") nil (submit! (page-conv body page) text (arg body "mode"))))
   (if (= name "stop") (stop! (page-conv body page))
   (if (= name "answer") (answer-card body)
   (if (= name "dismiss") (dismiss! (arg body "call"))
   (if (= name "choose") (begin (choose! (arg body "key") (arg body "value")) (apply-choices))
-  (if (= name "onboard") (start-onboarding)
+  (if (= name "onboard") (if (arg body "walkthrough") (start-walkthrough) (start-onboarding))
   (if (= name "dialog") (set-page page 'dialog (or2 (arg body "name") ""))
   (if (= name "getready") (let ((m (or2 (arg body "model") "")))
                            ;; the form also carries each key row's hidden provider field: the
@@ -404,13 +418,13 @@
                            (if (if (arg body "provider") (nil? (arg body "model")) #f) (choose! "provider" (arg body "provider")) (choose! "provider" (model-provider m)))
                            (choose! "model" (model-id m))
                                  (choose! "ready-done" #t) (apply-choices) (set-page page 'dialog "")
-                                 (if (choice "onboarded" #f) nil (start-onboarding)))
+                                 (if (if (choice "onboarded" #f) #t (onboarding-off?)) nil (start-onboarding)))
   (if (= name "panel") (set-page page 'panel (arg body "tab"))
   (if (= name "target") (set-page page 'target (let ((t (arg body "target"))) (if (= t "toggle") (if (= (get page 'target) "side") "normal" "side") t)))
-  (if (= name "side") (let ((text (text/trim (text-of (arg body "text"))))) (if (= text "") nil (begin (side-submit! (page-conv body page) text) (set-page page 'panel "side"))))
+  (if (= name "side") (let ((text (body-message body))) (if (= text "") nil (begin (side-submit! (page-conv body page) text) (set-page page 'panel "side"))))
   (if (= name "side-back") (side-send-back! (page-conv body page))
-  (if (= name "todo-add") (let ((text (text/trim (text-of (arg body "text"))))) (if (= text "") nil (todo-add! 'user text)))
-  (if (= name "todo-done") (commit (list 'todo-done (arg-int body "id") (= (arg body "done") "yes")))
+  (if (= name "todo-add") (let ((text (text/trim (text-of (arg body "text"))))) (if (= text "") nil (todo-add! (if (= (text-of (or2 (arg body "owner") "user")) "ultimate") *standing* 'user) (item-text text))))
+  (if (= name "todo-done") (commit (list 'todo-done (arg-int body "id") (= (arg body "done") "yes") (clock/epoch-ms)))
   (if (= name "todo-work") (let ((t (get (map-of 'todos) (arg-int body "id"))))
                              (if t (input *standing* (say (list (if (= (get t 'owner) 'user) "Help me with to-do #" "Work on to-do #") (get t 'id) ": " (get t 'text)))) nil))
   (if (= name "automation-run") (let ((a (find-first (fn (a) (= (get a "name") (arg body "name"))) (automations)))) (if a (fire! a (clock/epoch-ms)) nil))

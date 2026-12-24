@@ -13,12 +13,12 @@
 ; Highlight API (no wrappers in the DOM); while the bar shows, a click on
 ; the message plays from there. Phones get lock-screen pause and stop.
 ;
-; Voices: the browser's speechSynthesis, OpenAI (gpt-4o-mini-tts with the
-; OPENAI_API_KEY secret; lowercase voice names) or Gemini (with the
-; GEMINI_API_KEY secret; capitalised names). Server voices go through
-; /api/speak, a background job per sentence answering 24 kHz mono PCM16 as
-; base64, which the page wraps in WAV; keys go on curl's stdin. The Speech
-; setting (voice, OpenAI voice, Gemini voice, speed) is shared with Side chat.
+; Voices: the browser's speechSynthesis, or any provider registered with
+; speech.agel; OpenAI (gpt-4o-mini-tts, OPENAI_API_KEY) and Gemini
+; (GEMINI_API_KEY) are registered here. Server voices go through /api/speak,
+; a background job per sentence. When the chosen provider is gone or not
+; ready, the page falls back to the browser's voice. The Speech setting
+; (voice, each provider's voice, speed) is shared with Side chat.
 ; ULTIMATE_OPENAI_URL and ULTIMATE_GEMINI_URL point the voices elsewhere
 ; (tests).
 (defextension "read-aloud" "A speaker on each agent answer reads it aloud; one player and playback bar for the page." #t)
@@ -29,7 +29,7 @@
 (def speech-voice (fn () (choice "speech-voice" (if (speech-key "OPENAI_API_KEY") "openai" "system"))))
 (def speech-config (fn ()
   (dict "voice" (speech-voice) "openaiVoice" (choice "speech-openai-voice" "cedar") "geminiVoice" (choice "speech-gemini-voice" "Charon")
-        "rate" (choice "speech-rate" "1.1") "openai" (some? (speech-key "OPENAI_API_KEY")) "gemini" (some? (speech-key "GEMINI_API_KEY")))))
+        "rate" (choice "speech-rate" "1.1") "openai" (some? (speech-key "OPENAI_API_KEY")) "gemini" (some? (speech-key "GEMINI_API_KEY")) "providers" (voices-json))))
 
 ; ---- the speaker: agent answers only
 
@@ -47,79 +47,42 @@
             (json-response 404 (dict "error" "No such answer."))))))))
 (defroute "/api/speech" (fn (request) (json-response 200 (speech-config))))
 
-; ---- server voices: one job per sentence -> (state pcm-or-reason started handle)
+; ---- the built-in voice providers (speech.agel); keys go on curl's stdin
 
-(def *speaks* (dict))
-(def *speak-next* 0)
-(def speak-dir (fn (id) (path-join *home* (say (list "speech/s-" id)))))
-(def speak-done! (fn (id state value)
-  (let ((t (get *speaks* id)))
-    (if (if t (= (car t) 'running) #f)
-        (begin (def *speaks* (assoc *speaks* id (list state value (third t) nil)))
-               (proc/run (list "rm" "-rf" (speak-dir id)) nil nil 5000))
-        nil))))
-(def gemini-voice? (fn (v) (member? v gemini-voices)))   ; Gemini's names are capitalised, OpenAI's lowercase
+(def named (fn (vs) (map-list (fn (v) (list v v)) vs)))
+(def curl-voice (fn (url header key)
+  (list (list "sh" "-c" (str (list "code=$(curl -sS --max-time 30 -o out.bin -w '%{http_code}' -H @- -H 'Content-Type: application/json' --data-binary @req.json " (sh-quote url)
+                                   "); if [ \"$code\" = 200 ]; then base64 < out.bin | tr -d '\\n'; else cat out.bin >&2; exit 1; fi")))
+        (str (list header (or2 (speech-key key) "") "\n")))))
+(def voice-refusal (fn (name out err) (signal 'speech/failed (str (list name " did not speak it: " (cut (text/trim (cat out err)) 300))))))
+(defvoice (dict 'id "openai" 'label "OpenAI" 'voices (named openai-voices)
+  'ready (fn () (if (speech-key "OPENAI_API_KEY") #t "Add OPENAI_API_KEY in Secrets for OpenAI voices."))
+  'start (fn (text voice dir)
+           (fs/write (path-join dir "req.json") (json-emit (dict "model" "gpt-4o-mini-tts" "voice" voice "input" text "response_format" "pcm")))
+           (curl-voice (cat (or2 (env/get "ULTIMATE_OPENAI_URL") "https://api.openai.com") "/v1/audio/speech") "Authorization: Bearer " "OPENAI_API_KEY"))
+  'audio (fn (out err code) (if (if (= code 0) (not (= (text/trim out) "")) #f) (list "audio/l16; rate=24000" (text/trim out)) (voice-refusal "OpenAI" out err)))))
 (def gemini-pcm (fn (j)
   (with-handler (* p) nil
     (let ((part (car (get (get (car (get j "candidates")) "content") "parts"))))
       (text-of (get (get part "inlineData") "data"))))))
-
-(def start-speak! (fn (text voice)
-  (def *speak-next* (+ *speak-next* 1))
-  (let ((id *speak-next*) (dir (speak-dir *speak-next*)) (gem (gemini-voice? voice)))
-    (proc/run (list "mkdir" "-p" dir) nil nil 5000)
-    (fs/write (path-join dir "req.json")
-              (json-emit (if gem
-                             (dict "contents" (list (dict "parts" (list (dict "text" text))))
-                                   "generationConfig" (dict "responseModalities" (list "AUDIO")
-                                                            "speechConfig" (dict "voiceConfig" (dict "prebuiltVoiceConfig" (dict "voiceName" voice)))))
-                             (dict "model" "gpt-4o-mini-tts" "voice" voice "input" text "response_format" "pcm"))))
-    (let ((h (if gem
-                 (start-job (list "sh" "-c" (str (list "curl -sS --max-time 30 -H @- -H 'Content-Type: application/json' --data-binary @req.json "
-                                                       (sh-quote (cat (or2 (env/get "ULTIMATE_GEMINI_URL") "https://generativelanguage.googleapis.com") "/v1beta/models/gemini-3.8-flash-tts:generateContent")))))
-                            dir (cat "x-goog-api-key: " (cat (or2 (speech-key "GEMINI_API_KEY") "") "\n"))
-                            (fn (out err code)
-                              (let ((j (with-handler (* p) nil (json-parse out))))
-                                (let ((pcm (if (= (type-of j) 'map) (gemini-pcm j) nil)))
-                                  (if (if pcm (not (= pcm "")) #f) (speak-done! id 'done pcm)
-                                      (speak-done! id 'failed (cat "Gemini did not speak it: " (cut (text/trim (if (= (type-of j) 'map) (agel/print (get-or j "error" j)) (cat out err))) 300))))))))
-                 (start-job (list "sh" "-c" (str (list "code=$(curl -sS --max-time 20 -o out.pcm -w '%{http_code}' -H @- -H 'Content-Type: application/json' --data-binary @req.json "
-                                                       (sh-quote (cat (or2 (env/get "ULTIMATE_OPENAI_URL") "https://api.openai.com") "/v1/audio/speech"))
-                                                       "); if [ \"$code\" = 200 ]; then base64 < out.pcm | tr -d '\\n'; else cat out.pcm >&2; exit 1; fi")))
-                            dir (cat "Authorization: Bearer " (cat (or2 (speech-key "OPENAI_API_KEY") "") "\n"))
-                            (fn (out err code)
-                              (if (if (= code 0) (not (= (text/trim out) "")) #f) (speak-done! id 'done (text/trim out))
-                                  (speak-done! id 'failed (cat "OpenAI did not speak it: " (cut (text/trim (cat out err)) 300)))))))))
-      (def *speaks* (assoc *speaks* id (list 'running nil (clock/epoch-ms) h)))
-      id))))
-
-(on 'tick (fn (now)
-  (each (fn (id) (let ((t (get *speaks* id)))
-                   (if (if (= (car t) 'running) (< 45000 (- now (third t))) #f)
-                       (begin (if (fourth t) (proc/kill (fourth t)) nil) (speak-done! id 'failed "No audio in 45 s."))
-                       (if (if (not (= (car t) 'running)) (< 120000 (- now (third t))) #f) (def *speaks* (dissoc *speaks* id)) nil))))
-        (map-keys *speaks*))))
-
-(defroute "/api/speak" (fn (request)
-  (let ((t (get *speaks* (text->int (text-of (get-or (get request 'query) "id" "0"))))))
-    (if (nil? t) (json-response 404 (dict "error" "No such sentence."))
-        (if (= (car t) 'running) (json-response 200 (dict "pending" #t))
-            (if (= (car t) 'done) (begin (def *speaks* (dissoc *speaks* (text->int (text-of (get-or (get request 'query) "id" "0")))))
-                                         (json-response 200 (dict "pcm" (second t) "rate" 24000)))
-                (json-response 200 (dict "error" (second t)))))))))
-(defpostroute "/api/speak" (fn (request)
-  (let ((b (with-handler (* p) nil (json-parse (get request 'body)))))
-    (if (not (= (type-of b) 'map)) (json-response 400 (dict "error" "Send {text, voice}."))
-        (let ((text (text/trim (text-of (get-or b "text" "")))) (voice (text-of (get-or b "voice" ""))))
-          (if (= text "") (json-response 400 (dict "error" "Nothing to speak."))
-          (if (not (if (member? voice openai-voices) #t (member? voice gemini-voices))) (json-response 400 (dict "error" (cat "Unknown voice: " voice)))
-          (if (nil? (speech-key (if (gemini-voice? voice) "GEMINI_API_KEY" "OPENAI_API_KEY")))
-              (json-response 400 (dict "error" (if (gemini-voice? voice) "Add GEMINI_API_KEY in Secrets for Gemini voices." "Add OPENAI_API_KEY in Secrets for OpenAI voices.")))
-              (json-response 200 (dict "id" (start-speak! (cut text 2000) voice)))))))))))
+(defvoice (dict 'id "gemini" 'label "Gemini" 'voices (named gemini-voices)
+  'ready (fn () (if (speech-key "GEMINI_API_KEY") #t "Add GEMINI_API_KEY in Secrets for Gemini voices."))
+  'start (fn (text voice dir)
+           (fs/write (path-join dir "req.json")
+                     (json-emit (dict "contents" (list (dict "parts" (list (dict "text" text))))
+                                      "generationConfig" (dict "responseModalities" (list "AUDIO")
+                                                               "speechConfig" (dict "voiceConfig" (dict "prebuiltVoiceConfig" (dict "voiceName" voice)))))))
+           (list (list "sh" "-c" (cat "curl -sS --max-time 30 -H @- -H 'Content-Type: application/json' --data-binary @req.json "
+                                      (sh-quote (cat (or2 (env/get "ULTIMATE_GEMINI_URL") "https://generativelanguage.googleapis.com") "/v1beta/models/gemini-3.8-flash-tts:generateContent"))))
+                 (str (list "x-goog-api-key: " (or2 (speech-key "GEMINI_API_KEY") "") "\n"))))
+  'audio (fn (out err code)
+           (let ((j (json-or-nil out)))
+             (let ((pcm (if j (gemini-pcm j) nil)))
+               (if (if pcm (not (= pcm "")) #f) (list "audio/l16; rate=24000" pcm)
+                   (voice-refusal "Gemini" (if j (agel/print (get-or j "error" j)) out) err)))))))
 
 ; ---- the player, the bar and the settings (the page)
 
-(defclient (str (list "Ultimate.speechVoices = " (json-emit (dict "openai" openai-voices "gemini" gemini-voices)) ";")))
 (defclient "(() => {
   const P = Ultimate.speech = { key: null, el: null, parts: [], sents: [], at: 0, state: 'idle', audio: null, gen: 0, cfg: null, ranges: [], fetches: {} };
   const post = (u, b) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then((r) => r.json());
@@ -170,11 +133,12 @@
     w(0, 'RIFF'); h.setUint32(4, 36 + pcm.length, true); w(8, 'WAVE'); w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
     h.setUint32(24, rate, true); h.setUint32(28, rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, pcm.length, true);
     return URL.createObjectURL(new Blob([h.buffer, pcm], { type: 'audio/wav' })); };
-  const serverVoice = () => (P.cfg.voice === 'openai' ? P.cfg.openaiVoice : P.cfg.voice === 'gemini' ? P.cfg.geminiVoice : null);
+  const provider = () => (P.cfg.providers || []).find((p) => p.id === P.cfg.voice);
+  const serverVoice = () => { const p = provider(); return p && p.ready ? p.id + ':' + p.voice : null; };
   const fetchAudio = (i, gen) => { const key = gen + ':' + i; if (P.fetches[key]) return P.fetches[key];
     return (P.fetches[key] = (async () => { const r = await post('/api/speak', { text: P.sents[i].text, voice: serverVoice() }); if (r.error) throw new Error(r.error);
       for (;;) { await new Promise((ok) => setTimeout(ok, 250)); if (gen !== P.gen) throw new Error('stopped');
-        const s = await fetch('/api/speak?id=' + r.id).then((x) => x.json()); if (s.pending) continue; if (s.error) throw new Error(s.error); return wav(s.pcm, s.rate); } })()); };
+        const s = await fetch('/api/speak?id=' + r.id).then((x) => x.json()); if (s.pending) continue; if (s.error) throw new Error(s.error); if (s.pcm) return wav(s.pcm, s.rate); return URL.createObjectURL(new Blob([Uint8Array.from(atob(s.audio), (ch) => ch.charCodeAt(0))], { type: s.mime })); } })()); };
   const rate = () => parseFloat(P.cfg?.rate || '1.1') || 1.1;
   const playAt = async (i) => { const gen = ++P.gen; speechSynthesis?.cancel(); if (P.audio) { P.audio.pause(); P.audio = null; }
     if (i >= P.sents.length) return stop(); P.at = i; P.state = 'reading'; mark(); bar();
@@ -220,15 +184,15 @@
     m.setActionHandler('pause', pause); m.setActionHandler('play', pause); m.setActionHandler('stop', stop); } catch (e) {} };
   // ---- the Speech settings popover (shared with Side chat)
   const options = (anchor) => { let o = document.getElementById('speech-options'); if (o) { o.remove(); return; }
-    const c = P.cfg, V = Ultimate.speechVoices; o = document.createElement('div'); o.id = 'speech-options';
+    const c = P.cfg, all = c.providers || [], cur = provider(); o = document.createElement('div'); o.id = 'speech-options';
     const opt = (v, cur, label) => '<option value=\"' + v + '\"' + (v === cur ? ' selected' : '') + '>' + (label || v) + '</option>';
-    o.innerHTML = '<div class=\"so-title\">Speech</div><label>Voice<select name=\"voice\">' + opt('system', c.voice, 'System') + opt('openai', c.voice, 'OpenAI' + (c.openai ? '' : ' (needs OPENAI_API_KEY)')) + opt('gemini', c.voice, 'Gemini' + (c.gemini ? '' : ' (needs GEMINI_API_KEY)')) + '</select></label>'
-      + '<label>OpenAI voice<select name=\"openaiVoice\">' + V.openai.map((v) => opt(v, c.openaiVoice)).join('') + '</select></label>'
-      + '<label>Gemini voice<select name=\"geminiVoice\">' + V.gemini.map((v) => opt(v, c.geminiVoice)).join('') + '</select></label>'
+    o.innerHTML = '<div class=\"so-title\">Speech</div><label>Voice<select name=\"voice\">' + opt('system', c.voice, 'System') + all.map((p) => opt(p.id, c.voice, p.label + (p.ready ? '' : ' (not ready)'))).join('') + '</select></label>'
+      + (cur ? '<label title=\"' + (cur.why || '') + '\">' + cur.label + ' voice<select name=\"' + cur.id + 'Voice\">' + cur.voices.map((v) => opt(v.id, cur.voice, v.label)).join('') + '</select></label>' + (cur.ready ? '' : '<div class=\"so-why\">' + cur.why + '</div>') : '')
       + '<label>Speed <span class=\"so-rate\">' + rate().toFixed(1) + '×</span><input type=\"range\" name=\"rate\" min=\"0.7\" max=\"2\" step=\"0.1\" value=\"' + rate() + '\"></label>';
     document.body.appendChild(o); const r = anchor.getBoundingClientRect(); o.style.bottom = (innerHeight - r.top + 6) + 'px'; o.style.right = Math.max(8, innerWidth - r.right) + 'px';
-    const keys = { voice: 'speech-voice', openaiVoice: 'speech-openai-voice', geminiVoice: 'speech-gemini-voice', rate: 'speech-rate' };
-    o.addEventListener('input', (e) => { const t = e.target; if (!keys[t.name]) return; P.cfg[t.name] = t.value; choose(keys[t.name], t.value);
+    const keyOf = (n) => (n === 'voice' ? 'speech-voice' : n === 'rate' ? 'speech-rate' : cur && n === cur.id + 'Voice' ? 'speech-' + cur.id + '-voice' : null);
+    o.addEventListener('input', (e) => { const t = e.target; if (!keyOf(t.name)) return; if (cur && t.name === cur.id + 'Voice') cur.voice = t.value; else P.cfg[t.name] = t.value; choose(keyOf(t.name), t.value);
+      if (t.name === 'voice') { o.remove(); options(anchor); }
       if (t.name === 'rate') { o.querySelector('.so-rate').textContent = (+t.value).toFixed(1) + '×'; if (P.audio) P.audio.playbackRate = rate(); bar(); }
       else if (P.state !== 'idle') playAt(P.at); });
     setTimeout(() => document.addEventListener('click', function off(e) { if (!o.contains(e.target) && !e.target.closest('[data-sp=speed], [data-action=speech-options]')) { o.remove(); document.removeEventListener('click', off); } }), 0); };

@@ -47,21 +47,25 @@
             (if (empty? allowed) *tool-order*
                 (filter (fn (name) (if (member? name allowed) #t (granted? name (get-or agent "name" "")))) *tool-order*))))))
 
-(def system-prompt (fn (c)
+; A thread is sent its source's prompt, byte for byte (threads.agel).
+(def system-prompt (fn (c) (system-prompt-of (let ((t (conv-field c 'thread))) (if t (get t 'source) c)))))
+(def system-prompt-of (fn (c)
   (let ((agent (agent-def (conv-field c 'agent))))
     (str (list
-      "<identity>\nYou are " (get agent "name") ", an agent of UltimateAgel, a coding agent that runs on the Agel "
+      "<identity>\nYou are " (agent-label (get agent "name")) ", an agent of UltimateAgel, a coding agent that runs on the Agel "
       "language. You are conversation #" c " (" (symbol->text (conv-field c 'kind)) ") in project "
       (basename *project*) ".\n</identity>\n\n"
       (if (native-claude? c)
           (str (list
             "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
+            "Put what the reader needs in the card, message or final answer: they may never see text you wrote before a tool call. "
             "When you are done, answer without calling a tool: that ends your turn.\n</principles>\n\n"
             "<tools>\nYour tools are Ultimate's (named mcp__ultimate__<name>); any built-in tools you may know are turned off. "
             "Call them as tools, several at once when they are independent; each one's description gives its Agel form, and its "
             "parameters are those arguments by name. Results come back as tool results.\n</tools>\n\n"))
           (str (list
             "<principles>\nDo the work with the tools. Read before you edit. Keep answers short and concrete. "
+            "Put what the reader needs in the card, message or final answer: they may never see text you wrote before a tool call. "
             "When you are done, answer without a call block: that ends your turn.\n</principles>\n\n"
             "<tools>\nThese are your only tools; any built-in tools you may know are turned off. Call them with Agel "
             "forms in a fenced block whose info string is `call`, one form per call; strings use \\\" and \\n escapes. "
@@ -69,9 +73,9 @@
             "Results come back in the next message, in order.\n" (tool-docs (agent-tools agent)) "\n</tools>\n\n")))
       (str (map-list (fn (p) (str (list "<project_instructions path=\"" (car p) "\">\n" (second p) "\n</project_instructions>\n\n")))
                      (project-instructions)))
-      (if (empty? (map-keys *skills*)) ""
+      (if (empty? (agent-skills agent)) ""
           (str (list "<skills>\n" (unlines (map-list (fn (k) (let ((s (get *skills* k))) (str (list "- " k ": " (get s "description") " (" (get s "path") ")"))))
-                                                    (map-keys *skills*))) "\n</skills>\n\n")))
+                                                    (agent-skills agent))) "\n</skills>\n\n")))
       "<environment>\nWorking directory: " (conv-cwd c) "\n</environment>\n\n"
       (prompt-extras c)
       "<instructions>\n" (get agent "instructions") "\n</instructions>\n")))))
@@ -80,14 +84,19 @@
 
 (def render-entry (fn (e)
   (let ((role (entry-role e)) (p (entry-payload e)))
-    (if (= role 'user) (cat "[user]\n" (if (second p) (cat (second p) (cat "\n" (car p))) (car p)))
+    (if (= role 'user) (cat "[user]\n" (with-image-markers (if (second p) (cat (second p) (cat "\n" (car p))) (car p)) (third p)))
     (if (= role 'assistant) (cat "[assistant]\n" (car p))
-    (if (= role 'tool) (say (list "[result " (car p) " " (second p) (if (fourth p) " error" "") "]\n" (third p)))
+    (if (= role 'tool) (say (list "[result " (car p) " " (second p) (if (fourth p) " error" "") "]\n" (with-image-markers (third p) (fifth p))))
     (if (= role 'note) (say (list "[note]\nNote from #" (car p) ": " (second p)))
     (if (= role 'report) (cat "[report]\n" (car p))
-    (if (= role 'system) (cat "[system]\n" (car p))
+    (if (member? role '(system goal-report compacted)) (cat "[system]\n" (car p))
     (if (= role 'tally) (cat "[tally]\n" (car p))
-        ""))))))))))
+    (if (= role 'history) (say (list "[history]\nYou were forked from #" (car p) "; its conversation up to then:\n" (second p) "\n[end of history]"))
+        (let ((f (get-or *role-texts* role nil))) (if f (f p) "")))))))))))))
+; (defroletext 'role (fn (payload) text)): what the model reads of an
+; extension's own entry kind; without one it reads nothing.
+(def *role-texts* (dict))
+(def defroletext (fn (role f) (def *role-texts* (assoc *role-texts* role f))))
 
 ; Older entries are left out once the transcript passes the budget; the
 ; model is told how to read them (codemode `(entries id)`). Nothing is lost:
@@ -117,7 +126,7 @@
 ; entries after upto. The texts in the cache are newest first, as entries are.
 (def compacted-transcript (fn (c comp budget cache)
   (let ((texts (after-compaction (conv-field c 'entries) (second cache) (car comp) nil)))
-    (let ((head (cat "[summary]\nEarlier entries, summarized when the transcript was compacted (read them in full with (codemode \"(entries " (cat (int->text c) ")\")):\n"))))
+    (let ((head (cat "[summary]\nEarlier entries, summarized when the transcript was compacted (read them in full with (codemode \"(entries " (cat (int->text (let ((t (conv-field c 'thread))) (if (if t (<= (car comp) (get t 'at)) #f) (get t 'source) c))) ")\")):\n"))))
       (let ((summary (cat head (second comp))))
         (if (< (+ (size summary) (sum (map-list size texts))) (+ budget 1)) (unlines (cons summary (reverse texts)))
             (cat (cat summary "\n") (transcript-loop texts (- budget (size summary)) nil 0 c))))))))
@@ -227,8 +236,8 @@
 ; with every call (about 170k tokens on a machine with many servers).
 (def claude-argv (fn (c system)
   (let ((model (conv-model c)) (effort (conv-effort c)))
-    (append (list "claude" "-p" "--output-format" "stream-json" "--verbose" "--include-partial-messages"
-                  "--no-session-persistence" "--tools" "" "--strict-mcp-config" "--system-prompt" system)
+    (append (append (claude-cli c) (list "-p" "--output-format" "stream-json" "--verbose" "--include-partial-messages"
+                                         "--no-session-persistence" "--tools" "" "--strict-mcp-config" "--system-prompt" system))
             (append (if (= model "") nil (list "--model" model))
                     (if (= effort "") nil (list "--effort" effort)))))))
 
@@ -245,13 +254,20 @@
     (if (nil? at) m (if (known-provider? (text-slice m 0 at)) (text-slice m (+ at 1) (size m)) m)))))
 (def conv-provider (fn (c) (model-provider (conv-model-full c))))
 (def conv-model (fn (c) (model-id (conv-model-full c))))
-(def conv-effort (fn (c) (let ((v (if (nil? c) nil (choice (cat "effort:" (int->text c)) nil)))) (if (nil? v) (or2 (choice "effort" nil) "") v))))
+(def conv-effort (fn (c)
+  (let ((v (if (nil? c) nil (choice (cat "effort:" (int->text c)) nil))))
+    (clamp-effort (conv-model-full c) (if (nil? v) (or2 (choice "effort" nil) "") v)))))
 
 (def claude-start (fn (c system prompt start) (claude-start-argv c (claude-argv c system) prompt start nil #f)))
+; A prompt with images goes in as one stream-json user message.
+(def claude-spawn (fn (c argv prompt)
+  (if (has-images? prompt)
+      (proc/spawn (append (list (car argv) "--input-format" "stream-json") (cdr argv)) (conv-cwd c) (native-message c prompt))
+      (proc/spawn argv (conv-cwd c) prompt))))
 ; retry: nil, or (fn () new-handle) to try once more when the process
 ; gives no result (a session Claude Code no longer has).
 (def claude-start-argv (fn (c argv prompt start retry session)
-  (let ((h (proc/spawn argv (conv-cwd c) prompt)))
+  (let ((h (claude-spawn c argv prompt)))
     (def *live* (assoc *live* c ""))
     (def *stream* (assoc *stream* c (dict 'line "" 'err "" 'result nil 'h h 'retry retry 'session session)))
     (pending (dict 'handle h 'poll (fn () (claude-poll c (get (get *stream* c) 'h) start)))))))
@@ -291,7 +307,7 @@
     (str (list (hex-of ms 8) "-" (hex-of (+ (* c 4099) *uuid-count*) 4) "-4" (hex-of us 3) "-8" (hex-of (/ us 4096) 3) "-" (hex-of (+ (* us 7919) (* c 104729) *uuid-count*) 12))))))
 
 (def session-key (fn (c system)
-  (dict "system" system "model" (conv-model c) "cwd" (conv-cwd c) "compacted" (agel/print (let ((rw (conv-field c 'rewound))) (if (some? rw) (list (conv-field c 'compacted) rw) (conv-field c 'compacted)))) "native" (native-claude? c))))
+  (dict "system" system "model" (conv-model c) "cwd" (cat (conv-cwd c) (claude-env-text c)) "compacted" (agel/print (let ((rw (conv-field c 'rewound))) (if (some? rw) (list (conv-field c 'compacted) rw) (conv-field c 'compacted)))) "native" (native-claude? c))))
 (def session-usable? (fn (sess key)
   (if (nil? sess) #f
       (if (= (get-or sess "system" "") (get key "system"))
@@ -307,8 +323,8 @@
 
 (def session-argv (fn (c system flag sid)
   (let ((model (conv-model c)) (effort (conv-effort c)))
-    (append (list "claude" "-p" "--output-format" "stream-json" "--verbose" "--include-partial-messages"
-                  flag sid "--tools" "" "--strict-mcp-config" "--system-prompt" system)
+    (append (append (claude-cli c) (list "-p" "--output-format" "stream-json" "--verbose" "--include-partial-messages"
+                                         flag sid "--tools" "" "--strict-mcp-config" "--system-prompt" system))
             (append (if (= model "") nil (list "--model" model))
                     (if (= effort "") nil (list "--effort" effort)))))))
 
@@ -320,12 +336,12 @@
                      (save-session! c (assoc (assoc (assoc key "sid" sid) "sent" sent) "bytes" (size prompt)))
                      (def *prompt-bytes* (+ *prompt-bytes* (size prompt)))
                      (list (session-argv c system "--session-id" sid) prompt)))))
-      (if (session-usable? sess key)
+      (if (if (session-usable? sess key) (nil? (get-or sess "fork" nil)) #f)
           (let ((delta (cat (session-delta c (get sess "sent")) "\n[assistant]\n")))
             (save-session! c (assoc (assoc sess "sent" sent) "bytes" (+ (get-or sess "bytes" 0) (size delta))))
             (def *prompt-bytes* (+ *prompt-bytes* (size delta)))
             (claude-start-argv c (session-argv c system "--resume" (get sess "sid")) delta start
-              (fn () (let ((f (fresh))) (proc/spawn (car f) (conv-cwd c) (second f)))) #t))
+              (fn () (let ((f (fresh))) (claude-spawn c (car f) (second f)))) #t))
           (let ((f (fresh)))
             (claude-start-argv c (car f) (second f) start nil #t)))))))
 
@@ -464,12 +480,13 @@
 
 ; A conversation's usage: (input output cache-read cache-write micro-dollars context)
 ; where context is the last call's prompt size in tokens. Each call is also
-; kept as a step (entry time model input cache-read cache-write prompt-versions)
-; for the cache-rebuilt line (extensions/context.agel).
+; kept as a step (entry time model input cache-read cache-write prompt-versions
+; output micro-dollars model-now) for the cache-rebuilt line
+; (extensions/context.agel) and the usage details (extensions/status-line.agel).
 (defrecord 'usage (fn (args)
   (let ((c (car args)) (n (cdr args)))
     (let ((e (- (st 'next-entry) 1)))
-      (update-conv c 'usage-steps (fn (s) (append s (list (list e (entry-time e) (choice (cat "model:" (int->text c)) nil) (car n) (third n) (fourth n) (count (ctx-versions c))))))))
+      (update-conv c 'usage-steps (fn (s) (append s (list (list e (entry-time e) (choice (cat "model:" (int->text c)) nil) (car n) (third n) (fourth n) (count (ctx-versions c)) (second n) (fifth n) (conv-model-full c)))))))
     (update-conv c 'usage
                  (fn (u) (let ((u (or2 u (list 0 0 0 0 0 0))))
                            (list (+ (car u) (car n)) (+ (second u) (second n)) (+ (third u) (third n))
@@ -513,12 +530,43 @@
     (if (if (= name "write") path #f) (list path (or2 (param-of params (list "content")) ""))
     (if (if (= name "edit") path #f) (list path (or2 (param-of params (list "old_string" "oldText")) "") (or2 (param-of params (list "new_string" "newText")) ""))
         (map-list second params))))))))
+; What is wrong with a call block that does not read, so that a model can
+; mend it: the reader's word, how many brackets are off, and the line where
+; that began, judged by its indentation: two lines that start a form at the
+; same column should be at the same depth.
+(def call-problem (fn (source message)
+  (let ((r (bracket-lines (lines source) 0 0 #f nil nil)))
+    (let ((off (car r)) (at (second r)))
+      (str (list "The call block does not read, so nothing in it ran: " message "."
+                 (if (< 0 off) (str (list " " off " closing bracket" (if (= off 1) " is" "s are") " missing."))
+                     (if (< off 0) (str (list " There " (if (= off -1) "is 1 closing bracket" (str (list "are " (- 0 off) " closing brackets"))) " too many.")) ""))
+                 (if at (str (list " It looks like the form on line " (car at) (if (< 0 (third at)) " is not closed: " " is closed too early: ") (clip (text/trim (second at)) 120))) "")
+                 " Send the whole block again."))))))
+; (depth problem): seen holds (indent depth text number) of the lines that
+; start a form, the latest first; problem is (number text off) of the first
+; one that the next at its column contradicts.
+(def bracket-lines (fn (ls n depth inside seen problem)
+  (if (empty? ls) (list depth problem)
+      (let ((l (car ls)))
+        (let ((indent (- (size l) (size (text/trim (cat l "."))) -1)) (after (bracket-line l 0 depth inside)))
+          (let ((starts (if inside #f (if (starts-with? (text/trim l) "(") #t (starts-with? (text/trim l) "'(")))))
+            (let ((peer (if starts (find-first (fn (s) (= (car s) indent)) seen) nil)))
+              (bracket-lines (cdr ls) (+ n 1) (car after) (second after)
+                             (if starts (cons (list indent depth l n) (filter (fn (s) (< (car s) (+ indent 1))) seen)) seen)
+                             (if problem problem (if (if peer (not (= (second peer) depth)) #f) (list (fourth peer) (third peer) (- depth (second peer))) nil))))))))))
+(def bracket-line (fn (l i depth inside)
+  (if (= i (size l)) (list depth inside)
+      (let ((b (text-byte l i)))
+        (if inside (if (= b 92) (bracket-line l (min2 (size l) (+ i 2)) depth #t) (bracket-line l (+ i 1) depth (not (= b 34))))
+            (if (= b 34) (bracket-line l (+ i 1) depth #t)
+            (if (= b 59) (list depth #f)
+                (bracket-line l (+ i 1) (if (= b 40) (+ depth 1) (if (= b 41) (- depth 1) depth)) #f))))))))
 (def calls-loop (fn (text from acc)
   (let ((start (text/find text "```call" from)))
     (if (nil? start) (reverse acc)
         (let ((end (text/find text "```" (+ start 7))))
           (if (nil? end) (reverse acc)
-              (let ((forms (with-handler (* problem) (list (list 'parse-error (get problem 'message)))
+              (let ((forms (with-handler (* problem) (list (list 'parse-error (call-problem (text-slice text (+ start 7) end) (get problem 'message))))
                              (agel/read (text-slice text (+ start 7) end)))))
                 (calls-loop text (+ end 3)
                             (rev-onto (map-list (fn (f) (if (= (type-of f) 'list) f (list f))) forms) acc)))))))))

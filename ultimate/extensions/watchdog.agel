@@ -63,6 +63,7 @@
                          (let ((step (last-step c))) (if step (cat " · last step: " step) ""))
                          (if hint (cat "\n" hint) "")))))
     (def *watchdog-reported* (take (cons (dict 'conv c 'text text 'at (clock/epoch-ms)) *watchdog-reported*) 20))
+    (if (ext-on? "inbox") (inbox-failure! c (cut (first-line text) 280)) nil)
     (if (= c *standing*) (note-later *standing* text #f)
         (begin (commit (list 'unwatch (report-to c) c)) (note-later (report-to c) text #t))))))
 

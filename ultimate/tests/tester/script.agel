@@ -8,4 +8,8 @@
   "```call\n(test \"sh tests/fail-test.sh\" #t)\n```"
   "Waited."
   "```call\n(bash \"sh tests/unit-test.sh\" \"testReason: checking the raw output\")\n```"
-  "Ran it in bash.")
+  "Ran it in bash."
+  "```call\n(action \"tester\" \"overrides\")\n```"
+  "Read them."
+  "```call\n(test \"sh tests/unit-test.sh\")\n```" "Asked for the docs." "Docs noted."
+  "```call\n(test \"sh tests/unit-test.sh\")\n```" "Asked for the code." "Code noted.")

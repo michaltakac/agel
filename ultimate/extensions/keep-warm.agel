@@ -11,7 +11,7 @@
 ;
 ; How, as the TypeScript Ultimate's keep-warm, for every conversation that
 ; runs in a Claude Code session (model.agel), not only @ultimate:
-; - A ping is due 55 minutes after the conversation's last cache request
+; - A ping is due 54 minutes after the conversation's last cache request
 ;   (its last answer, or the last successful ping). A cache already past
 ;   its hour is cold, and nothing is sent to rebuild it.
 ; - Only while it matters: your latest input is under 8 hours old, or some
@@ -30,12 +30,12 @@
 ; On the anthropic provider (5-minute cache) it sends the prompt with
 ; max_tokens 0 every four minutes, for up to an hour after the last activity.
 ;
-; Settings: "keepWarm": {"afterMs": 3300000, "coldMs": 3600000, "inputMs": 28800000}
+; Settings: "keepWarm": {"afterMs": 3240000, "coldMs": 3600000, "inputMs": 28800000}
 (defextension "keep-warm" "Keeps conversations' Claude prompt caches warm while they wait, including while agents work." #t)
 
 (def warm-setting (fn (key default)
   (let ((kw (get-or *settings* "keepWarm" nil))) (if (= (type-of kw) 'map) (get-or kw key default) default))))
-(def warm-after (fn () (warm-setting "afterMs" 3300000)))
+(def warm-after (fn () (warm-setting "afterMs" 3240000)))
 (def warm-cold (fn () (warm-setting "coldMs" 3600000)))
 (def warm-input-window (fn () (warm-setting "inputMs" 28800000)))
 
@@ -85,8 +85,8 @@
     (with-handler (* p) nil (json-parse (text/trim (or2 line out)))))))
 (def warm-argv-text (fn (c sess)
   (let ((model (conv-model c)))
-    (append (list "claude" "-p" "--output-format" "json" "--resume" (get sess "sid") "--no-session-persistence"
-                  "--tools" "" "--strict-mcp-config" "--system-prompt" (get sess "system"))
+    (append (append (claude-cli c) (list "-p" "--output-format" "json" "--resume" (get sess "sid") "--no-session-persistence"
+                                         "--tools" "" "--strict-mcp-config" "--system-prompt" (get sess "system")))
             (if (= model "") nil (list "--model" model))))))
 
 (def warm-ping! (fn (c sess)
@@ -100,11 +100,13 @@
         (if (if (= (type-of r) 'map) (not (get-or r "is_error" #f)) #f)
             (let ((u (or2 (get-or r "usage" nil) (dict))))
               (session-field! c "at" now)
+              (commit (list 'feed now 'notice nil 'info (str (list "Kept " (warm-who c) "'s cache warm · read " (warm-tokens (get-or u "cache_read_input_tokens" 0)) ", wrote " (warm-tokens (get-or u "cache_creation_input_tokens" 0)) " tokens")) nil))
               (session-field! c "pings" (+ 1 (get-or (claude-session c) "pings" 0)))
               (session-field! c "lastPing" (dict "at" now "read" (get-or u "cache_read_input_tokens" 0) "write" (get-or u "cache_creation_input_tokens" 0)))
               (commit (list 'usage c (get-or u "input_tokens" 0) (get-or u "output_tokens" 0)
                             (get-or u "cache_read_input_tokens" 0) (get-or u "cache_creation_input_tokens" 0) (decimal->micro (get-or r "total_cost_usd" 0)))))
             (begin
+              (commit (list 'feed now 'notice nil 'error (str (list "Keeping " (warm-who c) "'s cache warm failed: " (clip (text/trim (cat (if (= (type-of r) 'map) (text-of (get-or r "result" "")) "") err)) 200))) nil))
               (session-field! c "warmError" (clip (text/trim (cat (if (= (type-of r) 'map) (text-of (get-or r "result" "")) out) err)) 300))
               (session-field! c "lastPing" (dict "at" now "error" #t)))))))))
 
@@ -195,7 +197,7 @@
     (popover-box "keep-warm" "w-64 p-1 font-mono"
                  (str (list "<label class=\"flex h-8 items-center justify-between px-2 text-[12px]\">Keep @ultimate warm" (warm-switch (ext-on? "keep-warm")) "</label>"
                             (str (map-list (fn (k) (warm-block k now (< 1 (count ks)))) ks))
-                            "<div class=\"px-2 pt-1 pb-1 text-[11px] text-muted-foreground/70\">One small request 55 min after the last, until you have been away 8 h.</div>"))))))
+                            "<div class=\"px-2 pt-1 pb-1 text-[11px] text-muted-foreground/70\">One small request 54 min after the last, until you have been away 8 h.</div>"))))))
 (defaction "keep-warm-set" (fn (body page) (choose! "ext:keep-warm" (= (get-or body "on" "") "1"))))
 (defaction "keep-warm-off" (fn (body page) (choose! "ext:keep-warm" #f) (set-page page 'dialog nil)))
 (defcss ".warm-chip{font:inherit;background:none;border:0;cursor:pointer}")

@@ -1,26 +1,48 @@
-; browser: look at pages with headless Chrome. `screenshot` saves a PNG of a
-; URL (Ultimate's own UI included) under the state directory; the reel
+; browser: look at pages with headless Chrome. `screenshot` takes a picture
+; of a URL (Ultimate's own UI included), which the model sees; the reel
 ; extension plays a question's screenshots as a slideshow.
 (defextension "browser" "screenshot: a PNG of a page from headless Chrome; the reel on a question plays them back." #t)
 
+; Where Chromium is looked for, in the original's order: ULTIMATE_CHROMIUM,
+; the system's, the newest Playwright Chromium, then Google Chrome (last,
+; since a managed Mac's policy can disallow remote debugging).
+(def chrome-search
+  "for p in \"${ULTIMATE_CHROMIUM:-}\" /usr/bin/chromium /usr/bin/google-chrome-stable /usr/bin/google-chrome /usr/bin/chromium-browser; do [ -n \"$p\" ] && [ -x \"$p\" ] && { echo \"$p\"; exit; }; done
+found=$(for c in \"$HOME/Library/Caches/ms-playwright\" \"$HOME/.cache/ms-playwright\"; do ls \"$c\" 2>/dev/null | grep '^chromium-' | sort -t- -k2 -rn | while read -r d; do for p in \"chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing\" \"chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing\" chrome-mac/Chromium.app/Contents/MacOS/Chromium chrome-linux64/chrome chrome-linux/chrome; do [ -x \"$c/$d/$p\" ] && echo \"$c/$d/$p\"; done; done; done | head -1)
+[ -n \"$found\" ] && { echo \"$found\"; exit; }
+for p in '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' '/Applications/Chromium.app/Contents/MacOS/Chromium'; do [ -x \"$p\" ] && { echo \"$p\"; exit; }; done")
 (def chrome-path (fn ()
-  (find-first (fn (p) (= 0 (get (proc/run (list "test" "-x" p) nil nil 2000) 'code)))
-              (list "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "/Applications/Chromium.app/Contents/MacOS/Chromium"
-                    "/usr/bin/google-chrome" "/usr/bin/chromium" "/usr/bin/chromium-browser"))))
+  (let ((p (text/trim (get (proc/run (list "sh" "-c" chrome-search) nil nil 5000) 'out)))) (if (= p "") nil p))))
+(def no-chrome "No Chromium found. Set ULTIMATE_CHROMIUM, install /usr/bin/chromium or /usr/bin/google-chrome-stable (Google Chrome in /Applications on macOS), or run `npx playwright install chromium`.")
 (def shots-dir (fn () (path-join *home* "screenshots")))
 
-(deftool "screenshot" #t "- (screenshot url [width height]): a PNG of the page; answers its path. Use it to check UI changes."
+; Arguments after the first as options: key value key value …
+(def option-args (fn (tool xs allowed) (option-args-loop tool xs allowed (dict))))
+(def option-args-loop (fn (tool xs allowed acc)
+  (if (empty? xs) acc
+      (let ((k (text-of (car xs))))
+        (if (not (member? k allowed)) (signal 'tool/arguments (str (list tool ": unknown option " k "; the options are " (text/join allowed ", "))))
+        (if (empty? (cdr xs)) (signal 'tool/arguments (str (list tool ": no value for " k)))
+            (option-args-loop tool (cdr (cdr xs)) allowed (assoc acc k (second xs)))))))))
+
+; Where the PNG goes: `path` against the working directory, else a new file
+; in the home.
+(def shot-file (fn (ctx path)
+  (if (nil? path) (path-join (shots-dir) (str (list "c" (get ctx 'conv) "-" (clock/epoch-ms) ".png")))
+      (if (not (ends-with? path ".png")) (signal 'tool/arguments (str (list "path is where the PNG is saved and must end in .png, not " (json-quote path) "; pass the page to load as url, such as / (it opens @ultimate).")))
+          (let ((file (resolve-path ctx path)))
+            (if (path-allowed? ctx file) file (signal 'tool/arguments (outside-message file))))))))
+
+(deftool "screenshot" #t "- (screenshot url [key value ...]): look at a page: a PNG you see, with its title, file and loading errors. A relative url (/ or /?conversation=<id>) opens this Ultimate. Options: width (1440; 375 for a phone) height (900) selector \"css\" (only that element) fullPage #t theme light|dark waitMs (1500) timeoutMs (30000) path \"shot.png\" (where to save it). After UI changes, look at the image before claiming success."
   (fn (ctx args)
-    (let ((chrome (chrome-path)) (url (arg-text args 0 "screenshot")))
-      (if (nil? chrome) (fail "No Chrome or Chromium found.")
-          (let ((file (path-join (shots-dir) (str (list "c" (get ctx 'conv) "-" (clock/epoch-ms) ".png")))))
-            (fs/mkdir (shots-dir))
-            (proc-op (list chrome "--headless=new" "--disable-gpu" "--hide-scrollbars" "--use-mock-keychain" "--password-store=basic" (cat "--screenshot=" file)
-                           (str (list "--window-size=" (or2 (second args) 1280) "," (or2 (third args) 800))) "--virtual-time-budget=4000" url)
-                     nil nil
-                     (fn (out err code)
-                       (if (some? (fs/size file)) (ok (str (list "Saved " file " (" (kilo (fs/size file)) "B). Questions you ask next show it in their reel.")))
-                           (fail (cat "Chrome did not save a screenshot: " (clip err 600)))))))))))
+    (let ((url (if (empty? args) "/" (arg-text args 0 "screenshot")))
+          (o (if (= (type-of (second args)) 'int) (dict "width" (second args) "height" (or2 (third args) 900))
+                 (option-args "screenshot" (if (empty? args) nil (cdr args)) (list "width" "height" "selector" "fullPage" "theme" "waitMs" "timeoutMs" "path")))))
+      (if (not (member? (text-of (get-or o "theme" "light")) (list "light" "dark"))) (fail "screenshot: theme is light or dark")
+          (browser-run ctx (browser-url url) nil
+                       (dict 'width (get-or o "width" 1440) 'height (get-or o "height" 900) 'selector (get-or o "selector" nil) 'full (= (get-or o "fullPage" #f) #t)
+                             'theme (if (has-key? o "theme") (text-of (get o "theme")) nil) 'wait-ms (get-or o "waitMs" 1500) 'timeout-ms (get-or o "timeoutMs" 30000)
+                             'file (shot-file ctx (get-or o "path" nil)) 'shot #t 'plain #t))))))
 (grant "screenshot" 'all)
 
 ; PNGs are bytes and Agel text is UTF-8, so images go to the page as
@@ -41,28 +63,35 @@
 ; commands to, its fd 4 is this process's pipe; messages end in NUL, which
 ; perl turns into newlines both ways.
 (def until-ms (fn (step) (let ((n (third step))) (if (= (type-of n) 'int) (max2 100 (min2 300000 n)) 30000))))
-(def *cdp* nil)   ; {h in buf next answers}
+; Chromium runs without TMPDIR: its socket goes there, and a long path is
+; refused. When it exits, the pipeline's tail lives on; this line, written after
+; it, says so.
+(def gone-line "{\"method\":\"Ultimate.browserGone\"}")
+(def cdp-gone? (fn () (if (get *cdp* 'gone) #t (some? (proc/status (get *cdp* 'h))))))
+(def *cdp* nil)   ; {h in buf next answers gone}
 (def cdp-start (fn ()
   (let ((chrome (chrome-path)) (dir (path-join *home* "chrome")))
     (if (nil? chrome) nil
         (let ((in (path-join dir "cdp.in")))
           (fs/mkdir dir)
           (fs/write in "")
-          (let ((cmd (str (list "tail -n +1 -f " (sh-quote in) " | perl -pe 'BEGIN{$|=1} s/\\n/\\0/' | "
-                                (sh-quote chrome) " --headless=new --disable-gpu --hide-scrollbars --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --remote-debugging-pipe "
-                                (sh-quote (cat "--user-data-dir=" (path-join dir "profile"))) " about:blank 3<&0 4>&1 >/dev/null 2>" (sh-quote (path-join dir "chrome.err"))
+          (let ((cmd (str (list "tail -n +1 -f " (sh-quote in) " | perl -pe 'BEGIN{$|=1} s/\\n/\\0/' | { env -u TMPDIR "
+                                (sh-quote chrome) " --headless=new" (if (= (env/get "ULTIMATE_CHROMIUM_SANDBOX") "0") " --no-sandbox" "") " --disable-gpu --hide-scrollbars --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --remote-debugging-pipe "
+                                (sh-quote (cat "--user-data-dir=" (path-join dir "profile"))) " about:blank 3<&0 4>&1 >/dev/null 2>" (sh-quote (path-join dir "chrome.err")) "; printf '%s\\0' " (sh-quote gone-line) "; }"
                                 " | perl -pe 'BEGIN{$|=1; $/=\"\\0\"} s/\\0/\\n/'"))))
             (def *cdp* (dict 'h (proc/spawn (list "/bin/sh" "-c" cmd) nil nil) 'in in 'buf "" 'next 1 'answers (dict)))
             *cdp*))))))
 (def cdp-ready (fn ()
-  (if (if *cdp* (nil? (proc/status (get *cdp* 'h))) #f) *cdp* (cdp-start))))
+  (if (if *cdp* (not (cdp-gone?)) #f) *cdp*
+      (begin (if *cdp* (with-handler (* p) nil (proc/close (get *cdp* 'h))) nil) (cdp-start)))))
 (def cdp-send (fn (method params session)
   (let ((id (get *cdp* 'next)))
     (def *cdp* (assoc *cdp* 'next (+ id 1)))
     (fs/append-sync (get *cdp* 'in) (cat (json-emit (let ((m (dict "id" id "method" method "params" params))) (if session (assoc m "sessionId" session) m))) "\n"))
     id)))
 ; Answers are kept as raw lines by id (a screenshot's is megabytes of
-; base64, read without parsing); events are dropped.
+; base64, read without parsing); of the events, only a page's errors are
+; kept, by session.
 (def line-id (fn (line)
   (if (starts-with? line "{\"id\":")
       (let ((end (text/find line "," 6))) (if end (text->int (text-slice line 6 end)) nil))
@@ -72,8 +101,58 @@
       (let ((chunk (proc/read (get *cdp* 'h))))
         (let ((parts (text/split (cat (get *cdp* 'buf) (get chunk 'out)) "\n")))
           (def *cdp* (assoc *cdp* 'buf (last parts)))
-          (each (fn (line) (let ((id (line-id line))) (if id (def *cdp* (assoc *cdp* 'answers (assoc (get *cdp* 'answers) id line))) nil)))
+          (each (fn (line) (let ((id (line-id line)))
+                             (if id (if (= id ack-id) nil (def *cdp* (assoc *cdp* 'answers (assoc (get *cdp* 'answers) id line))))
+                             (if (= line gone-line) (def *cdp* (assoc *cdp* 'gone #t))
+                             (if (starts-with? line "{\"method\":\"Page.screencastFrame\"") (cast-frame! line)
+                                 (let ((err (page-error line)))
+                                   (if err (def *page-errors* (assoc *page-errors* (car err) (take (append (get-or *page-errors* (car err) nil) (list (second err))) 20))) nil)))))))
                 (take parts (- (count parts) 1))))))))
+; A recording: the page's screencast frames, kept as "seconds base64" lines
+; by session and made into a WebM once the page closes (ffmpeg, as
+; Playwright's recorder). Each frame is acknowledged or the next never comes.
+(def ack-id 1000000000)
+(def *casts* (dict))
+(def cast-frame! (fn (line)
+  (let ((parts (text/split line "\"sessionId\":")) (at (text/find line "\"data\":\"" 0)) (ts (text/find line "\"timestamp\":" 0)))
+    (let ((n (text->int (car (text/split (car (text/split (second parts) "}")) ",")))) (session (second (text/split (third parts) "\""))) (stamp (car (text/split (car (text/split (text-slice line (+ ts 12) (min2 (size line) (+ ts 48))) ",")) "}"))))
+      (def *casts* (assoc *casts* session (cons (str (list stamp " " (text-slice line (+ at 8) (text/find line "\"" (+ at 8))) "\n")) (get-or *casts* session nil))))
+      (fs/append-sync (get *cdp* 'in) (cat (json-emit (dict "id" ack-id "method" "Page.screencastFrameAck" "params" (dict "sessionId" n) "sessionId" session)) "\n"))))))
+(def recordings-dir (fn () (path-join *home* "recordings")))
+(def can-encode? (fn () (= 0 (get (proc/run (list "sh" "-c" "command -v ffmpeg") nil nil 5000) 'code))))
+(def sweep-recordings! (fn (now)
+  (each (fn (f) (let ((at (text->int (car (text/split f "-"))))) (if (if at (< 2592000000 (- now at)) #f) (fs/remove (path-join (recordings-dir) (text/replace-all f "/" ""))) nil)))
+        (or2 (fs/list (recordings-dir)) nil))))
+; Each frame is shown until the next; the last until the recording ended.
+(def cast-script "set -eu; cd \"$1\"; perl -MMIME::Base64 -ne 'BEGIN{open L,\">list\"; $n=0; $end=pop @ARGV} my ($t,$d)=split / /; printf L \"duration %.3f\\n\", $t>$p?$t-$p:0.001 if $n; $n++; open F,\">$n.jpg\"; binmode F; print F decode_base64($d); close F; print L \"file $n.jpg\\n\"; $p=$t; END{printf L \"duration %.3f\\nfile $n.jpg\\n\", $end>$p?$end-$p:0.04 if $n; close L}' frames \"$2\"; ffmpeg -v error -y -f concat -safe 0 -i list -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=25' -c:v libvpx -b:v 2M -deadline realtime -pix_fmt yuv420p \"$3\" < /dev/null; cd /; rm -rf \"$1\"")
+(def encode-cast! (fn (call session)
+  (let ((now (clock/epoch-ms)))
+    (sweep-recordings! now)
+    (let ((name (str (list now "-" (hex-of (clock/us) 8)))))
+      (let ((dir (path-join (recordings-dir) (cat name ".parts"))) (file (path-join (recordings-dir) (cat name ".webm"))))
+        (fs/write (path-join dir "frames") (str (reverse (get-or *casts* session nil))))
+        (def *casts* (dissoc *casts* session))
+        (start-job (list "sh" "-c" cast-script "cast" dir (str (list (/ now 1000) "." (zero-pad (- now (* 1000 (/ now 1000))) 3))) file) nil nil
+                   (fn (out err code)
+                     (if (has-key? (or2 *bst* (dict)) call)
+                         (bst-set call (assoc (get *bst* call) 'encoded (if (some? (fs/size file)) (cat "Video: " file) (cat "The recording could not be made: " (clip (text/trim (cat out err)) 400)))))
+                         nil))))))))
+
+(def *page-errors* (dict))   ; session -> error lines, oldest first
+; (session text) for a console error, an uncaught error or a failed load
+(def page-error (fn (line)
+  (if (not (any? (fn (p) (starts-with? line p)) (list "{\"method\":\"Runtime.exceptionThrown\"" "{\"method\":\"Runtime.consoleAPICalled\",\"params\":{\"type\":\"error\"" "{\"method\":\"Log.entryAdded\""))) nil
+      (let ((j (or2 (json-or-nil line) (dict))))
+        (let ((p (get-or j "params" (dict))) (m (get-or j "method" "")) (s (get-or j "sessionId" "")))
+          (if (= m "Runtime.exceptionThrown")
+              (let ((d (get-or p "exceptionDetails" (dict))))
+                (list s (cat "Page error: " (clip (first-line (text-of (or2 (get-or (get-or d "exception" (dict)) "description" nil) (get-or d "text" "error")))) 400))))
+          (if (= m "Runtime.consoleAPICalled")
+              (list s (cat "Console error: " (clip (text/join (map-list (fn (a) (text-of (get-or a "value" (get-or a "description" "")))) (or2 (get-or p "args" nil) nil)) " ") 400)))
+              (let ((en (get-or p "entry" (dict))))
+                (if (= (get-or en "level" "") "error")
+                    (list s (cat "Console error: " (clip (cat (text-of (get-or en "text" "")) (if (get-or en "url" nil) (str (list " (" (get en "url") ")")) "")) 400)))
+                    nil)))))))))
 (def cdp-take (fn (id)
   (let ((line (get (get *cdp* 'answers) id)))
     (if (nil? line) nil (begin (def *cdp* (assoc *cdp* 'answers (dissoc (get *cdp* 'answers) id))) line)))))
@@ -108,71 +187,147 @@
 
 (def browser-url (fn (u) (if (if (starts-with? u "/") #t (starts-with? u "?")) (cat *url* (if (starts-with? u "?") (cat "/" u) u)) u)))
 
-(deftool "browser" #f "- (browser url step...): drive a fresh headless page. Steps: (\"snapshot\") lists the controls by kind, label and row; (\"act\" label [value] [json]) acts on one by its label (json: {\"action\": \"click|fill|press|select\", \"kind\": …, \"row\": …}); (\"click\" sel) (\"fill\" sel text) (\"press\" key) (\"wait\" sel) (\"eval\" js) (\"until\" js) (\"viewport\" w h) (\"noshot\"). Answers each step and a screenshot."
+(deftool "browser" #f "- (browser url step...): drive a fresh headless page. Steps: (\"snapshot\") lists the controls by kind, label and row; (\"act\" label [value] [json]) acts on one by its label (json: {\"action\": \"click|fill|press|select\", \"kind\": …, \"row\": …}); (\"click\" sel) (\"fill\" sel text) (\"press\" key) (\"wait\" sel) (\"eval\" js) (\"until\" js) (\"viewport\" w h) (\"path\" \"shot.png\") (\"noshot\") (\"record\") saves the page from load to the last step as a WebM and names it as Video: <path>, (\"slow\" 4) slows the CPU that many times, like a slow phone. Answers each step, the page's errors and a screenshot you see."
   (fn (ctx args)
     (let ((url (browser-url (arg-text args 0 "browser")))
           (raw (map-list (fn (s) (if (= (type-of s) 'list) (if (= (car s) 'list) (cdr s) s) (list s))) (cdr args))))
-      (let ((vp (find-first (fn (s) (= (text-of (car s)) "viewport")) raw))
-            (shot (not (any? (fn (s) (= (text-of (car s)) "noshot")) raw)))
-            (steps (filter (fn (s) (not (member? (text-of (car s)) (list "viewport" "noshot")))) raw)))
-        (if (nil? (cdp-ready)) (fail "No Chrome or Chromium found.")
-            (let ((file (path-join (shots-dir) (str (list "c" (get ctx 'conv) "-" (clock/epoch-ms) ".png"))))
-                  (deadline (+ (clock/ms) (* 30000 (+ 4 (count steps))))))
-              (fs/mkdir (shots-dir))
-              ; st: phase, waiting id, target, session, step index, lines, failed
-              (def *bst* (assoc (or2 *bst* (dict)) (get ctx 'call) (dict 'phase 'create 'id (cdp-send "Target.createTarget" (dict "url" "about:blank") nil) 'i 0 'lines nil 'failed #f)))
-              (pending (dict 'handle (get *cdp* 'h) 'keep #t
-                             'poll (fn () (cdp-pump) (browser-advance (get ctx 'call) url vp steps shot file deadline))))))))))
+      (let ((the (fn (name) (find-first (fn (s) (= (text-of (car s)) name)) raw))))
+        (let ((vp (the "viewport")))
+          (browser-run ctx url (filter (fn (s) (not (member? (text-of (car s)) (list "viewport" "noshot" "path" "record" "slow")))) raw)
+                       (dict 'width (or2 (if vp (text->int (text-of (second vp))) nil) 1440) 'height (or2 (if vp (text->int (text-of (or2 (third vp) "900"))) nil) 900)
+                             'selector nil 'full #f 'theme nil 'wait-ms 0 'timeout-ms 30000 'file (shot-file ctx (if (the "path") (second (the "path")) nil))
+                             'shot (nil? (the "noshot")) 'plain #f 'record (some? (the "record")) 'slow (if (the "slow") (or2 (text->int (text-of (or2 (second (the "slow")) "4"))) 4) nil))))))))
+(grant "browser" 'all)
+
+; One page, driven as a state machine over the pipe: its own browser context
+; (cookies and storage gone when it closes), the set-up commands, the load,
+; the steps, the title, the picture, and the context's end. o holds the
+; viewport, theme, waits, picture options and file.
 (def *bst* nil)
 (def bst-set (fn (call st) (def *bst* (assoc *bst* call st))))
-(def browser-advance (fn (call url vp steps shot file deadline)
+(def bst-send (fn (call st phase method params session)
+  (bst-set call (fields st (list 'phase phase 'id (cdp-send method params session)))) nil))
+(def browser-run (fn (ctx url steps o)
+  (if (nil? (cdp-ready)) (fail no-chrome)
+  (if (if (get-or o 'record #f) (not (can-encode?)) #f) (fail "Recording needs ffmpeg: install it, or run without (\"record\").")
+      (let ((call (get ctx 'call)) (deadline (+ (clock/ms) (* (max2 30000 (get o 'timeout-ms)) (+ 4 (count steps))) (get o 'wait-ms))))
+        (def *bst* (or2 *bst* (dict)))
+        (bst-send call (dict 'i 0 'lines nil 'errors nil 'failed #f 'o o 'steps steps 'url url) 'context "Target.createBrowserContext" (dict "disposeOnDetach" #t) nil)
+        (pending (dict 'handle (get *cdp* 'h) 'keep #t
+                       'poll (fn () (cdp-pump) (browser-advance call deadline)))))))))
+(def driven-own-page? (fn (url) (if *url* (if (= url *url*) #t (if (starts-with? url (cat *url* "/")) #t (starts-with? url (cat *url* "?")))) #f)))
+(def browser-setup (fn (st)
+  (let ((o (get st 'o)))
+    (flatten1 (list
+            (list (list "Emulation.setDeviceMetricsOverride" (dict "width" (get o 'width) "height" (get o 'height) "deviceScaleFactor" 1 "mobile" #f))
+                  (list "Runtime.enable" (dict)) (list "Log.enable" (dict)) (list "Page.enable" (dict)))
+            (if (get-or o 'slow nil) (list (list "Emulation.setCPUThrottlingRate" (dict "rate" (max2 1 (get o 'slow))))) nil)
+            (if (get-or o 'record #f) (list (list "Page.startScreencast" (dict "format" "jpeg" "quality" 80 "maxWidth" (get o 'width) "maxHeight" (get o 'height) "everyNthFrame" 1))) nil)
+            (if (nil? (get o 'theme)) nil
+                (append (list (list "Emulation.setEmulatedMedia" (dict "features" (list (dict "name" "prefers-color-scheme" "value" (get o 'theme))))))
+                        (if (driven-own-page? (get st 'url))
+                            (list (list "Page.addScriptToEvaluateOnNewDocument" (dict "source" (str (list "localStorage.setItem('ultimate.theme', '" (get o 'theme) "')")))))
+                            nil))))))))
+(def browser-eval (fn (call st phase js) (bst-send call st phase "Runtime.evaluate" (eval-params js) (get st 'session))))
+; The waits built into the page scripts are 30 s; timeoutMs replaces them.
+(def timed-js (fn (st js)
+  (let ((ms (get (get st 'o) 'timeout-ms)))
+    (if (= ms 30000) js
+        (text/replace-all (text/replace-all (text/replace-all js "30000" (int->text ms)) "after 30 s" (str (list "after " ms " ms"))) "in 30 s" (str (list "in " ms " ms")))))))
+; the picture's rectangle in page coordinates, whole pixels: "x,y,w,h"
+(def clip-js (fn (o)
+  (if (get o 'selector)
+      (str (list "(async () => { " js-wait-el " const el = await $w(" (json-quote (get o 'selector)) "); const r = el.getBoundingClientRect(); return [Math.floor(r.left + scrollX), Math.floor(r.top + scrollY), Math.max(1, Math.ceil(r.width)), Math.max(1, Math.ceil(r.height))].join(','); })()"))
+      "(() => { const d = document.documentElement, b = document.body; return [0, 0, Math.max(d.scrollWidth, innerWidth), Math.min(16000, Math.max(d.scrollHeight, b ? b.scrollHeight : 0, innerHeight))].join(','); })()")))
+(def browser-shoot (fn (call st rect)
+  (bst-send call st 'shot "Page.captureScreenshot"
+            (if (nil? rect) (dict "format" "png")
+                (let ((n (map-list text->int (text/split rect ","))))
+                  (dict "format" "png" "captureBeyondViewport" #t "clip" (dict "x" (car n) "y" (second n) "width" (third n) "height" (fourth n) "scale" 1))))
+            (get st 'session))))
+(def add-line (fn (st line) (assoc st 'lines (append (get st 'lines) (list line)))))
+(def browser-advance (fn (call deadline)
   (let ((st (get *bst* call)))
+    (if (= (get st 'phase) 'encode)
+        (if (get-or st 'encoded nil) (browser-result call (add-line st (get st 'encoded)))
+            (if (< (get st 'encode-by) (clock/ms)) (browser-result call (add-line st "The recording took too long to make.")) nil))
     (let ((line (cdp-take (get st 'id))) (phase (get st 'phase)))
-      (if (nil? line)
-          (if (< deadline (clock/ms)) (begin (def *bst* (dissoc *bst* call)) (fail (str (list "browser: timed out in " (symbol->text phase) (browser-report st))))) nil)
-          (let ((j (if (= phase 'shot) nil (json-or-nil line))))
-            (if (= phase 'create)
-                (let ((target (get (get j "result") "targetId")))
-                  (bst-set call (fields st (list 'target target 'phase 'attach 'id (cdp-send "Target.attachToTarget" (dict "targetId" target "flatten" #t) nil)))) nil)
-            (if (= phase 'attach)
-                (let ((s (get (get j "result") "sessionId")))
-                  (bst-set call (fields st (list 'session s 'phase 'viewport
-                                                 'id (cdp-send "Emulation.setDeviceMetricsOverride"
-                                                               (dict "width" (or2 (if vp (text->int (text-of (second vp))) nil) 1440) "height" (or2 (if vp (text->int (text-of (or2 (third vp) "900"))) nil) 900)
-                                                                     "deviceScaleFactor" 1 "mobile" (if vp (< (or2 (text->int (text-of (second vp))) 1440) 768) #f))
-                                                               s)))) nil)
-            (if (= phase 'viewport)
-                (begin (bst-set call (fields st (list 'phase 'navigate 'id (cdp-send "Page.navigate" (dict "url" url) (get st 'session))))) nil)
-            (if (= phase 'navigate)
-                (if (get-or (get-or j "result" (dict)) "errorText" nil)
-                    (browser-finish call (fields st (list 'failed #t 'lines (list (cat "Loading failed: " (get (get j "result") "errorText"))))) shot file)
-                    (begin (bst-set call (fields st (list 'phase 'load 'id (cdp-send "Runtime.evaluate" (eval-params js-loaded) (get st 'session))))) nil))
-            (if (if (= phase 'load) #t (= phase 'step))
-                (let ((o (eval-outcome line)))
-                  (let ((st2 (if (= phase 'load)
-                                 (fields st (list 'lines (list (cat "Loaded: " (second o))) 'failed (not (car o))))
-                                 (fields st (list 'lines (append (get st 'lines) (list (str (list "Step " (+ (get st 'i) 1) ": " (if (car o) "✓ " "✗ ") (text-of (car (nth steps (get st 'i)))) " → " (clip (second o) 2000)))))
-                                                  'failed (not (car o)) 'i (+ (get st 'i) 1))))))
-                    (if (if (get st2 'failed) #f (< (get st2 'i) (count steps)))
-                        (begin (bst-set call (fields st2 (list 'phase 'step 'id (cdp-send "Runtime.evaluate" (eval-params (step-js (nth steps (get st2 'i)))) (get st 'session))))) nil)
-                        (browser-finish call st2 shot file))))
-            (if (= phase 'shot)
-                (let ((at (text/find line "\"data\":\"" 0)))
-                  (if at
-                      (let ((end (text/find line "\"" (+ at 8))))
-                        (proc/run (list "sh" "-c" (cat "base64 -d > " (sh-quote file))) nil (text-slice line (+ at 8) end) 30000))
-                      nil)
-                  (browser-close call (assoc st 'lines (append (get st 'lines) (list (if (some? (fs/size file)) (str (list "Screenshot: " file " (" (kilo (fs/size file)) "B), in the reel of your next question.")) "No screenshot."))))))
-            (if (= phase 'close)
-                (begin (def *bst* (dissoc *bst* call))
-                       (list (browser-report st) (get st 'failed)))
-                nil)))))))))))))
-(def browser-report (fn (st) (unlines (get st 'lines))))
-(def browser-finish (fn (call st shot file)
-  (if shot
-      (begin (bst-set call (fields st (list 'phase 'shot 'id (cdp-send "Page.captureScreenshot" (dict "format" "png") (get st 'session))))) nil)
-      (browser-close call st))))
+      (if (some? line) (browser-answer call st phase line (if (= phase 'shot) (dict) (or2 (json-or-nil line) (dict))))
+      (if (< deadline (clock/ms)) (browser-give-up call st phase)
+      (if (not (cdp-gone?)) nil
+          (begin (browser-forget call st)
+                 (fail "The browser closed before the page was done; call again for a fresh one."))))))))))
+(def browser-answer (fn (call st phase line j)
+  (let ((o (get st 'o)) (result (or2 (get-or j "result" nil) (dict))))
+    (if (if (has-key? j "error") (not (member? phase '(close setup))) #f)
+        (let ((st2 (assoc (add-line st (str (list "The browser refused " (symbol->text phase) ": " (text-of (get-or (get j "error") "message" "error"))))) 'failed #t)))
+          (if (get st 'context) (browser-close call st2) (begin (browser-forget call st) (fail (browser-report st2)))))
+    (if (= phase 'context)
+        (bst-send call (assoc st 'context (get result "browserContextId")) 'create "Target.createTarget" (dict "url" "about:blank" "browserContextId" (get result "browserContextId")) nil)
+    (if (= phase 'create) (bst-send call st 'attach "Target.attachToTarget" (dict "targetId" (get result "targetId") "flatten" #t) nil)
+    (if (= phase 'attach) (let ((st2 (assoc st 'session (get result "sessionId")))) (browser-next-setup call st2 (browser-setup st2)))
+    (if (= phase 'setup) (browser-next-setup call st (get st 'todo))
+    (if (= phase 'navigate)
+        (if (get-or result "errorText" nil)
+            (browser-close call (assoc (add-line st (cat "Loading failed: " (get result "errorText"))) 'failed #t))
+            (browser-eval call st 'load (timed-js st js-loaded)))
+    (if (= phase 'title) (browser-title call (assoc st 'title (second (eval-outcome line))) o)
+    (if (= phase 'shot) (browser-close call (browser-save-shot st line))
+    (if (= phase 'close) (browser-done call st)
+        (browser-evaluated call st phase o (eval-outcome line))))))))))))))
+; after a load, wait, step or clip script: out is (ok? text)
+(def browser-evaluated (fn (call st phase o out)
+  (if (= phase 'load)
+      (if (not (car out)) (browser-after-load call (assoc (add-line st (second out)) 'failed #t))
+          (let ((st2 (if (get o 'plain) st (add-line st (cat "Loaded: " (second out))))))
+            (if (< 0 (get o 'wait-ms)) (browser-eval call st2 'waited (str (list "new Promise((r) => setTimeout(r, " (get o 'wait-ms) "))")))
+                (browser-after-load call st2))))
+  (if (= phase 'step)
+      (browser-after-load call
+        (fields (add-line st (str (list "Step " (+ (get st 'i) 1) ": " (if (car out) "✓ " "✗ ") (text-of (car (nth (get st 'steps) (get st 'i)))) " → " (clip (second out) 2000))))
+                (list 'failed (not (car out)) 'i (+ (get st 'i) 1))))
+  (if (= phase 'clip)
+      (if (car out) (browser-shoot call st (second out)) (browser-close call (assoc (add-line st (second out)) 'failed #t)))
+      (browser-after-load call st))))))
+(def browser-title (fn (call st o)
+  (if (not (get o 'shot)) (browser-close call st)
+      (if (if (get o 'selector) #t (get o 'full)) (browser-eval call st 'clip (timed-js st (clip-js o)))
+          (browser-shoot call st nil)))))
+(def browser-next-setup (fn (call st todo)
+  (if (empty? todo) (bst-send call st 'navigate "Page.navigate" (dict "url" (get st 'url)) (get st 'session))
+      (bst-send call (assoc st 'todo (cdr todo)) 'setup (car (car todo)) (second (car todo)) (get st 'session)))))
+(def browser-after-load (fn (call st)
+  (if (if (get st 'failed) #f (< (get st 'i) (count (get st 'steps))))
+      (browser-eval call st 'step (step-js (nth (get st 'steps) (get st 'i))))
+      (browser-eval call st 'title "document.title"))))
+(def browser-save-shot (fn (st line)
+  (let ((at (text/find line "\"data\":\"" 0)) (o (get st 'o)))
+    (let ((file (get o 'file)))
+      (if at
+          (proc/run (list "sh" "-c" (str (list "mkdir -p \"$(dirname " (sh-quote file) ")\" && base64 -d > " (sh-quote file)))) nil (text-slice line (+ at 8) (text/find line "\"" (+ at 8))) 30000)
+          nil)
+      (if (nil? (fs/size file)) (add-line st "No screenshot.")
+          (let ((kept (keep-image file)) (saved (str (list file " (" (kilo (fs/size file)) "B)"))))
+            (fold add-line (assoc st 'image (get kept 'name))
+                  (filter (fn (l) (not (= l "")))
+                          (list (if (get o 'plain) (str (list "Title: " (get st 'title) "\nPNG: " saved)) (cat "Screenshot: " saved))
+                                (get kept 'note)
+                                (if (get kept 'error) (str (list "The image is not shown here: " (get kept 'error) ".")) ""))))))))))
 (def browser-close (fn (call st)
-  (bst-set call (fields st (list 'phase 'close 'id (cdp-send "Target.closeTarget" (dict "targetId" (get st 'target)) nil))))
-  nil))
-(grant "browser" 'all)
+  (bst-send call (assoc st 'errors (get-or *page-errors* (or2 (get st 'session) "") nil)) 'close "Target.disposeBrowserContext" (dict "browserContextId" (get st 'context)) nil)))
+(def browser-forget (fn (call st)
+  (def *casts* (dissoc *casts* (or2 (get st 'session) "")))
+  (def *page-errors* (dissoc *page-errors* (or2 (get st 'session) "")))
+  (def *bst* (dissoc *bst* call))))
+(def browser-done (fn (call st)
+  (if (if (get-or (get st 'o) 'record #f) (has-key? *casts* (or2 (get st 'session) "")) #f)
+      (begin (bst-set call (fields st (list 'phase 'encode 'encode-by (+ (clock/ms) 300000)))) (encode-cast! call (get st 'session)) nil)
+      (browser-result call st))))
+(def browser-result (fn (call st)
+  (browser-forget call st)
+  (append (list (browser-report st) (get st 'failed)) (if (get st 'image) (list (list (get st 'image))) nil))))
+(def browser-give-up (fn (call st phase)
+  (if (get st 'context) (cdp-send "Target.disposeBrowserContext" (dict "browserContextId" (get st 'context)) nil) nil)
+  (browser-forget call st)
+  (fail (str (list "browser: timed out in " (symbol->text phase) "\n" (browser-report st))))))
+(def browser-report (fn (st) (unlines (append (get st 'lines) (dedupe (get st 'errors))))))

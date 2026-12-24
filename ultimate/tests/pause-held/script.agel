@@ -1,0 +1,7 @@
+("ultimate"
+ "```call\n(subagent \"scout\" \"Find the greeting.\")\n```"
+ "The scout found it."
+ "```call\n(action \"inbox\" \"add\" text \"Water the plants\" key \"plants-1\")\n(action \"inbox\" \"add\" text \"Water the plants\" key \"plants-1\")\n```"
+ "Filed."
+ "@login-error" "@login-error" "@login-error")
+("scout" "@rate-limit-then:It is in a.txt.")

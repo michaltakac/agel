@@ -1,0 +1,32 @@
+; Replies for tests/handoff.sh (the scripted provider).
+(ultimate
+  "```call
+(remember ((add \"how-tests-run\" fact \"Run the tests with sh check.sh\" \"The whole suite takes a minute.\" \"#2/1\") (add \"tone\" lesson \"Write short sentences\" \"The user corrected long prose.\")))
+(memory read \"how-tests-run\" \"nope\")
+(memory query \"how do I run a test here?\")
+(branch \"Do the thing. PROMPTWORD\" \"The thing\" #f)
+```"
+  "Started."
+  "The branch reported."
+  "```call
+(message 3 \"For later. LATERWORD\" wake #f)
+(automation create name \"when it answers\" event \"conversations.answered\" where \"conversation=3\" once #t)
+(automation create name \"bad\" event \"conversations.answered\")
+(message \"project:nowhere\" \"Hi\")
+(conclude 4)
+```"
+  "Waiting."
+  "Woken by the answer."
+  "```call\n(ask \"Which way?\" (\"Left\" \"Right\"))\n```"
+  "Dismissed then."
+  "Late answer noted."
+  "```call\n(compact)\n```"
+  "SUMMARYWORD of everything."
+  "Noted." "Noted.")
+(coordinator
+  "@saw:how-tests-run"
+  "```call\n(subagent \"scout\" \"Look.\")\n(message \"@ultimate\" \"FYIWORD\")\n```"
+  "Answer to the user."
+  "@saw:LATERWORD"
+  "Again.")
+(scout "Looked.")

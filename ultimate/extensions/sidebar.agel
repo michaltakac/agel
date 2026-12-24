@@ -1,0 +1,91 @@
+; sidebar: the sections under the work in flight, as the original's.
+; Landed: the latest 50 landings, one row per feature (its tag, ×N, the
+; commits summed, the age), five shown and "+N more". Earlier: branches that
+; landed; Concluded: the rest, 50 at a time. Hovering a branch's row opens
+; its summary history.
+(defextension "sidebar" "The sidebar's Landed, Earlier and Concluded sections and each branch's summary history." #t)
+
+; ---- landings: git is asked once per landing, then never again
+
+(def *landings* (dict))   ; submission id -> (sha base commits at)
+(def landing-git (fn (args) (with-handler (* p) "" (text/trim (git-text args *project*)))))
+(def landing-facts (fn (s)
+  (let ((id (get s 'id)))
+    (if (has-key? *landings* id) (get *landings* id)
+        ; the merge the lander made, or the submitted tip when it fast-forwarded
+        (let ((next (or2 (car (filter (fn (l) (not (= l ""))) (lines (landing-git (list "rev-list" "--topo-order" "--ancestry-path" "--reverse" (str (list (get s 'tip) ".." (get s 'target)))))))) "")))
+          (let ((parents (if (= next "") nil (text/split (landing-git (list "log" "-1" "--format=%P" next)) " "))))
+            (let ((merged (if (= (count parents) 2) (= (second parents) (get s 'tip)) #f)))
+              (let ((sha (if merged next (get s 'tip))) (base (if merged (car parents) (landing-base s))))
+                (let ((at (text->int (landing-git (list "log" "-1" "--format=%ct" sha)))))
+                  (let ((v (list sha base (or2 (text->int (landing-git (list "rev-list" "--count" "--no-merges" (str (list base ".." sha))))) 1) (if at (* 1000 at) nil))))
+                    (def *landings* (assoc *landings* id v))
+                    v))))))))))
+; What a fast-forwarded tip started from: the landing before it when the tip
+; holds that one, else the commit its branch was made from.
+(def landing-base (fn (s)
+  (let ((before (filter (fn (x) (< (landing-number x) (landing-number s))) (landed-subs-in-order))))
+    (let ((prev (if (empty? before) nil (car (landing-facts (last before))))))
+      (if (if prev (if (= prev (get s 'tip)) #f (= 0 (get (proc/run (list "git" "merge-base" "--is-ancestor" prev (get s 'tip)) *project* nil 5000) 'code))) #f) prev
+          (or2 (get (or2 (conv-field (get s 'conv) 'workspace) (dict)) 'base) (get s 'tip)))))))
+(def landing-number (fn (s) (or2 (text->int (last (text/split (text-of (get s 'id)) "-"))) 0)))
+; ((label feature landings) ...), newest first; a landing is its submission
+(def landing-groups (fn ()
+  (let ((subs (take (reverse (landed-subs-in-order)) 50)))
+    (reverse (fold (fn (acc s) (let ((c (get s 'conv)))
+                                 (let ((label (or2 (conv-field c 'sum-feature) (conv-title c))))
+                                   (if (any? (fn (g) (= (car g) label)) acc) (map-list (fn (g) (if (= (car g) label) (list (car g) (second g) (append (third g) (list s))) g)) acc)
+                                       (cons (list label (conv-field c 'sum-feature) (list s)) acc)))))
+                   nil subs)))))
+(def landed-subs-in-order (fn () (sort-by landing-number (landed-subs))))
+(def landed-row (fn (g)
+  (let ((s (car (third g))) (n (count (third g))))
+    (let ((facts (map-list landing-facts (third g))))
+      (let ((commits (sum (map-list third facts))) (latest (car facts)))
+        (str (list "<a" (nav-attrs (get s 'conv)) " data-landed=\"" (cut (car latest) 7) "\"" (attr "title" (unlines (map-list (fn (i) (str (list (cut (car (nth facts i)) 7) " " (conv-title (get (nth (third g) i) 'conv))))) (range 0 n)))) " class=\"mx-2 flex h-7 min-w-0 items-center gap-1.5 rounded-md pr-2 pl-2.5 font-mono text-[10px] text-muted-foreground hover:bg-sidebar-accent/50\">"
+                   "<span class=\"flex min-w-0 flex-1 items-center gap-1.5\">" (if (second g) (feature-tag (second g)) (str (list "<span class=\"truncate font-sans text-[11.5px] text-foreground/80\">" (e (car g)) "</span>")))
+                   (if (< 1 n) (say (list "<span class=\"shrink-0 text-muted-foreground/70\">×" n "</span>")) "") "</span>"
+                   "<span class=\"shrink-0 text-muted-foreground/80\">" commits (if (= commits 1) " commit" " commits") "</span>"
+                   (if (fourth latest) (str (list "<span class=\"w-7 shrink-0 text-right text-muted-foreground/60\">" (ago (fourth latest)) "</span>")) "") "</a>")))))))
+(def more-button (fn (key label) (str (list "<button type=\"button\" data-post=\"/api/sidebar-more\" data-arg-key=\"" key "\" class=\"mx-2 flex h-6 items-center rounded-md px-2.5 font-mono text-[10px] text-muted-foreground hover:text-foreground\">" label "</button>"))))
+(def side-more (fn (page key) (get-or (or2 (get page 'side-more) (dict)) key 0)))
+(defaction "sidebar-more" (fn (body page) (let ((key (text-of (arg body "key")))) (set-page page 'side-more (assoc (or2 (get page 'side-more) (dict)) key (if (= key "landed") (- 1 (side-more page key)) (+ 1 (side-more page key))))))))
+(def side-landed (fn (page)
+  (let ((groups (landing-groups)) (all (= (side-more page "landed") 1)))
+    (if (empty? groups) ""
+        (side-section-of "Landed" (count groups)
+                         (append (map-list landed-row (if all groups (take groups 5)))
+                                 (if (< 5 (count groups)) (list (more-button "landed" (if all "show fewer" (say (list "+" (- (count groups) 5) " more"))))) nil)) #t)))))
+(def side-section-of (fn (title n items open) (text/replace-all (side-section title items open) (say (list "text-muted-foreground\">" (count items) "</span></summary>")) (say (list "text-muted-foreground\">" n "</span></summary>")))))
+(def side-past (fn (page)
+  (let ((landed (map-list (fn (s) (get s 'conv)) (landed-subs))) (old (reverse (filter (fn (c) (member? (conv-field c 'status) '(concluded landed))) (branches)))))
+    (let ((part (fn (key title ids)
+                  (let ((n (* 50 (+ 1 (side-more page key)))))
+                    (if (empty? ids) ""
+                        (side-section-of title (count ids) (append (map-list (fn (c) (side-item c page)) (take ids n)) (if (< n (count ids)) (list (more-button key (say (list "+" (min2 50 (- (count ids) n)) " more")))) nil)) #f))))))
+      (cat (part "earlier" "Earlier" (filter (fn (c) (member? c landed)) old)) (part "concluded" "Concluded" (filter (fn (c) (not (member? c landed))) old)))))))
+
+; ---- a branch's summary history, on hover
+
+(def summary-history-html (fn (c)
+  (let ((h (or2 (conv-field c 'sum-log) nil)))
+    (if (empty? h) ""
+        (str (list "<template data-summaries=\"" c "\"><div class=\"section-label\">" (e (conv-title c)) "</div><ol>"
+                   (str (map-list (fn (x) (str (list "<li><time>" (if (car x) (ago (car x)) "") "</time><p>" (e (second x)) "</p></li>"))) (take (reverse h) 12))) "</ol></template>"))))))
+(defcss ".summary-pop{position:fixed;z-index:35;width:20rem;max-width:calc(100vw - 16px);max-height:60vh;overflow:auto;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--popover);box-shadow:0 10px 30px rgb(0 0 0/.3);font-size:12.5px}
+.summary-pop ol{margin:6px 0 0;padding:0;list-style:none}.summary-pop li{padding:5px 0;border-top:1px solid var(--border)}.summary-pop li p{margin:2px 0 0}.summary-pop time{font:10.5px var(--font-mono);color:var(--muted-foreground)}")
+(defclient "(() => {
+  let pop = null, row = null, timer = 0;
+  const close = () => { clearTimeout(timer); pop?.remove(); pop = null; row = null; };
+  document.addEventListener('pointerover', (e) => {
+    if (e.pointerType === 'touch' || pop?.contains(e.target)) return;
+    const r = e.target.closest?.('[data-flight-row]'); if (r === row) return;
+    close(); const t = r?.querySelector('template[data-summaries]'); if (!t) return;
+    row = r; timer = setTimeout(() => {
+      if (!r.isConnected || r.querySelector('details[open]')) return;
+      pop = document.createElement('div'); pop.className = 'summary-pop'; pop.append(t.content.cloneNode(true)); document.body.append(pop);
+      const b = r.getBoundingClientRect(); pop.style.left = Math.min(b.right + 6, innerWidth - pop.offsetWidth - 8) + 'px'; pop.style.top = Math.max(8, Math.min(b.top, innerHeight - pop.offsetHeight - 8)) + 'px';
+    }, 500);
+  });
+  document.addEventListener('pointerdown', close); document.addEventListener('keydown', close);
+})();")

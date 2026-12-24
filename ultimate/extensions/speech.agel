@@ -1,0 +1,122 @@
+; speech: one place where voice providers register, and one chosen voice that
+; everything speaks through (the original's speech extension).
+;
+; A provider is an extension that calls (defvoice (dict
+;   'id "my-voice"            unique; also the start of its voice names
+;   'label "My voice"
+;   'voices '(("default" "default"))   (id label) each, the first its default
+;   'ready (fn () #t)         #t when it can speak now, else why not
+;   'start (fn (text voice dir) (list argv stdin))   the process that speaks,
+;                             run in dir, an empty folder of its own
+;   'audio (fn (out err code) (list mime base64))    its answer, or a signal
+;   'local #t)))              text never leaves this machine
+; A local program that writes audio to its standard output needs only
+;   (dict 'id … 'voices … 'command (fn (text voice) (list "my-tts" "--wav" text)) 'mime "audio/wav" 'local #t)
+; Built in: OpenAI and Gemini (read-aloud.agel). An extension turned off
+; takes its voices with it.
+;
+; The chosen voice is the choice "speech-voice" (a provider's id, or
+; "system", the browser's own speech). (speak! text voice done) speaks on the
+; server with no page open: done gets {mime data voice} or nil and the reason.
+; A missing provider, voice or key fails with that reason; the text never
+; goes to another provider instead.
+(defextension "speech" "Voice providers register here; everything speaks through the one voice you chose." #t)
+
+(def *voices* nil)   ; (extension provider), in registration order
+(def defvoice (fn (p)
+  (if (= (get p 'id) "system") (signal 'speech/refused "\"system\" is the browser voice; pick another id") nil)
+  (if (any? (fn (x) (if (= (get (second x) 'id) (get p 'id)) (not (= (car x) *current-ext*)) #f)) *voices*)
+      (signal 'speech/refused (str (list "Voice provider " (get p 'id) " is already registered: give it another id, or disable the extension that registered it"))) nil)
+  (def *voices* (append (filter (fn (x) (not (= (get (second x) 'id) (get p 'id)))) *voices*)
+                        (list (owned (if (has-key? p 'command) (command-voice p) p)))))))
+(def command-voice (fn (p)
+  (fields p (list 'start (fn (text voice dir)
+                           (list (append (list "sh" "-c" "\"$@\" > audio.bin 2> err.txt; code=$?; if [ $code = 0 ]; then base64 < audio.bin | tr -d '\\n'; else cut -c1-300 err.txt >&2; exit $code; fi" "voice")
+                                         ((get p 'command) text voice)) nil))
+                  'audio (fn (out err code)
+                           (if (if (= code 0) (not (= (text/trim out) "")) #f) (list (get-or p 'mime "audio/wav") (text/trim out))
+                               (signal 'speech/failed (str (list (get p 'label) " did not speak it: " (cut (text/trim (cat out err)) 300))))))))))
+(def voice-providers (fn () (live-fns *voices*)))
+(def voice-provider (fn (id) (find-first (fn (p) (= (get p 'id) id)) (voice-providers))))
+(def voice-ready (fn (p) (with-handler (* e) (get e 'message) (if (has-key? p 'ready) ((get p 'ready)) #t))))
+
+; A voice as {provider voice}: "provider:voice", a provider's id (its chosen
+; or first voice), or one of the built-in providers' bare names ("cedar").
+(def provider-voice (fn (p) (choice (cat (cat "speech-" (get p 'id)) "-voice") (car (car (get p 'voices))))))
+(def voice-ref (fn (v)
+  (let ((parts (split-once v ":")))
+    (if (second parts) (dict 'provider (car parts) 'voice (second parts))
+        (let ((p (voice-provider v)))
+          (if p (dict 'provider v 'voice (provider-voice p))
+              (let ((owner (find-first (fn (p) (any? (fn (x) (= (car x) v)) (get p 'voices))) (voice-providers))))
+                (if owner (dict 'provider (get owner 'id) 'voice v) (dict 'provider v 'voice nil)))))))))
+(def voice-problem (fn (ref)
+  (let ((id (get ref 'provider)))
+    (if (= id "system") "The system voice plays only in a browser; choose or pass a server voice."
+        (let ((p (voice-provider id)))
+          (if (nil? p) (if (nil? (get ref 'voice)) (cat "Unknown voice: " id) (str (list "Voice provider " id " is not installed or is off.")))
+          (if (not (any? (fn (x) (= (car x) (get ref 'voice))) (get p 'voices))) (str (list (get p 'label) " has no voice " (text-of (get ref 'voice)) "."))
+              (let ((r (voice-ready p))) (if (= r #t) nil r)))))))))
+
+; ---- speaking: one job per line -> (state value started handle done)
+
+(def *speaks* (dict))
+(def *speak-next* 0)
+(def speak-dir (fn (id) (path-join *home* (say (list "speech/s-" id)))))
+(def speak-done! (fn (id state value)
+  (let ((t (get *speaks* id)))
+    (if (if t (= (car t) 'running) #f)
+        (begin (def *speaks* (assoc *speaks* id (list state value (third t) nil nil)))
+               (fs/remove (speak-dir id))
+               (if (fifth t) ((fifth t) (if (= state 'done) value nil) (if (= state 'done) nil value)) nil))
+        nil))))
+(def start-speak! (fn (text ref done)
+  (def *speak-next* (+ *speak-next* 1))
+  (let ((id *speak-next*) (p (voice-provider (get ref 'provider))))
+    (fs/mkdir (speak-dir id))
+    (let ((run ((get p 'start) text (get ref 'voice) (speak-dir id))))
+      (let ((h (start-job (car run) (speak-dir id) (second run)
+                          (fn (out err code)
+                            (with-handler (* e) (speak-done! id 'failed (get e 'message))
+                              (let ((a ((get p 'audio) out err code)))
+                                (speak-done! id 'done (dict 'mime (car a) 'data (second a) 'voice ref))))))))
+        (def *speaks* (assoc *speaks* id (list 'running nil (clock/epoch-ms) h done)))
+        id)))))
+(def speak! (fn (text voice done)
+  (let ((ref (voice-ref (or2 voice (speech-voice)))))
+    (let ((why (voice-problem ref))) (if why (done nil why) (start-speak! (cut text 4000) ref done))))))
+
+(on 'tick (fn (now)
+  (each (fn (id) (let ((t (get *speaks* id)))
+                   (if (if (= (car t) 'running) (< 45000 (- now (third t))) #f)
+                       (begin (if (fourth t) (proc/kill (fourth t)) nil) (speak-done! id 'failed "No audio in 45 s."))
+                       (if (if (not (= (car t) 'running)) (< 120000 (- now (third t))) #f) (def *speaks* (dissoc *speaks* id)) nil))))
+        (map-keys *speaks*))))
+
+; ---- for the page: PCM as {pcm rate}, anything else as {audio mime}
+
+(def speak-answer (fn (a)
+  (if (starts-with? (get a 'mime) "audio/l16") (dict "pcm" (get a 'data) "rate" (or2 (text->int (or2 (second (split-once (get a 'mime) "rate=")) "24000")) 24000))
+      (dict "audio" (get a 'data) "mime" (get a 'mime)))))
+(defroute "/api/speak" (fn (request)
+  (let ((id (text->int (text-of (get-or (get request 'query) "id" "0")))))
+    (let ((t (get *speaks* id)))
+      (if (nil? t) (json-response 404 (dict "error" "No such sentence."))
+          (if (= (car t) 'running) (json-response 200 (dict "pending" #t))
+              (if (= (car t) 'done) (begin (def *speaks* (dissoc *speaks* id)) (json-response 200 (speak-answer (second t))))
+                  (json-response 200 (dict "error" (second t))))))))))
+(defpostroute "/api/speak" (fn (request)
+  (let ((b (with-handler (* p) nil (json-parse (get request 'body)))))
+    (if (not (= (type-of b) 'map)) (json-response 400 (dict "error" "Send {text, voice}."))
+        (let ((text (text/trim (text-of (get-or b "text" "")))) (ref (voice-ref (text-of (get-or b "voice" "")))))
+          (if (= text "") (json-response 400 (dict "error" "Nothing to speak."))
+              (let ((why (voice-problem ref)))
+                (if why (json-response 400 (dict "error" why))
+                    (json-response 200 (dict "id" (start-speak! (cut text 2000) ref nil)))))))))))
+; every provider as the picker needs it
+(def voices-json (fn ()
+  (map-list (fn (p) (let ((r (voice-ready p)))
+                      (fields (dict "id" (get p 'id) "label" (get p 'label) "voices" (map-list (fn (v) (dict "id" (car v) "label" (or2 (second v) (car v)))) (get p 'voices))
+                                    "voice" (provider-voice p) "ready" (= r #t) "local" (= (get-or p 'local #f) #t))
+                              (if (= r #t) nil (list "why" r)))))
+            (voice-providers))))

@@ -37,6 +37,7 @@ name = "agel-host"
 version = "0.2.97"
 dependencies = [
  "agel-core",
+ "agel-words",
 ]
 
 [[package]]
@@ -111,6 +112,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "agel-store"
+version = "0.2.97"
+
+[[package]]
 name = "agel-supervisor"
 version = "0.2.97"
 dependencies = [
@@ -134,6 +139,13 @@ version = "0.2.97"
 dependencies = [
  "agel-core",
  "agel-integrity",
+]
+
+[[package]]
+name = "agel-words"
+version = "0.2.97"
+dependencies = [
+ "agel-core",
 ]
 
 [[package]]

@@ -1,0 +1,112 @@
+; trace: what called what, with timings and failures, as the original's
+; call trace: tool calls, model calls, actions from the page or a script,
+; and reactors (extension hooks) that fail or take 20 ms or more.
+;
+; Work belongs to a trace: an input that arrives on its own (a person, an
+; automation) starts one, and an input made inside a call (a subagent's
+; task, a message) continues the caller's under that call. The newest 3000
+; calls are in memory and in <home>/trace.agel, which a restart reads.
+; Codemode reads them with (trace opts) and (trace-tree id).
+(defextension "trace" "Records tool, model, action and reactor calls with timings, for codemode's trace." #t)
+
+; a call: (id parent trace at ms caller callee kind name ok error args conversation entry)
+(def *trace-calls* nil)     ; newest first
+(def *trace-count* 0)
+(def *trace-unsaved* nil)
+(def *trace-open* (dict))   ; tool call id, or m<conv> for a model call -> (id start-ms at args)
+(def *trace-of* (dict))     ; conv -> (trace parent)
+(def *trace-stack* nil)     ; ((trace id) ...) of the calls running now
+(def *trace-next* 0)
+(def trace-id! (fn () (def *trace-next* (+ *trace-next* 1)) (str (list (hex-of (clock/epoch-ms) 11) "." *trace-next*))))
+(def trace-file (fn () (path-join *home* "trace.agel")))
+(def trace-push! (fn (row)
+  (def *trace-calls* (cons row *trace-calls*))
+  (def *trace-count* (+ *trace-count* 1))
+  (def *trace-unsaved* (cons row *trace-unsaved*))
+  (if (< 4000 *trace-count*) (begin (def *trace-calls* (take *trace-calls* 3000)) (def *trace-count* 3000)) nil)))
+(def conv-trace (fn (c) (or2 (get *trace-of* c) (list (say (list "c" c)) nil))))
+(def trace-agent (fn (c) (say (list (agent-label (conv-field c 'agent)) " #" c))))
+
+(on 'input (fn (c)
+  (def *trace-of* (assoc *trace-of* c
+    (if (empty? *trace-stack*) (list (trace-id!) nil) (list (car (car *trace-stack*)) (second (car *trace-stack*))))))))
+
+(on 'tool-start (fn (x)
+  (let ((c (car x)) (id (trace-id!)))
+    (def *trace-open* (assoc *trace-open* (second x) (list id (clock/ms) (clock/epoch-ms))))
+    ; a synchronous part of the call may make inputs; the next step clears it
+    (def *trace-stack* (list (list (car (conv-trace c)) id))))))
+(on 'tool-end (fn (x)
+  (let ((c (car x)) (open (get *trace-open* (second x))) (result (fourth x)))
+    (def *trace-stack* nil)
+    (def *trace-open* (dissoc *trace-open* (second x)))
+    (if (nil? open) nil
+        (let ((t (conv-trace c)) (en (find-first (fn (e) (= (entry-role e) 'assistant)) (conv-field c 'entries))))
+          (let ((call (if en (find-first (fn (k) (= (car k) (second x))) (second (entry-payload en))) nil)))
+            (trace-push! (list (car open) (second t) (car t) (third open) (- (clock/ms) (second open)) (trace-agent c) (third x) "tool" (third x)
+                               (not (second result)) (if (second result) (cut (text-of (car result)) 300) nil)
+                               (if call (cut (agel/print (cdr (second call))) 300) nil) c (if en (entry-id en) nil)))))))))
+(on 'model-start (fn (c)
+  (def *trace-stack* nil)
+  (def *trace-open* (assoc *trace-open* (say (list "m" c)) (list (trace-id!) (clock/ms) (clock/epoch-ms))))))
+(def trace-model-end (fn (c ok error entry)
+  (let ((key (say (list "m" c))))
+    (let ((open (get *trace-open* key)) (t (conv-trace c)))
+      (def *trace-open* (dissoc *trace-open* key))
+      (if open (trace-push! (list (car open) (second t) (car t) (third open) (- (clock/ms) (second open)) (trace-agent c) (str (list (conv-provider c) "/" (conv-model c))) "model" (str (list (conv-provider c) "/" (conv-model c)))
+                                  ok error nil c entry)) nil)))))
+(on 'reply (fn (ci) (trace-model-end (car ci) #t nil (second ci))))
+(on 'model-failed (fn (x) (trace-model-end (car x) #f (cut (text-of (get (second x) 'message)) 300) nil)))
+
+;; An action from a page (or a script): traced around the work it starts.
+(def traced-action (fn (name body page) (trace-around "action" "page" name (cut (text/join (map-keys body) " ") 200) nil (fn () (action name body page)))))
+(def trace-around (fn (kind caller name args c work)
+  (let ((id (trace-id!)) (start (clock/ms)) (at (clock/epoch-ms)) (before *trace-stack*))
+    (let ((trace (if (empty? before) id (car (car before)))) (parent (if (empty? before) nil (second (car before)))))
+      (def *trace-stack* (cons (list trace id) before))
+      (let ((r (with-handler (* p) (list 'failed p) (list 'done (work)))))
+        (def *trace-stack* before)
+        (let ((ok (= (car r) 'done)))
+          (if (if ok (member? name '("view" "panel" "presence" "ui-claim" "push-visible")) #f) nil
+              (trace-push! (list id parent trace at (- (clock/ms) start) caller name kind name ok (if ok nil (cut (text-of (get (second r) 'message)) 300)) args c nil)))
+          (if ok (second r) (signal (get (second r) 'kind) (get (second r) 'message)))))))))
+;; Called by fire (extend.agel) for a slow or failed hook.
+(def trace-reactor! (fn (event ext ms error)
+  (trace-push! (list (trace-id!) (if (empty? *trace-stack*) nil (second (car *trace-stack*))) (if (empty? *trace-stack*) "-" (car (car *trace-stack*)))
+                     (clock/epoch-ms) ms (text-of event) (or2 ext "core") "reactor" (str (list (or2 ext "core") " on " event)) (nil? error) error nil nil nil))))
+
+(def trace-save! (fn ()
+  (if (empty? *trace-unsaved*) nil
+      (let ((new (unlines (map-list agel/print (reverse *trace-unsaved*)))) (f (trace-file)))
+        (def *trace-unsaved* nil)
+        (if (< 2000000 (or2 (fs/size f) 0)) (fs/write f (cat (unlines (map-list agel/print (reverse *trace-calls*))) "\n"))
+            (fs/append-sync f (cat new "\n")))))))
+(def *trace-saved* 0)
+(on 'tick (fn (now) (if (< 5000 (- now *trace-saved*)) (begin (def *trace-saved* now) (trace-save!)) nil)))
+(on 'boot (fn (u)
+  (let ((old (with-handler (* p) nil (agel/read (or2 (fs/read (trace-file)) "")))))
+    (def *trace-calls* (append *trace-calls* (take (reverse old) 3000)))
+    (def *trace-count* (count *trace-calls*)))))
+
+(def trace-keys '("id" "parent" "trace" "at" "ms" "caller" "callee" "kind" "name" "ok" "error" "args" "conversation" "entry"))
+(def trace-row (fn (r) (fold (fn (m i) (let ((v (nth r i))) (if (nil? v) m (assoc m (nth trace-keys i) (if (= i 3) (iso-utc v) v))))) (dict) (range 0 14))))
+;; An ISO UTC time or epoch milliseconds, as milliseconds.
+(def when-ms (fn (v)
+  (if (nil? v) nil
+      (if (= (type-of v) 'int) v
+          (let ((n (text->int (text-of v))))
+            (if n n
+                (let ((t (or2 (text->int (text/trim (get (run-cli (list "sh" "-c" "date -j -u -f '%Y-%m-%dT%H:%M:%S' \"${1%%[.Z]*}\" +%s 2>/dev/null || date -u -d \"$1\" +%s" "sh" (text-of v)) nil nil 3000) 'out))) nil)))
+                  (if t (* t 1000) (signal 'codemode/arguments (str (list "not a time: " v)))))))))))
+;; Filtered calls, oldest first: with "since" the first `limit` after it, else the newest.
+(def trace-query (fn (q)
+  (let ((since (when-ms (get-or q "since" nil))) (until (when-ms (get-or q "until" nil))) (t (get-or q "trace" nil)) (c (get-or q "conversation" nil))
+        (limit (max2 1 (min2 1000 (or2 (get-or q "limit" nil) 100)))))
+    (let ((hits (filter (fn (r) (if (if t (= (third r) t) #t) (if (if c (= (nth r 12) c) #t) (if (if since (< since (fourth r)) #t) (if until (< (fourth r) until) #t) #f) #f) #f)) *trace-calls*)))
+      (map-list trace-row (if since (take (reverse hits) limit) (reverse (take hits limit))))))))
+(def trace-children (fn (rows id) (map-list (fn (r) (let ((kids (trace-children rows (car r)))) (if (empty? kids) (trace-row r) (assoc (trace-row r) "children" kids)))) (filter (fn (r) (= (second r) id)) rows))))
+(def trace-tree-of (fn (t)
+  (let ((rows (sort-by fourth (filter (fn (r) (= (third r) t)) *trace-calls*))))
+    (let ((ids (fold (fn (m r) (assoc m (car r) #t)) (dict) rows)))
+      (map-list (fn (r) (let ((kids (trace-children rows (car r)))) (if (empty? kids) (trace-row r) (assoc (trace-row r) "children" kids))))
+                (filter (fn (r) (if (nil? (second r)) #t (not (has-key? ids (second r))))) rows))))))

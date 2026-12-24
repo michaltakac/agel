@@ -1,0 +1,589 @@
+; system: the System surface's Agents tab and the actions agents read it
+; with, as the original's: one stream of everything the journal records, the
+; Agent Lanes timeline, and the call tree of one run.
+;
+; There is no separate call trace: a conversation's entries are its calls. A
+; model call starts at the entry before it and ends at its reply; a tool
+; call starts at the entry before it and ends at its result. A run's calls
+; share a trace, T<conversation>.<entry of the input that started it>, and
+; the tree follows subagent and branch calls into the runs they started.
+; Every record that is not a call is an event.
+;
+; Actions, through the `action` tool: stream, lanes, tree, polls.
+(defextension "system" "Agent Lanes, the event stream and call trees; agents read them as actions." #t)
+
+(def sys-quiet-ms 20000)      ; a run ends after this much quiet
+(def sys-max-lanes 40)
+(def sys-max-run-calls 200)
+(def sys-chunk-bytes 262144)
+
+; ---- calls, from a conversation's entries (newest first, kept per
+; conversation and extended when entries arrive)
+
+(def *sys-calls* (dict))
+(def sys-ref-after (fn (text lead)
+  (let ((at (text/find text lead 0)))
+    (if (nil? at) nil (text->int (sys-digits text (+ at (size lead)) (+ at (size lead))))))))
+(def sys-digits (fn (t from i) (if (if (< i (size t)) (digit? (text-byte t i)) #f) (sys-digits t from (+ i 1)) (text-slice t from i))))
+(def sys-new-call (fn (c s id kind name ok t error summary)
+  (let ((start (or2 (get s 'prev) (or2 t 0))) (end (or2 t 0)))
+    (dict 'id (cat "c" (text-of id)) 'conv c 'kind kind 'name name 'ok ok 'at start 'end end 'ms (max2 0 (- end start)) 'trace (get s 'trace) 'error error 'summary summary))))
+(def sys-push-call (fn (s call more) (fields s (append (list 'calls (cons call (get s 'calls)) 'prev (get call 'end)) more))))
+(def sys-call-step (fn (c s en)
+  (let ((id (entry-id en)) (role (entry-role en)) (p (entry-payload en)) (t (entry-time (entry-id en))))
+    (let ((s (if (if (member? role '(user report assistant)) (not (get s 'open)) #f)
+                 (fields s (list 'open #t 'trace (say (list "T" c "." id))))
+                 s)))
+      (if (member? role '(user report)) (assoc s 'prev t)
+      (if (= role 'assistant)
+          (let ((asked (second p)))
+            (sys-push-call s (fields (sys-new-call c s id 'model (sys-model-name c) #t t nil (cut (first-line (text/trim (strip-calls (car p)))) 160)) (list 'entry id 'asked (map-list car asked)))
+                           (list 'forms asked 'open (not (empty? asked)))))
+      (if (= role 'tool)
+          (let ((form (find-first (fn (f) (= (car f) (car p))) (get s 'forms))) (out (text-of (third p))) (ok (not (= (nth p 3) #t))) (name (text-of (second p))))
+            (sys-push-call s (fields (sys-new-call c s (car p) 'tool name ok t (if ok nil (cut (first-line out) 300)) (if form (cut (agel/print (cdr (second form))) 300) ""))
+                                     (list 'entry id 'callid (car p)
+                                           'to (if (member? name '("message" "subagent")) (sys-ref-after out "Sent to #") nil)
+                                           'branch (if (= name "branch") (sys-ref-after out "Started branch #") nil)))
+                           nil))
+      (if (if (= role 'system) (starts-with? (text-of (car p)) "The model failed") #f)
+          (sys-push-call s (assoc (sys-new-call c s id 'model (sys-model-name c) #f t (cut (first-line (text-of (car p))) 300) "") 'entry id) (list 'open #f))
+          s))))))))
+(def sys-model-name (fn (c) (let ((m (conv-model c))) (if (= m "") *provider* m))))
+(def sys-calls (fn (c)
+  (let ((s (get-or *sys-calls* c (dict 'last 0 'calls nil 'open #f 'prev nil 'trace nil 'forms nil))) (es (conv-field c 'entries)))
+    (if (if (empty? es) #t (= (entry-id (car es)) (get s 'last))) (get s 'calls)
+        (let ((fresh (sys-while (fn (en) (< (get s 'last) (entry-id en))) es nil)))
+          (let ((s2 (assoc (fold (fn (acc en) (sys-call-step c acc en)) s fresh) 'last (entry-id (car es)))))
+            (def *sys-calls* (assoc *sys-calls* c s2))
+            (get s2 'calls)))))))
+; The leading elements that satisfy f, reversed (tail recursive).
+(def sys-while (fn (f xs acc) (if (empty? xs) acc (if (f (car xs)) (sys-while f (cdr xs) (cons (car xs) acc)) acc))))
+(on 'opened (fn (x) (def *sys-calls* (dict))))
+
+; ---- the stream, read backwards from the journal's end
+;
+; A cursor is "<byte offset>.<next entry id>" at a line's start: the journal
+; only grows, so a page never skips or repeats a row.
+
+(def sys-read-bytes (fn (from to)
+  (get (proc/run (list "sh" "-c" "tail -c +\"$1\" \"$2\" | head -c \"$3\"" "sh" (int->text (+ from 1)) *journal* (int->text (- to from))) nil nil 10000) 'out)))
+; ((offset next-entry record) ...) oldest first, of the lines that end at `to`.
+(def sys-chunk (fn (to next bytes exact)
+  (let ((from (max2 0 (- to bytes))))
+    (let ((text (sys-read-bytes from to)) (whole (if exact #t (= from 0))))
+      (let ((nl (if whole nil (text/find text "\n" 0))))
+        (if (if whole #f (if (nil? nl) #t (= (+ nl 1) (size text)))) (sys-chunk to next (* bytes 4) exact)
+            (sys-number (cdr (reverse (lines (if nl (text-slice text (+ nl 1) (size text)) text)))) to next nil)))))))
+(def sys-number (fn (ls end next acc)
+  (if (empty? ls) acc
+      (let ((off (- end (+ 1 (size (car ls))))) (r (sys-parse (car ls))))
+        (let ((n (if (if r (member? (second r) '(entry entry-at)) #f) (- next 1) next)))
+          (sys-number (cdr ls) off n (cons (list off n r) acc)))))))
+(def sys-parse (fn (line)
+  (with-handler (* p) nil
+    (let ((r (car (agel/read line)))) (if (contains? line "(agel-map") (journal-decode r) r)))))
+
+(def sys-row (fn (item t)
+  (let ((r (third item)))
+    (if (if (nil? r) #t (< (count r) 2)) nil
+        (let ((kind (second r)) (args (drop r 2)) (id (second item)))
+          (if (member? kind '(entry entry-at)) (let ((a (if (= kind 'entry-at) (cdr args) args))) (sys-entry-row (car r) (car a) (second a) (drop a 2) id t))
+              (let ((ev (activity-event r t)))
+                (dict 'id (say (list "e" (car r))) 'source "event" 'src (third ev) 'at t 'kind "event" 'name (fourth ev) 'conv (second ev) 'ok #t 'summary (text-of (fifth ev))))))))))
+(def sys-entry-row (fn (seq c role payload id t)
+  (let ((call (if (if (member? role '(assistant tool system)) (conv-exists? c) #f) (find-first (fn (k) (= (get k 'entry) id)) (sys-calls c)) nil)))
+    (if call (fields call (list 'source "call" 'src (if (= (get call 'kind) 'model) "model" "tools") 'at t 'kind (symbol->text (get call 'kind))))
+        (dict 'id (say (list "e" seq)) 'source "event" 'src "events" 'at t 'kind "event" 'name (text-of role) 'conv c 'ok #t
+              'summary (clip (text-of (if (= role 'note) (second payload) (car payload))) 160))))))
+; Rows oldest first; a record without a time takes the last one before it.
+(def sys-timed? (fn (item) (if (third item) (= (second (third item)) 'entry-at) #f)))
+(def sys-rows (fn (items)
+  (let ((timed (find-first sys-timed? items)))
+    (reverse (second (fold (fn (acc i)
+                             (let ((t (if (sys-timed? i) (third (third i)) (car acc))))
+                               (let ((row (sys-row i t))) (list t (if row (cons (fields row (list 'off (car i) 'next (second i))) (second acc)) (second acc))))))
+                           (list (if timed (third (third timed)) 0) nil) items))))))
+(def sys-match? (fn (f row)
+  (if (if (get-or f 'conversation nil) (not (= (get row 'conv) (get f 'conversation))) #f) #f
+  (if (if (get-or f 'sources nil) (not (member? (get row 'source) (get f 'sources))) #f) #f
+  (if (if (get-or f 'kinds nil) (not (if (member? (get row 'kind) (get f 'kinds)) #t (if (= (get row 'source) "event") (member? (get row 'name) (get f 'kinds)) #f))) #f) #f
+  (if (if (get-or f 'errors #f) (get row 'ok) #f) #f
+  (if (get-or f 'text nil)
+      (contains? (lower-ascii (str (list (get row 'name) " " (get row 'summary) " " (or2 (get-or row 'error nil) "")))) (lower-ascii (get f 'text)))
+      #t)))))))
+(def sys-journal-size (fn () (or2 (fs/size *journal*) 0)))
+(def sys-cursor (fn (off next) (say (list off "." next))))
+(def sys-uncursor (fn (text name)
+  (let ((parts (text/split (text-of text) ".")))
+    (let ((off (text->int (car parts))) (next (if (= (count parts) 2) (text->int (second parts)) nil)))
+      (if (if off (some? next) #f) (list off next) (signal 'tool/arguments (say (list "Invalid " name " cursor: " (agel/print text)))))))))
+; (rows newest first, next cursor or nil)
+(def sys-before (fn (f to next limit acc)
+  (if (= to 0) (list (reverse acc) nil)
+      (let ((items (sys-chunk to next sys-chunk-bytes #f)))
+        (let ((got (fold (fn (a row) (if (sys-match? f row) (cons row a) a)) acc (reverse (sys-rows items))))
+              (off (car (car items))) (n (second (car items))))
+          (if (< limit (count got))
+              (let ((rows (take (reverse got) limit))) (let ((l (last rows))) (list rows (sys-cursor (get l 'off) (get l 'next)))))
+              (sys-before f off n limit got)))))))
+(def sys-after (fn (f from limit)
+  (let ((end (sys-journal-size)))
+    (if (< end (car from)) (signal 'tool/arguments "The after cursor is past the journal's end")
+    (if (= end (car from)) (list nil (sys-cursor end (st 'next-entry)))
+        (let ((rows (filter (fn (row) (sys-match? f row)) (sys-rows (sys-chunk end (st 'next-entry) (- end (car from)) #t)))))
+          (if (< limit (count rows))
+              (let ((next-row (nth rows limit))) (list (reverse (take rows limit)) (sys-cursor (get next-row 'off) (get next-row 'next))))
+              (list (reverse rows) (sys-cursor end (st 'next-entry))))))))))
+
+(def sys-public (fn (row)
+  (fold (fn (acc kv) (if (nil? (second kv)) acc (assoc acc (car kv) (second kv))))
+        (dict "id" (get row 'id) "source" (get row 'source) "at" (iso-utc (or2 (get row 'at) 0)) "kind" (text-of (get row 'kind)) "name" (get row 'name) "ok" (get row 'ok) "summary" (get row 'summary))
+        (list (list "conversation" (get row 'conv)) (list "trace" (get-or row 'trace nil)) (list "ms" (get-or row 'ms nil)) (list "error" (get-or row 'error nil))))))
+(def sys-text-list (fn (v name)
+  (if (nil? v) nil (if (= (type-of v) 'list) (map-list text-of v) (if (member? (type-of v) '(string symbol)) (list (text-of v)) (signal 'tool/arguments (say (list "Expected " name " to be a list of strings"))))))))
+(def sys-filter (fn (args)
+  (let ((sources (sys-text-list (get args "sources") "sources")) (c (get args "conversation")) (errors (get args "errors")))
+    (if (any? (fn (s) (not (member? s '("event" "call")))) sources) (signal 'tool/arguments "Expected sources to name \"event\" or \"call\"")
+    (if (if (nil? c) #f (not (= (type-of c) 'int))) (signal 'tool/arguments "Expected conversation to be an integer")
+        (dict 'sources sources 'kinds (sys-text-list (get args "kinds") "kinds") 'conversation c 'errors (= errors #t) 'text (if (get args "text") (text-of (get args "text")) nil)))))))
+(def sys-stream (fn (args)
+  (let ((f (sys-filter args)) (limit (or2 (get args "limit") 200)))
+    (if (if (= (type-of limit) 'int) (if (< limit 1) #t (< 500 limit)) #t) (signal 'tool/arguments "Expected limit to be an integer from 1 to 500")
+    (if (if (get args "before") (some? (get args "after")) #f) (signal 'tool/arguments "Give before or after, not both")
+    (if (get args "after")
+        (let ((r (sys-after f (sys-uncursor (get args "after") "after") limit))) (dict "rows" (map-list sys-public (car r)) "head" (second r)))
+        (let ((from (if (get args "before") (sys-uncursor (get args "before") "before") (list (sys-journal-size) (st 'next-entry)))))
+          (let ((r (sys-before f (car from) (second from) limit nil)) (head (sys-cursor (sys-journal-size) (st 'next-entry))))
+            (let ((out (dict "rows" (map-list sys-public (car r)) "head" head))) (if (second r) (assoc out "next" (second r)) out))))))))))
+
+; ---- lanes: who worked when
+
+(def sys-parent (fn (c)
+  (if (member? (conv-field c 'kind) '(standing root)) nil
+      (let ((p (or2 (conv-field c 'owner) (or2 (conv-field c 'starter) (conv-field c 'parent)))))
+        (if (if p (if (conv-exists? p) (not (= (conv-field p 'kind) 'root)) #f) #f) p nil)))))
+; What the conversation is doing now, as a call without an end. A question
+; waits on the user, so it is no work.
+(def sys-live-call (fn (c now)
+  (let ((op (get *inflight* c)))
+    (if (if (nil? op) #t (= (get op 'name) "ask")) nil
+        (let ((at (- now (- (clock/ms) (get op 'started)))) (model (= (get op 'kind) 'model)) (s (get *sys-calls* c)))
+          (dict 'id (say (list "live" c)) 'conv c 'kind (if model 'model 'tool) 'name (if model (sys-model-name c) (or2 (get op 'name) (text-of (get op 'kind)))) 'ok #t
+                'at at 'end now 'ms (- now at) 'trace (if s (get s 'trace) nil) 'summary "" 'live #t))))))
+(def sys-window-calls (fn (c since until now)
+  (let ((done (sys-while (fn (k) (< since (get k 'end))) (sys-calls c) nil)) (live (sys-live-call c now)))
+    (filter (fn (k) (< (get k 'at) until)) (map-list (fn (k) (if (= (get k 'name) "ask") (fields k (list 'at (get k 'end) 'ms 0)) k)) (if live (append done (list live)) done))))))
+(def sys-runs (fn (calls now to-now)
+  (let ((runs (fold (fn (acc k)
+                      (if (if (empty? acc) #t (< sys-quiet-ms (- (get k 'at) (get (car acc) 'end))))
+                          (cons (dict 'start (get k 'at) 'end (get k 'end) 'calls (list k)) acc)
+                          (cons (fields (car acc) (list 'end (max2 (get (car acc) 'end) (get k 'end)) 'calls (cons k (get (car acc) 'calls)))) (cdr acc))))
+                    nil calls)))
+    (reverse (map-list (fn (i) (let ((run (nth runs i)))
+                                 (let ((all (reverse (get run 'calls))))
+                                   (fields run (list 'calls (take all sys-max-run-calls) 'more (max2 0 (- (count all) sys-max-run-calls)) 'ok (all? (fn (k) (get k 'ok)) all)
+                                                     'open (if (if (= i 0) to-now #f) (if (get-or (last all) 'live #f) #t (< (- now (get run 'end)) sys-quiet-ms)) #f))))))
+                       (range 0 (count runs)))))))
+(def sys-first-time (fn (c) (let ((x (last (conv-field c 'entries)))) (if x (entry-time (entry-id x)) nil))))
+; The call that started c: its subagent call from the memo it left, the
+; branch call that named it, else the parent's last call that could have.
+(def sys-spawn (fn (c parent first-at)
+  (let ((key (find-first (fn (k) (if (= (get (st 'memos) k) c) (starts-with? (text-of k) "subagent:") #f)) (map-keys (st 'memos)))) (at (or2 (sys-first-time c) first-at)))
+    (if key (dict 'call (second (text/split key ":")) 'at at)
+        (let ((branch (find-first (fn (k) (= (get-or k 'branch nil) c)) (sys-calls parent))))
+          (if branch (dict 'call (get branch 'callid) 'at at)
+              (let ((guess (find-first (fn (k) (if (<= (get k 'at) at) (member? (get k 'name) '("subagent" "branch" "message")) #f)) (sys-calls parent))))
+                (if guess (dict 'call (get guess 'callid) 'at (get guess 'at) 'inferred #t) nil))))))))
+(def sys-lanes (fn (since until)
+  (let ((now (clock/epoch-ms)))
+    (let ((worked (sort-by (fn (l) (- 0 (get l 'recent)))
+                           (filter some? (map-list (fn (c) (if (= (conv-field c 'kind) 'root) nil
+                                                               (let ((calls (sys-window-calls c since until now)))
+                                                                 (if (empty? calls) nil (dict 'conv c 'recent (fold (fn (m k) (max2 m (get k 'end))) 0 calls) 'runs (sys-runs calls now (<= now until)))))))
+                                                   (conv-ids))))))
+      (let ((listed (sys-pick worked worked nil 0)))
+        (let ((ids (map-list (fn (l) (get l 'conv)) listed)))
+          (dict 'now now 'more (- (count worked) (count (filter (fn (l) (not (empty? (get l 'runs)))) listed)))
+                'lanes (map-list (fn (l) (let ((p (sys-parent (get l 'conv))))
+                                           (if (if p (member? p ids) #f)
+                                               (fields l (list 'parent p 'spawn (sys-spawn (get l 'conv) p (if (empty? (get l 'runs)) now (get (car (get l 'runs)) 'start)))))
+                                               l)))
+                                 listed)
+                'links (sort-by (fn (x) (get x 'at))
+                                (flatten1 (map-list (fn (l) (filter some? (map-list (fn (k) (let ((to (get-or k 'to nil)))
+                                                                                              (if (if to (member? to ids) #f) (dict 'from (get l 'conv) 'to to 'call (get k 'callid) 'at (get k 'end)) nil)))
+                                                                                    (sys-window-calls (get l 'conv) since until now))))
+                                                    listed))))))))))
+; At most forty lanes, each bringing its parent along (one hop up).
+(def sys-pick (fn (rest worked acc n)
+  (if (empty? rest) (reverse acc)
+      (let ((l (car rest)) (has? (fn (c) (any? (fn (x) (= (get x 'conv) c)) acc))))
+        (let ((p (sys-parent (get l 'conv))))
+          (let ((bring (if (if p (not (has? p)) #f) (or2 (find-first (fn (x) (= (get x 'conv) p)) worked) (dict 'conv p 'recent 0 'runs nil)) nil)))
+            (let ((n2 (+ n (if bring 2 1))))
+              (if (if (has? (get l 'conv)) #t (< sys-max-lanes n2)) (sys-pick (cdr rest) worked acc n)
+                  (sys-pick (cdr rest) worked (if bring (cons bring (cons l acc)) (cons l acc)) n2)))))))))
+(def sys-time-arg (fn (v name)
+  (if (nil? v) nil (if (= (type-of v) 'int) v
+      (let ((ms (sys-iso-ms (text-of v)))) (if (nil? ms) (signal 'tool/arguments (say (list "Expected " name " to be an ISO time"))) ms))))))
+; "2026-12-23T10:00:00Z" (or without seconds) in epoch milliseconds, UTC.
+(def sys-iso-ms (fn (t)
+  (if (< (size t) 16) nil
+      (let ((y (text->int (text-slice t 0 4))) (mo (text->int (text-slice t 5 7))) (d (text->int (text-slice t 8 10))) (h (text->int (text-slice t 11 13))) (mi (text->int (text-slice t 14 16)))
+            (s (if (< (size t) 19) 0 (text->int (text-slice t 17 19)))))
+        (if (any? nil? (list y mo d h mi s)) nil
+            (let ((y2 (if (< mo 3) (- y 1) y)) (m2 (if (< mo 3) (+ mo 9) (- mo 3))))
+              (let ((days (- (+ (* 365 y2) (/ y2 4) (- 0 (/ y2 100)) (/ y2 400) (/ (+ (* 153 m2) 2) 5) (- d 1)) 719468)))
+                (* 1000 (+ (* 86400 days) (* 3600 h) (* 60 mi) s)))))))))
+(def sys-lanes-public (fn (args)
+  (let ((until (or2 (sys-time-arg (get args "until") "until") (clock/epoch-ms))))
+    (let ((since (or2 (sys-time-arg (get args "since") "since") (- until 1800000))))
+      (if (<= until since) (signal 'tool/arguments "Expected since before until")
+          (let ((r (sys-lanes since until)))
+            (let ((out (dict "now" (iso-utc (get r 'now)) "lanes" (map-list sys-lane-public (get r 'lanes))
+                             "links" (map-list (fn (x) (dict "from" (get x 'from) "to" (get x 'to) "call" (text-of (get x 'call)) "at" (iso-utc (get x 'at)) "kind" "message")) (get r 'links)))))
+              (if (< 0 (get r 'more)) (assoc out "more" (get r 'more)) out))))))))
+(def sys-run-public (fn (run)
+  (let ((o (dict "start" (iso-utc (get run 'start)) "ok" (get run 'ok)
+                 "calls" (map-list (fn (k) (dict "at" (iso-utc (get k 'at)) "ms" (get k 'ms) "kind" (text-of (get k 'kind)) "name" (get k 'name) "ok" (get k 'ok) "trace" (or2 (get k 'trace) ""))) (get run 'calls)))))
+    (let ((o2 (if (get run 'open) o (assoc o "end" (iso-utc (get run 'end)))))) (if (< 0 (get run 'more)) (assoc o2 "more" (get run 'more)) o2)))))
+(def sys-lane-public (fn (l)
+  (let ((c (get l 'conv)) (sp (get-or l 'spawn nil)))
+    (let ((out (dict "conversation" c "agent" (or2 (conv-field c 'agent) "ultimate") "model" (conv-model c) "kind" (symbol->text (conv-field c 'kind)) "runs" (map-list sys-run-public (get l 'runs)))))
+      (let ((out2 (if (get-or l 'parent nil) (assoc out "parent" (get l 'parent)) out)))
+        (if sp (assoc out2 "spawn" (let ((s (dict "call" (text-of (get sp 'call)) "at" (iso-utc (or2 (get sp 'at) 0))))) (if (get-or sp 'inferred #f) (assoc s "inferred" #t) s))) out2))))))
+
+; ---- the tree of one trace
+
+(def sys-trace-conv (fn (trace) (if (starts-with? trace "T") (text->int (car (text/split (text-slice trace 1 (size trace)) "."))) nil)))
+(def sys-trace-calls (fn (trace)
+  (let ((c (sys-trace-conv trace)))
+    (if (if c (conv-exists? c) #f) (reverse (filter (fn (k) (= (get k 'trace) trace)) (sys-calls c))) nil))))
+(def sys-started-by (fn (call)
+  (if (get-or call 'branch nil) (list (get call 'branch))
+      (if (= (get call 'name) "subagent")
+          (let ((key (cat "subagent:" (text-of (get call 'callid)))))
+            (map-list (fn (k) (get (st 'memos) k)) (filter (fn (k) (if (= k key) #t (starts-with? (text-of k) (cat key ":")))) (map-keys (st 'memos)))))
+          nil))))
+(def sys-first-run (fn (child depth) (let ((k (last (sys-calls child)))) (if k (sys-tree-nodes (get k 'trace) depth) nil))))
+; Model calls hold the tool calls they asked for; a call that started a
+; conversation holds that conversation's first run.
+(def sys-tree-nodes (fn (trace depth)
+  (let ((calls (sys-trace-calls trace)))
+    (map-list (fn (m) (assoc m 'children
+                             (map-list (fn (k) (assoc k 'children (if (< 6 depth) nil (flatten1 (map-list (fn (child) (sys-first-run child (+ depth 1))) (sys-started-by k))))))
+                                       (filter (fn (k) (member? (get-or k 'callid nil) (get-or m 'asked nil))) calls))))
+              (filter (fn (k) (= (get k 'kind) 'model)) calls)))))
+; The run's other records, oldest first: its conversation's events between
+; the input and its last call.
+(def sys-trace-events (fn (trace)
+  (let ((calls (sys-trace-calls trace)))
+    (if (empty? calls) nil
+        (sys-events-back (sys-trace-conv trace) (text->int (second (text/split trace "."))) (get (last calls) 'entry) (sys-journal-size) (st 'next-entry) nil)))))
+(def sys-events-back (fn (c from upto to next acc)
+  (if (= to 0) acc
+      (let ((items (sys-chunk to next sys-chunk-bytes #f)))
+        (let ((rows (filter (fn (row) (if (= (get row 'source) "event") (if (= (get row 'conv) c) (if (<= from (get row 'next)) (<= (get row 'next) (+ upto 1)) #f) #f) #f)) (sys-rows items))))
+          (let ((acc2 (append rows acc)) (n (second (car items))))
+            (if (< n from) acc2 (sys-events-back c from upto (car (car items)) n acc2))))))))
+(def sys-node-public (fn (k) (assoc (sys-public (assoc k 'source "call")) "children" (map-list sys-node-public (get-or k 'children nil)))))
+(def sys-tree-public (fn (args)
+  (let ((trace (text-of (or2 (get args "trace") ""))))
+    (if (empty? (sys-trace-calls trace)) (signal 'tool/arguments (cat "No trace " trace))
+        (dict "calls" (map-list sys-node-public (sys-tree-nodes trace 0)) "events" (map-list sys-public (sys-trace-events trace)))))))
+
+; ---- polls: requests that repeat within a minute are counted here, since
+; the journal keeps none of them
+
+(def *sys-polls* (dict))   ; path -> (count since last-ms)
+(on 'request (fn (request)
+  (let ((name (get request 'path)) (now (clock/epoch-ms)))
+    (if (if (starts-with? name "/api/") #t (has-key? *ext-routes* name))
+        (let ((p (get-or *sys-polls* name nil)))
+          (def *sys-polls* (assoc *sys-polls* name (if (nil? p) (list 0 now now) (list (+ (car p) (if (< (- now (third p)) 60000) 1 0)) (second p) now)))))
+        nil))))
+(def sys-polls-list (fn ()
+  (map-list (fn (k) (let ((p (get *sys-polls* k))) (dict "name" k "count" (car p) "since" (iso-utc (second p)))))
+            (sort-by (fn (k) (- 0 (car (get *sys-polls* k)))) (filter (fn (k) (< 0 (car (get *sys-polls* k)))) (map-keys *sys-polls*))))))
+
+(defagentaction "system" "stream" "[limit 200] [before cursor | after cursor] [sources (event call)] [kinds (tool model NAME ...)] [conversation id] [errors #t] [text \"…\"]: everything recorded, newest first; next pages back, head follows live" (fn (ctx args) (sys-stream args)))
+(defagentaction "system" "lanes" "[since ISO] [until ISO]: who worked when (the last 30 minutes), with runs, calls, parents and messages" (fn (ctx args) (sys-lanes-public args)))
+(defagentaction "system" "tree" "trace \"T…\": the calls and events of one run" (fn (ctx args) (sys-tree-public args)))
+(defagentaction "system" "polls" ": requests repeated within a minute, counted, most first" (fn (ctx args) (dict "polls" (sys-polls-list))))
+
+; ---- the Agents tab
+
+(def sys-windows (list (list "30m" 1800000 300000) (list "2h" 7200000 1200000) (list "24h" 86400000 14400000)))
+(def sys-frac (fn (at since span) (permille-pct (/ (* 1000 (max2 0 (min2 span (- at since)))) span))))
+(def sys-kind-icon (fn (kind ok)
+  (if (not ok) (icon "x" "mt-[3px] size-3 shrink-0 text-error")
+      (if (= kind "tool") (icon "wrench" "mt-[3px] size-3 shrink-0 text-muted-foreground")
+          (if (= kind "model") (icon "sparkles" "mt-[3px] size-3 shrink-0 text-violet-500 dark:text-violet-300") (icon "zap" "mt-[3px] size-3 shrink-0 text-brand"))))))
+(def sys-open? (fn (page key) (member? key (or2 (get page 'sys-open) nil))))
+(def sys-node-html (fn (k depth)
+  (str (list "<li data-call=\"" (e (get k 'id)) "\" class=\"flex min-w-0 items-start gap-1.5 py-px\" style=\"padding-left:" (* 14 depth) "px\"" (attr "title" (get k 'summary)) ">"
+             (sys-kind-icon (text-of (get k 'kind)) (get k 'ok)) "<span class=\"shrink-0 text-foreground/85\">" (e (get k 'name)) "</span>"
+             "<span class=\"min-w-0 flex-1 truncate text-muted-foreground/70\">" (e (or2 (get-or k 'error nil) (get k 'summary))) "</span>"
+             "<span class=\"shrink-0 tabular-nums\">" (fmt-duration (get k 'ms)) "</span></li>"
+             (str (map-list (fn (x) (sys-node-html x (+ depth 1))) (get-or k 'children nil)))))))
+(def sys-event-html (fn (ev)
+  (str (list "<li class=\"flex min-w-0 items-start gap-1.5 py-px\">" (sys-kind-icon "event" #t) "<span class=\"shrink-0 text-foreground/85\">" (e (get ev 'name)) "</span><span class=\"min-w-0 flex-1 truncate text-muted-foreground/70\">" (e (get ev 'summary)) "</span></li>"))))
+(def sys-tree-html (fn (trace)
+  (let ((calls (sys-tree-nodes trace 0)))
+    (str (list "<div class=\"ml-4 border-l border-border/70 py-1 pr-1 pl-2 font-mono text-[10.5px] leading-[18px] text-muted-foreground\" data-trace=\"" (e trace) "\">"
+               (if (empty? calls) "<p>nothing recorded in this trace</p>"
+                   (str (list "<ul>" (str (map-list (fn (k) (sys-node-html k 0)) calls)) (str (map-list sys-event-html (sys-trace-events trace))) "</ul>")))
+               "</div>")))))
+(def sys-clock (fn (ms) (say (list (clock-time ms) ":" (pad2 (rem-of (/ ms 1000) 60))))))
+
+(def sys-run-label (fn (calls more)
+  (let ((tools (map-list (fn (k) (get k 'name)) (filter (fn (k) (= (get k 'kind) 'tool)) calls))))
+    (let ((top (fold (fn (best name) (let ((n (count (filter (fn (x) (= x name)) tools)))) (if (< (second best) n) (list name n) best))) (list "" 0) (dedupe tools))))
+      (if (if (< 0 (second top)) (<= (count tools) (* 2 (second top))) #f) (car top)
+          (let ((n (+ (count calls) more))) (if (= n 1) (get (car calls) 'name) (say (list n " calls")))))))))
+(def sys-tone-classes (dict 'running "border-r-2 border-brand bg-brand/20 ring-brand/30" 'waiting "bg-amber-400/20 ring-amber-400/40" 'done "bg-muted-foreground/15 ring-border hover:bg-muted-foreground/25"))
+(def sys-run-key (fn (c run) (say (list "run:" c ":" (get run 'start)))))
+(def sys-block-html (fn (c run since until page waiting)
+  (let ((key (sys-run-key c run)) (span (- until since)) (a (max2 since (get run 'start))) (b (get run 'end)) (calls (get run 'calls)))
+    (let ((failed (count (filter (fn (k) (not (get k 'ok))) calls))) (n (+ (count calls) (get run 'more))) (tone (if (get run 'open) 'running (if waiting 'waiting 'done))) (len (max2 1 (- b (get run 'start)))) (open (sys-open? page key)))
+      (str (list "<button type=\"button\" data-post=\"/api/sys-toggle\"" (attr "data-arg-key" key) " data-run=\"" (get run 'start) "\" data-tone=\"" tone "\" aria-pressed=\"" (if open "true" "false") "\""
+                 (attr "aria-label" (say (list "Inspect run in #" c))) (attr "title" (say (list n (if (= n 1) " call" " calls") " · " (fmt-duration (- b (get run 'start))) (if (get run 'open) " · running" "") (if (< 0 failed) (say (list " · " failed " failed")) ""))))
+                 " class=\"@container absolute inset-y-1 min-w-[3px] overflow-hidden rounded-[4px] text-left ring-1 outline-none ring-inset focus-visible:ring-ring " (get sys-tone-classes tone)
+                 (if open " ring-foreground/50" "") "\" style=\"left:" (sys-frac a since span) ";width:max(3px," (permille-pct (/ (* 1000 (- b a)) span)) ")\">"
+                 (str (map-list (fn (k) (str (list "<span aria-hidden=\"true\" data-tick=\"" (if (get k 'ok) "ok" "failed") "\" class=\"absolute bottom-0 " (if (get k 'ok) "h-1.5 w-px bg-foreground/25" "h-full w-0.5 bg-error") "\" style=\"left:" (sys-frac (get k 'at) (get run 'start) len) "\"></span>"))) calls))
+                 "<span class=\"relative hidden truncate px-1.5 font-mono text-[10px] leading-[20px] @[2.75rem]:block " (if (= tone 'running) "text-brand" "text-foreground/70") "\">" (e (sys-run-label calls (get run 'more))) "</span></button>"))))))
+(def sys-calls-html (fn (c run page)
+  (str (list "<div class=\"sys-calls pb-2\"><ul data-run-calls=\"" c "\" class=\"my-1 max-h-72 overflow-y-auto rounded-md border border-border/70 bg-muted/20 py-1 font-mono text-[10.5px] leading-[18px] text-muted-foreground\" id=\"sys-calls-" c "\">"
+             (str (map-list (fn (k) (let ((key (cat "call:" (text-of (get k 'id)))))
+                                      (str (list "<li><button type=\"button\" data-post=\"/api/sys-toggle\"" (attr "data-arg-key" key) " aria-expanded=\"" (if (sys-open? page key) "true" "false") "\" class=\"flex w-full min-w-0 items-start gap-1.5 px-2 py-px text-left hover:bg-muted/50\">"
+                                                 "<span class=\"w-14 shrink-0 tabular-nums text-muted-foreground/60\">" (sys-clock (get k 'at)) "</span>" (sys-kind-icon (text-of (get k 'kind)) (get k 'ok))
+                                                 "<span class=\"min-w-0 flex-1 truncate " (if (get k 'ok) "text-foreground/85" "text-error") "\">" (e (get k 'name)) "</span><span class=\"shrink-0 tabular-nums\">" (fmt-duration (get k 'ms)) "</span></button>"
+                                                 (if (sys-open? page key) (sys-tree-html (or2 (get k 'trace) "")) "") "</li>"))))
+                            (get run 'calls)))
+             (if (< 0 (get run 'more)) (say (list "<li class=\"px-2 text-muted-foreground/60\">+" (get run 'more) " newer calls not shown</li>")) "")
+             "</ul></div>"))))
+(def sys-guide (fn (depth last through y)
+  (if (= depth 0) ""
+      (let ((x (fn (level) (- (* level 14) 7))))
+        (str (list "<span aria-hidden=\"true\" class=\"pointer-events-none\">"
+                   (str (map-list (fn (i) (if (nth through i) (say (list "<span class=\"sys-dotted\" style=\"left:" (x (+ i 1)) "px;top:0;bottom:0\"></span>")) "")) (range 0 (count through))))
+                   "<span class=\"sys-dotted sys-elbow\" style=\"left:" (x depth) "px;height:" y "px;width:9px;top:0\"></span>"
+                   (if last "" (say (list "<span class=\"sys-dotted\" style=\"left:" (x depth) "px;top:" y "px;bottom:0\"></span>"))) "</span>"))))))
+(def sys-folded-attr (fn (folded) (if folded (say (list " data-folded-under=\"" folded "\" hidden")) "")))
+(def sys-lane-html (fn (l depth last-child through folded since until page)
+  (let ((c (get l 'conv)) (runs (get l 'runs)) (span (- until since)) (sp (get-or l 'spawn nil)))
+    (let ((state (agent-state c)) (open-run (find-first (fn (run) (sys-open? page (sys-run-key c run))) runs)) (standing (= (conv-field c 'kind) 'standing)) (branch (= (conv-field c 'kind) 'branch))
+          (running (if (empty? runs) #f (get (last runs) 'open))))
+      (str (list "<li data-depth=\"" depth "\" data-lane=\"" c "\"" (if (get-or l 'parent nil) (say (list " data-parent=\"" (get l 'parent) "\"")) "") (sys-folded-attr folded)
+                 (if (if sp (if (get sp 'at) (if (<= since (get sp 'at)) (not (empty? runs)) #f) #f) #f) (str (list " data-spawn=\"" (sys-frac (get sp 'at) since span) "\"" (if (get-or sp 'inferred #f) " data-inferred" ""))) "")
+                 " class=\"sys-lane relative border-b border-border/50 transition-opacity last:border-b-0\" style=\"--indent:" (* 14 depth) "px\">" (sys-guide depth last-child through 24)
+                 "<div class=\"flex flex-col gap-1 py-1.5 md:flex-row md:items-center md:gap-3\"><div class=\"sys-lane-head flex min-w-0 items-center gap-2 md:w-56 md:shrink-0\">"
+                 "<a" (nav-attrs c) (attr "title" (say (list "Open #" c))) " class=\"flex min-w-0 flex-1 items-center justify-start gap-2 rounded-md text-left\">"
+                 (agent-mark (if standing "ultimate" (if branch "branch" (or2 (conv-field c 'agent) "agent"))) 'sm (let ((d (third state))) (if (= d 'working) 'working (if (= d 'waiting) 'waiting 'idle))))
+                 "<span class=\"flex min-w-0 flex-1 flex-col\"><span class=\"flex min-w-0 items-baseline text-[12.5px] leading-5 text-foreground" (if standing " font-semibold" "") "\"><span class=\"truncate\">" (e (lane-title c)) "</span><span class=\"ml-1.5 shrink-0 font-mono text-[10px] font-normal text-muted-foreground/70\">#" c "</span></span>"
+                 "<span class=\"flex min-w-0 items-center gap-1.5 font-mono text-[10px] leading-4 text-muted-foreground\"><span class=\"shrink-0 " (get tone-classes (second state)) "\">" (e (if (if running (not (= (third state) 'waiting)) #f) "running" (car state))) "</span>"
+                 (if standing "" (str (list "<span class=\"min-w-0 truncate\">· " (e (if branch "branch · coordinator" (or2 (conv-field c 'agent) "agent"))) "</span>")))
+                 (if (= (conv-model c) "") "" (str (list "<span class=\"min-w-0 truncate\">· " (e (window-id (conv-model c))) "</span>"))) "</span></span></a>"
+                 "<button type=\"button\" data-post=\"/api/sys-conversation\" data-arg-id=\"" c "\" title=\"Show only this conversation in the stream\" aria-label=\"Show only #" c " in the stream\" class=\"sys-only shrink-0 rounded-sm p-1 text-muted-foreground/60 hover:text-foreground\">" (icon "list-filter" "size-3") "</button></div>"
+                 "<div data-timeline class=\"relative h-7 min-w-0 md:flex-1\">" (sys-grid page)
+                 (str (map-list (fn (run) (sys-block-html c run since until page (if (= (get run 'start) (get (last runs) 'start)) (= (third state) 'waiting) #f))) runs))
+                 "</div></div>" (if open-run (sys-calls-html c open-run page) "") "</li>"))))))
+(def sys-window (fn (page) (or2 (find-first (fn (w) (= (car w) (get page 'sys-window))) sys-windows) (car sys-windows))))
+(def sys-ticks (fn (w) (let ((n (/ (second w) (third w)))) (map-list (fn (k) (list (/ (* k 1000) n) (* (third w) (- n k)))) (range 1 n)))))
+(def sys-grid (fn (page)
+  (str (list (str (map-list (fn (t) (str (list "<span aria-hidden=\"true\" class=\"absolute inset-y-0 w-px bg-border/50\" style=\"left:" (permille-pct (car t)) "\"></span>"))) (sys-ticks (if (get page 'sys-zoom) (list "zoom" 6 1) (sys-window page)))))
+             "<span aria-hidden=\"true\" class=\"absolute inset-y-0 w-px bg-brand/40\" style=\"left:calc(100% - 1px)\"></span>"))))
+; The lanes as rows: children under the lane that started them, in the order
+; they started; a parent with more than three finished children folds them.
+(def sys-start-of (fn (l) (if (get-or l 'spawn nil) (or2 (get (get l 'spawn) 'at) 0) (if (empty? (get l 'runs)) 0 (get (car (get l 'runs)) 'start)))))
+(def sys-kids (fn (lanes c) (sort-by sys-start-of (filter (fn (l) (= (get-or l 'parent nil) c)) lanes))))
+(def sys-live? (fn (lanes l) (if (if (empty? (get l 'runs)) #f (get (last (get l 'runs)) 'open)) #t (any? (fn (k) (sys-live? lanes k)) (sys-kids lanes (get l 'conv))))))
+(def sys-lane-rows (fn (lanes l depth last-child through folded since until page)
+  (let ((kids (sys-kids lanes (get l 'conv))) (below (if (= depth 0) nil (append through (list (not last-child))))) (c (get l 'conv)))
+    (let ((finished (map-list (fn (k) (get k 'conv)) (filter (fn (k) (not (sys-live? lanes k))) kids))))
+      (let ((fold-them (< 3 (count finished))))
+        (str (list (sys-lane-html l depth last-child through folded since until page)
+                   (str (map-list (fn (i) (let ((k (nth kids i)))
+                                            (sys-lane-rows lanes k (+ depth 1) (if fold-them #f (= i (- (count kids) 1))) below (or2 folded (if (if fold-them (member? (get k 'conv) finished) #f) c nil)) since until page)))
+                                  (range 0 (count kids))))
+                   (if fold-them (str (list "<li class=\"sys-lane relative border-b border-border/50 last:border-b-0\"" (sys-folded-attr folded) " style=\"--indent:" (* 14 (+ depth 1)) "px\">" (sys-guide (+ depth 1) #t below 14)
+                                            "<div class=\"sys-lane-head py-1\"><button type=\"button\" data-sys-unfold=\"" c "\" aria-expanded=\"false\" class=\"font-mono text-[10.5px] text-muted-foreground hover:text-foreground\">+" (count finished) " finished</button></div></li>")) ""))))))))
+(def sys-lanes-html (fn (page)
+  (let ((zoom (get page 'sys-zoom)))
+  (let ((w (if zoom (list "zoom" (- (second zoom) (car zoom)) (max2 1 (/ (- (second zoom) (car zoom)) 6))) (sys-window page))) (now (if zoom (second zoom) (clock/epoch-ms))))
+    (let ((r (sys-lanes (- now (second w)) now)) (since (- now (second w))))
+      (let ((lanes (get r 'lanes)))
+        (let ((roots (filter (fn (l) (nil? (get-or l 'parent nil))) lanes)) (main? (fn (l) (= (get l 'conv) *standing*))))
+          (str (list "<div class=\"flex md:gap-3\"><span class=\"md:w-56 md:shrink-0\"></span><div class=\"relative h-5 min-w-0 flex-1 font-mono text-[10px] text-muted-foreground/70 tabular-nums\">"
+                     (str (map-list (fn (t) (str (list "<span class=\"absolute top-1 -translate-x-1/2\" style=\"left:" (permille-pct (car t)) "\">" (if zoom (sys-clock (- now (second t))) (cat "-" (axis-label (/ (second t) 60000)))) "</span>"))) (sys-ticks w)))
+                     "<span class=\"absolute top-1 translate-x-[-100%] rounded-sm bg-brand/15 px-1 text-brand\" style=\"left:100%\">" (if zoom (sys-clock now) "now") "</span></div></div>"
+                     (if (empty? lanes) "<p class=\"py-3 font-mono text-[11px] text-muted-foreground\">No agent ran in this window.</p>"
+                         (str (list "<div id=\"sys-lanes\" class=\"relative\" data-since=\"" since "\" data-span=\"" (second w) "\" data-links=\"" (e (action-value (map-list (fn (x) (list (get x 'from) (get x 'to) (sys-frac (get x 'at) since (second w)))) (get r 'links)))) "\"><ul class=\"relative\">"
+                                    (str (map-list (fn (l) (sys-lane-rows lanes l 0 #t nil nil since now page)) (append (filter main? roots) (filter (fn (l) (not (main? l))) roots))))
+                                    "</ul><svg id=\"sys-lines\" aria-hidden=\"true\" class=\"pointer-events-none absolute inset-0 max-md:hidden\"></svg></div>"
+                                    (if (< 0 (get r 'more)) (say (list "<p class=\"py-1 font-mono text-[10.5px] text-muted-foreground/60\">+" (get r 'more) " more lanes not shown</p>")) "")))))))))))))
+
+(def sys-stream-row (fn (row page)
+  (let ((key (cat "row:" (get row 'id))) (trace (get-or row 'trace nil)) (c (get row 'conv)) (ok (get row 'ok)))
+    (str (list "<li class=\"ev" (if ok "" " err") "\" data-row=\"" (e (get row 'id)) "\" data-src=\"" (get row 'src) "\"><div class=\"flex min-w-0 items-start gap-1.5 px-3 py-[3px] font-mono text-[10.5px] leading-[18px] text-muted-foreground hover:bg-muted/40\">"
+               (if trace (str (list "<button type=\"button\" data-post=\"/api/sys-toggle\"" (attr "data-arg-key" key) " aria-expanded=\"" (if (sys-open? page key) "true" "false") "\" class=\"inline-flex min-w-0 flex-1 items-start gap-1.5 text-left\""))
+                   "<span class=\"inline-flex min-w-0 flex-1 items-start gap-1.5\"")
+               (attr "title" (or2 (get-or row 'error nil) (get row 'summary))) "><time class=\"w-14 shrink-0 tabular-nums text-muted-foreground/60\">" (sys-clock (or2 (get row 'at) 0)) "</time>"
+               (if (= (get row 'source) "call") (sys-kind-icon (get row 'kind) ok) (event-icon (get row 'src) #f))
+               "<span class=\"ev-label min-w-0 truncate md:shrink-0 " (if ok "text-foreground/85" "text-error") "\">" (e (get row 'name)) "</span>"
+               "<span class=\"ev-detail min-w-0 flex-1 truncate text-muted-foreground/70 max-md:hidden\">" (e (or2 (get-or row 'error nil) (get row 'summary))) "</span>"
+               (if (get-or row 'ms nil) (str (list "<span class=\"shrink-0 tabular-nums\">" (fmt-duration (get row 'ms)) "</span>")) "") (if trace "</button>" "</span>")
+               (if (if c (conv-exists? c) #f) (str (list "<a" (nav-attrs c) " title=\"Open #" c "\" class=\"inline-flex min-w-0 max-w-[40%] shrink items-center\">" (ref-chip c) "</a>")) "")
+               "</div>" (if (if trace (sys-open? page key) #f) (sys-tree-html trace) "") "</li>")))))
+(def *sys-stream-cache* (list nil ""))
+(def sys-stream-html (fn (page)
+  (let ((c (get page 'sys-conv)) (limit (or2 (get page 'sys-limit) 300)))
+    (let ((key (list *seq* c limit (get page 'sys-open))))
+      (if (= (car *sys-stream-cache*) key) (second *sys-stream-cache*)
+          (let ((r (sys-before (dict 'conversation c) (sys-journal-size) (st 'next-entry) limit nil)))
+            (let ((html (str (list "<ul id=\"events\" class=\"events flex flex-col\">" (str (map-list (fn (row) (sys-stream-row row page)) (car r))) "</ul>"
+                                   "<div class=\"flex h-8 items-center px-3 font-mono text-[10.5px] text-muted-foreground/60\">"
+                                   (if (second r) "<button type=\"button\" data-post=\"/api/sys-older\" data-sys-older class=\"text-muted-foreground hover:text-foreground\">Load older</button>" "start of the journal")
+                                   "<span class=\"ml-auto\">" (count (car r)) " shown</span></div>"))))
+              (def *sys-stream-cache* (list key html)) html)))))))
+
+(def sys-chip "flex h-6 items-center gap-1 font-mono text-[11px] text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-ring data-checked:bg-accent data-checked:text-foreground rounded-md px-2 focus-visible:ring-1")
+(def render-agent-activity (fn (page)
+  (let ((running (count (filter busy? (conv-ids)))) (waiting (count (inbox-entries))) (only (get page 'sys-conv)))
+    (str (list "<section class=\"activity mx-auto max-w-6xl px-3 py-3 md:px-5\"><div class=\"rounded-lg border border-border/70 bg-card/40\">"
+               "<div class=\"flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70 px-3 py-2 font-mono text-[11px] text-muted-foreground\"><span class=\"section-label\">Agents</span>"
+               "<span data-running=\"" running "\" class=\"flex items-center gap-1.5\"><span class=\"inline-block size-1.5 rounded-full bg-brand" (if (< 0 running) " animate-pulse-dot" "") "\"></span>" running " running</span>"
+               (if (< 0 waiting) "<span class=\"flex items-center gap-1.5 text-amber-700 dark:text-amber-300\"><span class=\"inline-block size-1.5 rounded-full bg-amber-400\"></span>waits on you</span>" "")
+               (if (get page 'sys-zoom) "<button type=\"button\" data-post=\"/api/sys-zoom\" data-sys-zoomed title=\"Back to the live window\" class=\"flex h-6 items-center gap-1 rounded-md bg-accent px-2\">zoomed ×</button>" "")
+               "<div role=\"radiogroup\" aria-label=\"Agent timeline window\" class=\"flex shrink-0 items-center rounded-md border-border/70 border-0 p-0 gap-0.5 ml-auto\">"
+               (str (map-list (fn (w) (str (list "<button type=\"button\" role=\"radio\" data-post=\"/api/sys-window\" data-arg-window=\"" (car w) "\"" (if (if (get page 'sys-zoom) #f (= (car w) (car (sys-window page)))) " aria-checked=\"true\" data-checked" " aria-checked=\"false\"") " class=\"" sys-chip "\">" (car w) "</button>"))) sys-windows)) "</div></div>"
+               "<div class=\"px-3\">" (sys-lanes-html page) "</div></div></section>"
+               "<section class=\"mx-auto max-w-6xl px-3 pb-6 md:px-5\"><details open class=\"group/stream\"><summary class=\"flex w-full cursor-pointer items-center gap-1.5 py-1.5 section-label hover:text-foreground\">" (icon "chevron-right" "size-3 transition-transform group-open/stream:rotate-90") "All events</summary>"
+               "<div class=\"rounded-lg border border-border/70 bg-card/40\"><div class=\"flex flex-wrap items-center gap-1 px-3 py-2\"><div role=\"radiogroup\" aria-label=\"Event source\" data-tabs=\"evsrc\" class=\"flex min-w-0 shrink flex-wrap items-center gap-1\">"
+               (str (map-list (fn (src) (seg-button "evsrc" src src "flex items-center gap-1 text-muted-foreground hover:text-foreground data-checked:bg-accent data-checked:text-foreground h-6 shrink-0 rounded-md px-2 font-mono text-[10.5px] transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring hover:bg-accent/60")) event-sources))
+               "</div><label class=\"errors-toggle cursor-pointer inline-flex items-center justify-center whitespace-nowrap h-6 shrink-0 rounded-md px-2 font-mono text-[10.5px] transition-colors font-normal text-muted-foreground hover:bg-accent/60\"><input type=\"checkbox\" hidden data-errors-only>errors only</label>"
+               (if only (str (list "<button type=\"button\" data-post=\"/api/sys-conversation\" data-arg-id=\"\" data-sys-only=\"" only "\" title=\"Show every conversation\" class=\"flex h-6 min-w-0 items-center gap-1 rounded-md bg-accent px-2 font-mono text-[10.5px]\">" (ref-chip only) (icon "x" "size-3 shrink-0") "</button>")) "")
+               "<div class=\"ml-auto flex h-6 min-w-0 items-center gap-1.5 rounded-md border border-border/70 px-2 max-md:w-full md:w-56\">" (icon "search" "size-3 shrink-0 text-muted-foreground")
+               "<input id=\"sys-filter\" aria-label=\"Filter event text\" placeholder=\"filter text\" class=\"w-full min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-[11px] outline-none placeholder:text-muted-foreground/60\"></div></div>"
+               (sys-stream-html page) "</div></details></section>")))))
+
+; Dragging across the lanes freezes that range; a preset or the chip clears it.
+(defaction "sys-zoom" (fn (body page)
+  (let ((from (arg-int body "from")) (to (arg-int body "to")))
+    (if (if from (if to (< 999 (- to from)) #f) #f) (set-page page 'sys-zoom (list from to)) (set-page page 'sys-zoom nil)))))
+(defagentaction "system" "abortTask" "conversation id: stop what a conversation runs now" (fn (ctx args)
+  (let ((c (get args "conversation")))
+    (if (if (= (type-of c) 'int) (conv-exists? c) #f) (if (busy? c) (begin (stop! c) "marked") "terminal") (signal 'tool/arguments "abortTask needs a conversation")))))
+(defaction "sys-window" (fn (body page) (set-page page 'sys-zoom nil) (set-page page 'sys-window (arg body "window"))))
+(defaction "sys-conversation" (fn (body page) (set-page page 'sys-limit 300) (set-page page 'sys-conv (arg-int body "id"))))
+(defaction "sys-older" (fn (body page) (set-page page 'sys-limit (+ 200 (or2 (get page 'sys-limit) 300)))))
+; Opening a run closes the other run open in that lane.
+(defaction "sys-toggle" (fn (body page)
+  (let ((key (text-of (arg body "key"))) (open (or2 (get page 'sys-open) nil)))
+    (let ((lane (if (starts-with? key "run:") (str (list "run:" (second (text/split key ":")) ":")) nil)))
+      (set-page page 'sys-open (if (member? key open) (remove-value key open)
+                                   (cons key (if lane (filter (fn (k) (not (starts-with? k lane))) open) open))))))))
+
+(defcss ".sys-dotted{position:absolute;border-left:1px dotted color-mix(in oklab,var(--muted-foreground) 45%,transparent)}
+.sys-elbow{border-bottom:1px dotted color-mix(in oklab,var(--muted-foreground) 45%,transparent);border-bottom-left-radius:5px}
+.sys-lane[hidden]{display:none}.sys-lane.dimmed{opacity:.4}.sys-lane-head{padding-left:var(--indent)}
+.sys-only{opacity:0}.sys-lane-head:hover .sys-only,.sys-only:focus-visible{opacity:1}
+@media (pointer:coarse){.sys-only{opacity:1}}
+@media (min-width:768px){.sys-calls{padding-left:15.75rem}}
+@media (max-width:767px){.sys-lane{padding-left:var(--indent)}.sys-lane-head{padding-left:0}#sys-lines{display:none}}
+#sys-lines{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+#sys-lines .spawn{fill:none;stroke:color-mix(in oklab,var(--muted-foreground) 60%,transparent);stroke-dasharray:1 3;stroke-linecap:round}
+#sys-lines .spawn.inferred{opacity:.45}#sys-lines circle{fill:color-mix(in oklab,var(--muted-foreground) 70%,transparent)}
+#sys-lines .link{stroke:color-mix(in oklab,var(--brand) 45%,transparent)}
+.sys-band{position:absolute;top:0;bottom:0;z-index:3;background:color-mix(in oklab,var(--brand) 25%,transparent);pointer-events:none}
+.events .ev[data-unmatched]{display:none}")
+; What only the page can do: the lines between lanes, the hovered chain,
+; folds kept in the browser, the text filter, and older rows at the end.
+(defclient "(() => {
+  let hovered = null;
+  const lanes = () => [...document.querySelectorAll('#sys-lanes .sys-lane[data-lane]')];
+  const shown = () => { try { return JSON.parse(localStorage.getItem('system.unfolded') || '[]'); } catch (_) { return []; } };
+  function folds() {
+    const open = shown();
+    document.querySelectorAll('[data-folded-under]').forEach((li) => { li.hidden = !open.includes(li.dataset.foldedUnder); });
+    document.querySelectorAll('[data-sys-unfold]').forEach((b) => { const on = open.includes(b.dataset.sysUnfold); b.setAttribute('aria-expanded', on); b.textContent = b.textContent.replace(/^[+−]/, on ? '−' : '+'); });
+  }
+  function chain(id) {
+    const up = new Map(lanes().map((l) => [l.dataset.lane, l.dataset.parent])), lit = new Set();
+    for (let c = id; c && !lit.has(c); c = up.get(c)) lit.add(c);
+    const below = new Set([id]);
+    for (let grew = true; grew;) { grew = false; up.forEach((p, c) => { if (below.has(p) && !below.has(c)) { below.add(c); grew = true; } }); }
+    below.forEach((c) => lit.add(c));
+    return lit;
+  }
+  function draw() {
+    const box = document.getElementById('sys-lanes'), svg = document.getElementById('sys-lines');
+    if (!box || !svg) return;
+    const lit = hovered && lanes().some((l) => l.dataset.lane === hovered) ? chain(hovered) : null;
+    lanes().forEach((l) => l.classList.toggle('dimmed', !!lit && !lit.has(l.dataset.lane)));
+    if (!svg.getClientRects().length) return;
+    const o = box.getBoundingClientRect(), at = new Map(lanes().filter((l) => !l.hidden).map((l) => [l.dataset.lane, l]));
+    const line = (l) => l.querySelector('[data-timeline]').getBoundingClientRect();
+    let out = '';
+    at.forEach((l) => {
+      const p = at.get(l.dataset.parent), block = l.querySelector('[data-run]');
+      if (!l.dataset.spawn || !p || !block) return;
+      const a = line(p), b = line(l), x = a.left - o.left + a.width * parseFloat(l.dataset.spawn) / 100, y1 = a.top - o.top + a.height / 2, y2 = b.top - o.top + b.height / 2, end = block.getBoundingClientRect().left - o.left;
+      const cls = 'inferred' in l.dataset ? 'spawn inferred' : 'spawn';
+      out += `<circle cx='${x}' cy='${y1}' r='2'></circle><path class='${cls}' d='M${x} ${y1}V${y2}H${end}'></path>`;
+    });
+    if (hovered) for (const [from, to, pct] of JSON.parse(box.dataset.links || '[]')) {
+      if (String(from) !== hovered && String(to) !== hovered) continue;
+      const a = at.get(String(from)), b = at.get(String(to)); if (!a || !b) continue;
+      const ra = line(a), rb = line(b), x = ra.left - o.left + ra.width * parseFloat(pct) / 100;
+      out += `<line class='link' x1='${x}' x2='${x}' y1='${ra.top - o.top + ra.height / 2}' y2='${rb.top - o.top + rb.height / 2}'></line>`;
+    }
+    svg.innerHTML = out;
+  }
+  // a drag across the timeline zooms to it; Escape cancels
+  let drag = null;
+  const undrag = () => { drag?.band.remove(); drag = null; };
+  document.addEventListener('pointerdown', (e) => {
+    const t = e.target.closest?.('#sys-lanes [data-timeline]'); if (!t || e.pointerType === 'touch' || e.button) return;
+    const band = document.createElement('span'); band.className = 'sys-band'; drag = { t, x: e.clientX, band };
+  });
+  const span = (e) => { const r = drag.t.getBoundingClientRect(), a = Math.max(r.left, Math.min(drag.x, e.clientX)), b = Math.min(r.right, Math.max(drag.x, e.clientX)); return [(a - r.left) / r.width, (b - r.left) / r.width]; };
+  document.addEventListener('pointermove', (e) => { if (!drag || Math.abs(e.clientX - drag.x) < 6) return; if (!drag.t.isConnected) { const l = document.querySelector('#sys-lanes [data-timeline]'); if (!l) return undrag(); drag.t = l; } const [a, b] = span(e); drag.band.style.left = a * 100 + '%'; drag.band.style.width = (b - a) * 100 + '%'; if (!drag.band.isConnected) drag.t.append(drag.band); });
+  document.addEventListener('pointerup', (e) => {
+    if (!drag) return; const box = document.getElementById('sys-lanes'), moved = Math.abs(e.clientX - drag.x) >= 6;
+    if (moved && box) { const [a, b] = span(e), since = Number(box.dataset.since), wide = Number(box.dataset.span); Ultimate.post('/api/sys-zoom', { from: Math.round(since + a * wide), to: Math.round(since + b * wide) }); const eat = (x) => { x.stopPropagation(); x.preventDefault(); }; addEventListener('click', eat, { capture: true, once: true }); setTimeout(() => removeEventListener('click', eat, true), 50); }
+    undrag();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drag) { e.stopImmediatePropagation(); undrag(); } }, true);
+  let words = '';
+  function filterRows() {
+    const i = document.getElementById('sys-filter'); if (!i) return;
+    if (document.activeElement !== i && i.value !== words) i.value = words;
+    words = i.value;
+    const w = words.toLowerCase();
+    document.querySelectorAll('#events .ev').forEach((r) => r.toggleAttribute('data-unmatched', !!w && !r.textContent.toLowerCase().includes(w)));
+  }
+  let asked = 0;
+  function older() {
+    const b = document.querySelector('[data-sys-older]'); if (!b || Date.now() - asked < 1000) return;
+    if (b.getClientRects().length && b.getBoundingClientRect().top < innerHeight + 200) { asked = Date.now(); b.click(); }
+  }
+  const all = () => { if (!document.getElementById('system-scroll')) return; folds(); draw(); filterRows(); };
+  Ultimate.onPatch(all);
+  addEventListener('resize', draw);
+  document.addEventListener('scroll', (e) => { if (e.target.id === 'system-scroll') older(); }, true);
+  document.addEventListener('input', (e) => { if (e.target.id === 'sys-filter') filterRows(); });
+  document.addEventListener('pointerover', (e) => {
+    if (e.pointerType === 'touch' || !document.getElementById('sys-lanes')) return;
+    const id = e.target.closest?.('.sys-lane[data-lane]')?.dataset.lane || null;
+    if (id !== hovered) { hovered = id; draw(); }
+  });
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sys-unfold]'); if (!b) return;
+    const open = shown(), id = b.dataset.sysUnfold;
+    localStorage.setItem('system.unfolded', JSON.stringify(open.includes(id) ? open.filter((x) => x !== id) : [...open, id]));
+    folds(); draw();
+  });
+  all();
+})();")

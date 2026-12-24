@@ -13,9 +13,11 @@
 
 mod events;
 
-use agel_core::{
-    Budget, EvaluationOptions, Expr, HostError, HostWord, ReadLimits, TransactionError, Value,
-    World,
+use agel_core::{Budget, EvaluationOptions, HostError, HostWord, TransactionError, Value, World};
+use agel_words::{
+    agel_print, agel_read, arity, as_int, as_list, as_text, error, int_to_text, list, map,
+    optional_text, symbol_to_text, text, text_find, text_join, text_replace_all, text_split,
+    text_to_int, text_trim, word,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,77 +34,6 @@ const STACK_BYTES: usize = 1 << 30;
 fn started() -> Instant {
     static START: OnceLock<Instant> = OnceLock::new();
     *START.get_or_init(Instant::now)
-}
-
-fn error(kind: &str, message: impl Into<String>) -> HostError {
-    HostError {
-        kind: kind.into(),
-        message: message.into(),
-    }
-}
-
-fn text(value: impl Into<String>) -> Value {
-    Value::text(value.into())
-}
-
-fn list(values: Vec<Value>) -> Value {
-    if values.is_empty() {
-        Value::Nil
-    } else {
-        Value::list(values)
-    }
-}
-
-fn map(entries: Vec<(&str, Value)>) -> Value {
-    Value::map(
-        entries
-            .into_iter()
-            .map(|(key, value)| (Value::Symbol(key.into()), value))
-            .collect(),
-    )
-}
-
-fn arity(word: &str, args: &[Value], expected: usize) -> Result<(), HostError> {
-    if args.len() == expected {
-        Ok(())
-    } else {
-        Err(error(
-            "arity",
-            format!("{word} expects {expected} arguments, got {}", args.len()),
-        ))
-    }
-}
-
-fn as_text<'a>(word: &str, value: &'a Value) -> Result<&'a str, HostError> {
-    match value {
-        Value::String(text) => Ok(text),
-        other => Err(error("type", format!("{word} expects text, got {other}"))),
-    }
-}
-
-fn as_int(word: &str, value: &Value) -> Result<i64, HostError> {
-    match value {
-        Value::Int(n) => Ok(*n),
-        other => Err(error(
-            "type",
-            format!("{word} expects an integer, got {other}"),
-        )),
-    }
-}
-
-fn as_list(word: &str, value: &Value) -> Result<Vec<Value>, HostError> {
-    match value {
-        Value::Nil => Ok(Vec::new()),
-        Value::List(values) => Ok(values.to_vec()),
-        other => Err(error("type", format!("{word} expects a list, got {other}"))),
-    }
-}
-
-fn optional_text<'a>(word: &str, value: &'a Value) -> Result<Option<&'a str>, HostError> {
-    match value {
-        Value::Nil => Ok(None),
-        other => as_text(word, other).map(Some),
-    }
 }
 
 fn io_error(word: &str, problem: io::Error) -> HostError {
@@ -482,134 +413,6 @@ fn env_cwd(args: &[Value]) -> Result<Value, HostError> {
         .map_err(|problem| io_error("env/cwd", problem))
 }
 
-// ---- text ----
-
-fn text_find(args: &[Value]) -> Result<Value, HostError> {
-    arity("text/find", args, 3)?;
-    let haystack = as_text("text/find", &args[0])?;
-    let needle = as_text("text/find", &args[1])?;
-    let start = usize::try_from(as_int("text/find", &args[2])?)
-        .map_err(|_| error("text/range", "text/find: negative start"))?;
-    if start > haystack.len() {
-        return Ok(Value::Nil);
-    }
-    Ok(memfind(&haystack.as_bytes()[start..], needle.as_bytes())
-        .map_or(Value::Nil, |at| Value::Int((start + at) as i64)))
-}
-
-fn memfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    let first = needle[0];
-    let last_start = haystack.len().checked_sub(needle.len())?;
-    let mut at = 0;
-    while at <= last_start {
-        let offset = haystack[at..=last_start].iter().position(|&b| b == first)?;
-        at += offset;
-        if &haystack[at..at + needle.len()] == needle {
-            return Some(at);
-        }
-        at += 1;
-    }
-    None
-}
-
-fn text_split(args: &[Value]) -> Result<Value, HostError> {
-    arity("text/split", args, 2)?;
-    let source = as_text("text/split", &args[0])?;
-    let separator = as_text("text/split", &args[1])?;
-    if separator.is_empty() {
-        return Err(error("text/range", "text/split: empty separator"));
-    }
-    Ok(list(source.split(separator).map(text).collect()))
-}
-
-fn text_join(args: &[Value]) -> Result<Value, HostError> {
-    arity("text/join", args, 2)?;
-    let parts = as_list("text/join", &args[0])?;
-    let separator = as_text("text/join", &args[1])?;
-    let mut out = String::new();
-    for (index, part) in parts.iter().enumerate() {
-        if index > 0 {
-            out.push_str(separator);
-        }
-        out.push_str(as_text("text/join", part)?);
-    }
-    Ok(text(out))
-}
-
-fn text_replace_all(args: &[Value]) -> Result<Value, HostError> {
-    arity("text/replace-all", args, 3)?;
-    let source = as_text("text/replace-all", &args[0])?;
-    let old = as_text("text/replace-all", &args[1])?;
-    if old.is_empty() {
-        return Err(error("text/range", "text/replace-all: empty pattern"));
-    }
-    Ok(text(
-        source.replace(old, as_text("text/replace-all", &args[2])?),
-    ))
-}
-
-fn text_trim(args: &[Value]) -> Result<Value, HostError> {
-    arity("text/trim", args, 1)?;
-    Ok(text(as_text("text/trim", &args[0])?.trim()))
-}
-
-fn int_to_text(args: &[Value]) -> Result<Value, HostError> {
-    arity("int->text", args, 1)?;
-    Ok(text(as_int("int->text", &args[0])?.to_string()))
-}
-
-fn text_to_int(args: &[Value]) -> Result<Value, HostError> {
-    arity("text->int", args, 1)?;
-    Ok(as_text("text->int", &args[0])?
-        .parse::<i64>()
-        .map_or(Value::Nil, Value::Int))
-}
-
-fn symbol_to_text(args: &[Value]) -> Result<Value, HostError> {
-    arity("symbol->text", args, 1)?;
-    match &args[0] {
-        Value::Symbol(name) => Ok(text(name.clone())),
-        other => Err(error(
-            "type",
-            format!("symbol->text expects a symbol, got {other}"),
-        )),
-    }
-}
-
-// ---- Agel data ----
-
-fn datum(expression: &Expr) -> Value {
-    match expression {
-        Expr::Nil => Value::Nil,
-        Expr::Bool(value) => Value::Bool(*value),
-        Expr::Int(value) => Value::Int(*value),
-        Expr::String(value) => Value::text(value.clone()),
-        Expr::Symbol(name) | Expr::ScopedSymbol { name, .. } => Value::Symbol(name.clone()),
-        Expr::List(items) => list(items.iter().map(datum).collect()),
-    }
-}
-
-fn agel_read(args: &[Value]) -> Result<Value, HostError> {
-    arity("agel/read", args, 1)?;
-    let forms = agel_core::read_all_with_limits(
-        as_text("agel/read", &args[0])?,
-        ReadLimits {
-            max_source_bytes: 64 << 20,
-            max_depth: 4096,
-        },
-    )
-    .map_err(|problem| error("read", problem.to_string()))?;
-    Ok(list(forms.iter().map(datum).collect()))
-}
-
-fn agel_print(args: &[Value]) -> Result<Value, HostError> {
-    arity("agel/print", args, 1)?;
-    Ok(text(args[0].to_string()))
-}
-
 /// `(agel/eval source fuel)`: evaluates in a fresh world that has this host
 /// table, one transaction, and answers what happened as data.
 fn agel_eval(args: &[Value]) -> Result<Value, HostError> {
@@ -644,14 +447,6 @@ fn agel_eval(args: &[Value]) -> Result<Value, HostError> {
             ("message", text(other.to_string())),
         ]),
     })
-}
-
-const fn word(name: &'static str, call: fn(&[Value]) -> Result<Value, HostError>) -> HostWord {
-    HostWord {
-        name,
-        capability: "",
-        call,
-    }
 }
 
 /// The host contract, Rust side. `seeds/nim/agel.nim` binds the same names.

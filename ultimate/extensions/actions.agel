@@ -1,0 +1,27 @@
+; actions: what an extension offers agents to call by name, as the
+; original's tools.action({extension, action, args}).
+;
+;   (defagentaction "system" "stream" "key value ...: what it answers" (fn (ctx args) value))
+;
+; args is a map with text keys. The answer goes back as JSON when it is a
+; map or a list. A problem signalled by the action is the call's error.
+(defextension "actions" "The action tool: agents read what extensions record, such as system/stream." #t)
+
+(def *agent-actions* nil)  ; (ext name doc run)
+(def defagentaction (fn (ext name doc run)
+  (def *agent-actions* (append (filter (fn (a) (not (if (= (car a) ext) (= (second a) name) #f))) *agent-actions*) (list (list ext name doc run))))))
+(def live-actions (fn () (filter (fn (a) (ext-on? (car a))) *agent-actions*)))
+(def action-args (fn (xs acc)
+  (if (empty? xs) acc
+      (if (empty? (cdr xs)) (signal 'tool/arguments (cat "action takes key value pairs; nothing follows " (text-of (car xs))))
+          (action-args (cdr (cdr xs)) (assoc acc (text-of (car xs)) (second xs)))))))
+(def action-value (fn (v) (if (member? (type-of v) '(map list)) (if (nil? v) "[]" (json-emit v)) (text-of v))))
+(deftool "action" #t "- (action extension name key value ...): call an action an extension offers and get its answer as JSON; (action list) names them, e.g. (action \"system\" \"stream\" limit 20 errors #t)."
+  (fn (ctx args)
+    (if (if (< (count args) 2) (= (text-of (car args)) "list") #f)
+        (ok (unlines (map-list (fn (a) (str (list "- " (car a) " " (second a) " " (third a)))) (live-actions))))
+        (let ((ext (text-of (car args))) (name (text-of (second args))))
+          (let ((a (find-first (fn (a) (if (= (car a) ext) (= (second a) name) #f)) (live-actions))))
+            (if (nil? a) (fail (str (list "No action " ext "/" name ". Actions: " (text/join (map-list (fn (a) (str (list (car a) "/" (second a)))) (live-actions)) ", "))))
+                (ok (clip (action-value ((fourth a) ctx (action-args (drop args 2) (dict)))) 51200))))))))
+(grant "action" 'all)

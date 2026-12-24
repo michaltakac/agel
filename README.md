@@ -44,7 +44,7 @@ This is the extension UltimateAgel wrote for itself in that last request, on the
 
 ![Both UltimateAgel instances after restarting into versions they wrote themselves, with the violet note in each window](docs/images/ultimate-self-change.jpg)
 
-UltimateAgel has the original's conversation forest, journal, memory, tools, lander, inbox, review surface, multi-agent sidebar and more than 60 extensions. The extensions cover the Claude, ChatGPT and Copilot subscriptions, ACP agents, scripted headless Chrome, Web Push, cloud backups and ShowMe walkthroughs. It also does things the original cannot: it swaps its own core with rollback, rebuilds and swaps the Agel host it runs on, and runs unchanged on two independent hosts. The parity audit in [UltimateAgel](docs/ultimate-in-agel.md) lists what is still partial.
+UltimateAgel has the original's conversation forest, journal, memory, tools, lander, inbox, review surface, multi-agent sidebar and more than 60 extensions. The extensions cover the Claude, ChatGPT and Copilot subscriptions, ACP agents, scripted headless Chrome, Web Push, cloud backups and ShowMe walkthroughs. It also does things the original cannot: it swaps its own core with rollback, rebuilds and swaps the Agel host it runs on, and runs unchanged on two independent hosts. The [parity audit](docs/ultimate-parity-audit.md) lists what is still partial.
 
 Measured against the TypeScript original on the same scripted model endpoint (median of 4 runs, [method](docs/ultimate-in-agel.md#against-the-typescript-ultimate)):
 
@@ -144,7 +144,15 @@ Agel is defined by a shared [conformance corpus](conformance/core): every implem
 
 Agel also boots as its own operating system on x86-64, AArch64 and RISC-V research kernels, with a second implementation of the kernel contract on seL4. Each driver and program runs in its own protection domain and restarts on failure. The workspace survives a power cut at any write, and the desktop runs several programs at once.
 
-The aim is one live, durable system where language, agents, tools and OS are improved by people and agents together, and every change can be explained and undone. Agents on the desktop already declare what they need, act through command lines and change their own cells under review. Programs can be installed, replayed in a canary and reverted from inside. Replacing a running domain, and finally the kernel image, through the same checked proposals is the open part. [Architecture](docs/architecture.md) · [Kernel contract](docs/kernel-contract.md) · [Threat model](docs/threat-model.md)
+The aim is one live, durable system where language, agents, tools and OS are improved by people and agents together, and every change can be explained and undone. Agents on the desktop already declare what they need, act through command lines and change their own cells under review. Programs can be installed, replayed in a canary and reverted from inside. Replacing a running domain, and finally the kernel image, through the same checked proposals is the open part.
+
+**UltimateAgel is also the whole system on seL4.** Six protection domains sit over the kernel the seL4 Foundation publishes; one of them, without any device, runs all of UltimateAgel. "Make me a counter for glasses of water" becomes a checked program that is live at once. "Call yourself Agel OS" makes it edit its own source, test the result and restart on it. A change that fails, or takes its whole domain down, is rolled back by a domain it cannot reach. It runs under QEMU today, and is being brought to the Raspberry Pi 4 and then to a phone: [Agel OS](docs/agel-os.md).
+
+```sh
+scripts/build-os.sh virt && scripts/run-os.sh   # http://127.0.0.1:4750
+```
+
+[Architecture](docs/architecture.md) · [Kernel contract](docs/kernel-contract.md) · [Threat model](docs/threat-model.md)
 
 ## Quick start
 
@@ -203,11 +211,12 @@ The full ledger, with the proof for each line, is [docs/roadmap.md](docs/roadmap
 - Evidence-carrying upgrades: proposals run in a zero-authority canary and are promoted or discarded atomically.
 - UltimateAgel on two hosts, with core and host swap and rollback.
 - Research kernels on three architectures and the kernel contract on seL4.
+- UltimateAgel as an operating system on seL4, changing itself on request, with rollback.
 - A desktop that runs several programs, and a workspace that survives power cuts.
 
 **In progress**
 
-- Full functional parity with the original Ultimate.
+- Full functional parity with the original Ultimate: 6 of 106 audited gaps are still partial, and 20 of the 73 changes it has made since.
 - The Nim seed: macros, agents and capabilities.
 - Persistent, structurally shared collections so a transaction's copy of the world is cheap.
 - Changing the OS from inside: running domains replaced by checked proposals, then the kernel image.
@@ -219,9 +228,10 @@ The full ledger, with the proof for each line, is [docs/roadmap.md](docs/roadmap
 - A collector for code emitted by the Agel-written backend, and a larger native evaluator.
 - A store of claims with provenance: who asserts a fact, since when, on what evidence.
 - Window snapping, keyboard shortcuts and the workshop as a desktop window.
-- The Raspberry Pi 4 and 5 on hardware.
+- The Raspberry Pi 4 and 5 on hardware, an Ethernet driver and TLS for Agel OS.
+- Agel OS on a phone: a Moto G that seL4 already boots on.
 
 **Not started**
 
 - Local inference over quantized weights inside a protection domain.
-- A network stack in the OS.
+- Changing the drivers and the kernel image of Agel OS from inside it.
