@@ -14,7 +14,7 @@ name=tasks
 start "$here/tasks/script.agel"
 watch '?panel=tasks'
 say "Start it."
-wait_for 'It runs.' "$j"
+wait_for 'It runs\.' "$j"
 [ -f "$work/project/started" ] || wait_for 'scout' "$j"
 n=0; until [ -f "$work/project/started" ]; do n=$((n + 1)); [ $n -lt 600 ] || fail "the scout did not start"; sleep 0.05; done
 
